@@ -205,8 +205,9 @@ function logStageFailure(stage, error) {
 
 function reportStore() {
   function kubectl(args, input) {
-    const command = spawnSync('kubectl', ['--request-timeout=8s', ...args], {
-      input, encoding: 'utf8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
+    // A kubectl request-timeout override prevents the in-cluster config fallback.
+    const command = spawnSync('kubectl', args, {
+      input, encoding: 'utf8', timeout: 10_000, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'],
     });
     if (command.error) throw command.error;
     if (command.status !== 0) throw new KubectlError(command.status, command.stderr);
