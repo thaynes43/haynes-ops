@@ -62,6 +62,7 @@ async function withJobFixture(t, stage = '', kubectlStderr = 'private kubectl di
   const script = join(mounted, 'unifi-job.mjs');
   const preload = join(directory, 'fetch-fixture.mjs');
   const configmap = join(directory, 'configmap.json');
+  const kubectlPid = join(directory, 'kubectl.pid');
   const metadata = { name: 'unifi-inventory', namespace: 'upgrade-agent', resourceVersion: '1',
     labels: { owner: 'fixture' }, annotations: { policy: 'fixture' } };
   const seed = { apiVersion: 'v1', kind: 'ConfigMap', metadata };
@@ -71,11 +72,12 @@ async function withJobFixture(t, stage = '', kubectlStderr = 'private kubectl di
   await writeFile(join(directory, 'kubectl'), `#!${process.execPath}
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const [timeout, command, raw, uri, ...args] = process.argv.slice(2);
-assert.equal(timeout, '--request-timeout=8s');
+const argv = process.argv.slice(2);
+assert.ok(!argv.some((arg) => arg === '--request-timeout' || arg.startsWith('--request-timeout=')));
+const [command, raw, uri, ...args] = argv;
 assert.equal(raw, '--raw');
 const reportPath = '/api/v1/namespaces/upgrade-agent/configmaps/unifi-inventory';
-const { FIXTURE_STAGE, FIXTURE_CONFIGMAP } = process.env;
+const { FIXTURE_STAGE, FIXTURE_CONFIGMAP, FIXTURE_KUBECTL_PID } = process.env;
 const previous = JSON.parse(fs.readFileSync(FIXTURE_CONFIGMAP, 'utf8'));
 function fail() {
   console.error(process.env.FIXTURE_KUBECTL_STDERR);
@@ -85,7 +87,15 @@ if (command === 'get') {
   assert.equal(uri, reportPath);
   assert.deepEqual(args, []);
   if (FIXTURE_STAGE === 'configmap-read') fail();
-  console.log(JSON.stringify(previous));
+  if (FIXTURE_STAGE === 'hung-kubectl') {
+    process.on('SIGTERM', () => {});
+    fs.writeFileSync(FIXTURE_KUBECTL_PID, String(process.pid));
+    console.error(process.env.FIXTURE_KUBECTL_STDERR);
+    // Keep the fixture bounded even if the runner fails to kill the child.
+    setTimeout(() => fs.appendFileSync(FIXTURE_KUBECTL_PID, '\\nexited'), 15_000);
+  } else {
+    console.log(JSON.stringify(previous));
+  }
 } else {
   assert.equal(command, 'replace');
   assert.equal(uri, reportPath + '?fieldManager=kubectl-replace&fieldValidation=Strict');
@@ -126,9 +136,11 @@ globalThis.fetch = async (url, { method, body }) => {
   return {
     run: () => exec(process.execPath, ['--import', preload, script], {
       env: { PATH: directory, MCP_AUTH_TOKEN: 'fixture', UNIFI_LIVE_MODE: 'false',
-        FIXTURE_STAGE: stage, FIXTURE_CONFIGMAP: configmap, FIXTURE_KUBECTL_STDERR: kubectlStderr },
+        FIXTURE_STAGE: stage, FIXTURE_CONFIGMAP: configmap, FIXTURE_KUBECTL_STDERR: kubectlStderr,
+        FIXTURE_KUBECTL_PID: kubectlPid },
     }),
     read: () => readFile(configmap, 'utf8').then(JSON.parse),
+    readKubectlPid: () => readFile(kubectlPid, 'utf8'),
   };
 }
 
@@ -145,6 +157,17 @@ test('the mounted CLI writes inventory and last run starting from an empty Confi
   assert.equal(lastRun.outcome, 'SKIP');
   assert.equal(lastRun.live, false);
   assert.ok(Number.isFinite(Date.parse(lastRun.at)));
+});
+
+test('the mounted CLI kills a hung kubectl and reports only the safe timeout diagnostic', async (t) => {
+  const fixture = await withJobFixture(t, 'hung-kubectl');
+  await assert.rejects(fixture.run(), { code: 1, stdout: '', stderr: 'STOP: configmap-read (ETIMEDOUT)\n' });
+  const pid = await fixture.readKubectlPid();
+  assert.match(pid, /^\d+$/, 'kubectl must be killed before the stub exits');
+  assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' });
+  const { data, metadata } = await fixture.read();
+  assert.equal(metadata.resourceVersion, '1');
+  assert.equal(data, undefined);
 });
 
 for (const [stage, detail, expectedVersion] of [
