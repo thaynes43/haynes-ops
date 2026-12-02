@@ -9,7 +9,8 @@
 // WHAT. Every tick composes, from what the tick already holds (no read of its own, and no
 // GitHub read): the open-PR records (the table), the verifier's records (data.verify), the
 // history document (upgrade-ledger, as the history phase left it), the history's own verdict
-// and the claims step. The text is in plain words, at most night.summary.max_bytes (1000, under
+// and the claims step, plus work orders that held Lane A during the merge window. The text
+// is in plain words, at most night.summary.max_bytes (1000, under
 // Pushover's 1,024-character cap and page.sh's 1,000 clamp); when it does not fit, whole lines
 // go from UPGRADED first and the last line says "+N more". The full lists stay in the facts.
 //
@@ -76,8 +77,9 @@ function shortReason(klass, reason) {
 // ── the facts ───────────────────────────────────────────────────────────────────────
 // in: { now, mode, rules, prev (parseMorning), records (open-PR lane records), verify (the
 // verifier's records, data.verify items), doc (the history document or null), historyNote
-// ({ needs_person, line } from the history phase), claims (summary.claims) }.
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [] }) {
+// ({ needs_person, line } from the history phase), claims (summary.claims), and workOrders
+// ({ inWindow, claimed } from the tick's work-order gate) }.
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -124,6 +126,20 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   }
   if (historyNote?.needs_person) facts.waits.history = clean(historyNote.line, R * 2);
   facts.claims = (claims || []).map(c => ({ pr: c.pr, outcome: c.outcome, holder: c.holder ?? null, lane_state: c.lane_state ?? null, sig: c.sig, practice: c.practice }));
+
+  // The delivery tick is outside the merge window. Carry the last observed hold and
+  // its coverage through later ticks, even if the work order closes before morning.
+  const priorOrders = same ? prev.facts?.work_orders : null;
+  const orders = { in_window_runs: 0, held_runs: 0, last_hold: null, ...priorOrders };
+  if (workOrders?.inWindow) {
+    orders.in_window_runs++;
+    const candidates = (records || []).filter(r => r.lane === 'LANE-A').length;
+    if (candidates && workOrders.claimed.length) {
+      orders.held_runs++;
+      orders.last_hold = { at: iso(now), candidates, ids: [...workOrders.claimed].sort() };
+    }
+  }
+  facts.work_orders = orders;
   return facts;
 }
 
@@ -246,6 +262,13 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   if (checksKnown && facts.checking.length) counts.push(`${facts.checking.length} still being checked`);
   const modeLabel = facts.mode === 'live' ? '' : ' (dry-run)';
   const lines = [`Updates ${dayLabel(now, tz)}${modeLabel}: ${counts.join(', ')}`];
+  const orders = facts.work_orders;
+  if (orders?.last_hold) {
+    const { candidates, ids } = orders.last_hold;
+    const order = `${clean(ids[0], 32)}${ids.length > 1 ? ` +${ids.length - 1}` : ''}`;
+    lines.push(`Work order hold in ${orders.held_runs}/${orders.in_window_runs} merge-window runs (last: ${order}, ${candidates} Lane A PR${candidates === 1 ? '' : 's'})`);
+  }
+  const troubleRow = lines.length;
   const trouble = [];
   const unreadableFacts = facts.unreadable.map(u => u.startsWith('the history') ? 'history' : u.startsWith('the verifier') ? 'checks' : clean(u, cfg.max_reason_chars || 90));
   if (waits.unreadablePrs.length === 1) unreadableFacts.push(`PR #${clean(waits.unreadablePrs[0], 12)}`);
@@ -281,17 +304,17 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   const maxBytes = cfg.max_bytes || 1000;
   const fitted = fit(lines, maxBytes);
   const kept = lines.length - fitted.cut;
-  const lostCoverage = kept === 1;
+  const lostCoverage = kept <= troubleRow;
   const lostAllFailures = failures.length > 0 && kept <= firstFailureRow;
   if (!trouble.length || (!lostCoverage && !lostAllFailures)) return fitted;
   // Keep compact coverage only if it restores the warning or at least one failure row.
   const flags = [];
   if (!finished) flags.push('NIGHT INCOMPLETE');
   if (unreadableFacts.length || unreadableOwners.length) flags.push('UNREADABLE FACTS');
-  lines[1] = flags.join('; ');
+  lines[troubleRow] = flags.join('; ');
   const compact = fit(lines, maxBytes);
   const compactKept = lines.length - compact.cut;
-  const recoveredCoverage = lostCoverage && compactKept > 1;
+  const recoveredCoverage = lostCoverage && compactKept > troubleRow;
   const recoveredFailure = lostAllFailures && compactKept > firstFailureRow;
   return recoveredCoverage || recoveredFailure ? compact : fitted;
 }
@@ -316,12 +339,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.

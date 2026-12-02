@@ -909,7 +909,10 @@ process.exit(0);
     const r = await tick(w);
     ok(r.summary.would_merge === null && blk(r, 4477).includes('unreadable: work order wo-2'), 'an unparseable work order is a blocker', blk(r, 4477));
     const w2 = baseWorld([4477]); w2.k8s.configmaps.items[0].data['wo-3'] = JSON.stringify({ status: 'claimed' });
-    ok(blk(await tick(w2), 4477).includes('work order claimed: wo-3'), 'a claimed work order is a blocker');
+    const held = await tick(w2);
+    ok(blk(held, 4477).includes('work order claimed: wo-3'), 'a claimed work order is a blocker');
+    const delivery = held.writes.filter(isSsa).map(w => JSON.parse(w.stdin)).find(m => m.metadata?.name === 'upgrade-orphan-report');
+    ok(delivery?.data.morning_text.includes('Work order hold in 1/1 merge-window runs (last: wo-3, 1 Lane A PR)'), 'the tick passes observed work orders to morning delivery');
   }
   // backup-unmatched, label match, scoped baseline through the real tick
   {
