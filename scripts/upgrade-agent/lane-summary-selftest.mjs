@@ -93,6 +93,18 @@ section('1a. work orders holding Lane A during the merge window');
   const clear = compose({ now: at('2026-12-02T09:00:00Z'), prevText: JSON.stringify(empty), records: candidates, workOrders: { inWindow: true, claimed: [] } }).morning;
   ok(clear.text.includes('1/3 merge-window runs') && clear.text.includes('NIGHT INCOMPLETE'), 'a claim-free run updates coverage and keeps the incomplete-night warning');
   ok(JSON.stringify(clear.facts.work_orders.last_hold.ids) === '["esc-first","wo-second"]' && ids[0] === 'wo-second', 'saved facts retain both order IDs without changing the input');
+
+  const tight = compose({
+    now: at('2026-12-02T08:30:00Z'),
+    prevText: null,
+    records: [{ pr: 4477, lane: 'LANE-A' }],
+    workOrders: { inWindow: true, claimed: ['wo-4477'] },
+    rules: { ...rules, night: { ...rules.night, summary: { ...rules.night.summary, max_bytes: 200 } } },
+  });
+  ok(tight.morning.bytes <= 200 && first(tight) === `Updates 2 Dec (dry-run): ${quietCounts}`
+    && lines(tight.delivery.morning_text).includes('NIGHT INCOMPLETE'),
+    'at 200 bytes the headline and incomplete-night warning survive the hold', tight.morning.text);
+  ok(tight.morning.facts.work_orders.last_hold.ids[0] === 'wo-4477', 'the hold remains in facts at the minimum cap');
 }
 
 section('2. the stored night of 18 Nov, rendered without changing its facts');

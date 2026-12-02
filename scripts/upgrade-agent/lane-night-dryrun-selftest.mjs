@@ -565,6 +565,7 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /issues\\/\\d+\\/comment
 if (cmd === 'kubectl' && argv[0] === 'get') {
   const ns = argv[argv.indexOf('-n') + 1], name = fsel();
   if (argv[1] === 'configmaps' && ns === 'upgrade-agent') {
+    if (!name && w.configMapsListTimeout) fail('Error from server (Timeout): ConfigMap LIST timed out');
     if (name === 'upgrade-change-lock' && w.lockRead) fail();
     const base = w.k8s['configmaps@upgrade-agent'] ?? w.k8s.configmaps;
     if (base === 'FAIL' || base === undefined) fail();
@@ -916,6 +917,34 @@ process.exit(0);
       .map(w => JSON.parse(w.stdin))
       .find(m => m.metadata?.name === 'upgrade-orphan-report');
     ok(delivery?.data.morning_text.includes('Work order hold in 1/1 merge-window runs (last: wo-3, 1 Lane A PR)'), 'the tick passes observed work orders to morning delivery');
+  }
+  {
+    const summaryCopies = ({ writes }) => writes
+      .filter(w => w.cmd === 'kubectl' && w.argv.includes('--field-manager=upgrade-night-summary'))
+      .map(w => JSON.parse(w.stdin));
+    const heldWorld = baseWorld([4477]);
+    heldWorld.k8s.configmaps.items[0].data['wo-4477'] = JSON.stringify({ status: 'claimed' });
+    const held = await tick(heldWorld, { FAKE_NOW: '2026-12-02T09:45:00Z' });
+    const prior = summaryCopies(held);
+    const priorMorning = prior.find(m => m.metadata.name === 'upgrade-lane-state')?.data.morning;
+    const priorDelivery = prior.find(m => m.metadata.name === 'upgrade-orphan-report')?.data;
+    const hold = 'Work order hold in 1/1 merge-window runs (last: wo-4477, 1 Lane A PR)';
+    ok(held.status === 0 && held.summary.window.open && held.summary.morning?.finished === false
+      && priorDelivery?.morning_last_tick === '04:45' && priorDelivery.morning_text.includes(hold),
+    '04:45 in-window tick publishes the claimed work order hold');
+
+    const finalWorld = baseWorld([4477]);
+    finalWorld.k8s.configmaps.items.push(...prior);
+    finalWorld.configMapsListTimeout = true;
+    const final = await tick(finalWorld, { FAKE_NOW: '2026-12-02T10:45:00Z' });
+    ok(final.status === 0 && final.writes.some(isSsa) && final.summary.window.open === false
+      && final.summary.morning?.error?.includes('prior morning summary'),
+    '05:45 tick reports the unreadable prior summary and successfully applies the regular tick state');
+    const stored = new Map([...prior, ...summaryCopies(final)].map(m => [m.metadata.name, m.data]));
+    ok(stored.get('upgrade-orphan-report')?.morning_text.includes(hold)
+      && stored.get('upgrade-orphan-report')?.morning_last_tick === '04:45'
+      && stored.get('upgrade-lane-state')?.morning === priorMorning,
+    '05:45 LIST timeout preserves the held summary and its delivery copy');
   }
   // backup-unmatched, label match, scoped baseline through the real tick
   {

@@ -262,12 +262,6 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   if (checksKnown && facts.checking.length) counts.push(`${facts.checking.length} still being checked`);
   const modeLabel = facts.mode === 'live' ? '' : ' (dry-run)';
   const lines = [`Updates ${dayLabel(now, tz)}${modeLabel}: ${counts.join(', ')}`];
-  const orders = facts.work_orders;
-  if (orders?.last_hold) {
-    const { candidates, ids } = orders.last_hold;
-    const order = `${clean(ids[0], 32)}${ids.length > 1 ? ` +${ids.length - 1}` : ''}`;
-    lines.push(`Work order hold in ${orders.held_runs}/${orders.in_window_runs} merge-window runs (last: ${order}, ${candidates} Lane A PR${candidates === 1 ? '' : 's'})`);
-  }
   const troubleRow = lines.length;
   const trouble = [];
   const unreadableFacts = facts.unreadable.map(u => u.startsWith('the history') ? 'history' : u.startsWith('the verifier') ? 'checks' : clean(u, cfg.max_reason_chars || 90));
@@ -278,6 +272,13 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   if (unreadableFacts.length) trouble.push(`UNREADABLE: ${unreadableFacts.join('; ')}`);
   for (const c of unreadableOwners) trouble.push(`UNREADABLE: owner #${clean(c.pr, 12)}`);
   if (trouble.length) lines.push(trouble.join('; '));
+  // The byte fitter can drop the hold before it drops the incomplete-night warning.
+  const orders = facts.work_orders;
+  if (orders?.last_hold) {
+    const { candidates, ids } = orders.last_hold;
+    const order = `${clean(ids[0], 32)}${ids.length > 1 ? ` +${ids.length - 1}` : ''}`;
+    lines.push(`Work order hold in ${orders.held_runs}/${orders.in_window_runs} merge-window runs (last: ${order}, ${candidates} Lane A PR${candidates === 1 ? '' : 's'})`);
+  }
   const group = (heading, items) => { if (items.length) lines.push(heading, ...items); };
   group('NEED YOU:', waits.action);
   const firstFailureRow = lines.length + 1;
