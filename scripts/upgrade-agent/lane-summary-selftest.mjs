@@ -64,6 +64,49 @@ section('1. quiet night and modes');
   ok(pending.morning.facts.checking[0].why === 'stable', 'checking detail survives in facts');
 }
 
+section('1a. work orders holding Lane A during the merge window');
+{
+  const candidates = Array.from({ length: 14 }, (_, i) => ({ pr: 5000 + i, lane: 'LANE-A' }));
+  const claimed = ['esc-rem-010b92dc'];
+  let prevText = null;
+  for (let i = 0; i < 14; i++) {
+    const now = at('2026-12-02T06:30:00Z') + i * 15 * 60e3;
+    const { morning } = compose({ now, prevText, records: candidates, workOrders: { inWindow: true, claimed } });
+    prevText = JSON.stringify(morning);
+  }
+  const waiting = Array.from({ length: 40 }, (_, i) => ({ pr: 5100 + i, lane: 'BLOCKED', class: 'check-failing', package: `package-${i}` }));
+  const final = { now: at('2026-12-02T10:45:00Z'), records: [...candidates, ...waiting] };
+  const { morning, delivery } = compose({ ...final, prevText, workOrders: { inWindow: false, claimed: [] } });
+  const hold = 'Work order hold in 14/14 merge-window runs (last: esc-rem-010b92dc, 14 Lane A PRs)';
+  ok(lines(morning.text)[1] === hold && delivery.morning_text === morning.text, 'all 14 observed holds reach delivery even after the order has closed');
+  ok(morning.lines_cut > 0 && morning.bytes <= 1000 && morning.text.includes('40 PR check failures'), 'hold and check count survive the phone cap');
+  ok(morning.facts.work_orders.last_hold.at === '2026-12-02T09:45:00.000Z', 'the last hold is from the merge window, before the delivery tick');
+  const outside = compose({ ...final, prevText: null, workOrders: { inWindow: false, claimed } });
+  ok(!outside.morning.text.includes('Work order hold'), 'a claimed order seen only after the merge window adds no hold');
+  const next = compose({ ...final, now: at('2026-12-03T10:45:00Z'), prevText: JSON.stringify(morning), workOrders: { inWindow: false, claimed } });
+  ok(!next.morning.text.includes('Work order hold'), 'last night’s held runs do not carry into a new night');
+
+  const ids = ['wo-second', 'esc-first'];
+  const lastHold = compose({ now: at('2026-12-02T08:30:00Z'), prevText: null, records: candidates, workOrders: { inWindow: true, claimed: ids } }).morning;
+  const empty = compose({ now: at('2026-12-02T08:45:00Z'), prevText: JSON.stringify(lastHold), workOrders: { inWindow: true, claimed } }).morning;
+  ok(empty.text.includes('1/2 merge-window runs (last: esc-first +1, 14 Lane A PRs)'), 'a run with no Lane A candidates does not count as held');
+  const clear = compose({ now: at('2026-12-02T09:00:00Z'), prevText: JSON.stringify(empty), records: candidates, workOrders: { inWindow: true, claimed: [] } }).morning;
+  ok(clear.text.includes('1/3 merge-window runs') && clear.text.includes('NIGHT INCOMPLETE'), 'a claim-free run updates coverage and keeps the incomplete-night warning');
+  ok(JSON.stringify(clear.facts.work_orders.last_hold.ids) === '["esc-first","wo-second"]' && ids[0] === 'wo-second', 'saved facts retain both order IDs without changing the input');
+
+  const tight = compose({
+    now: at('2026-12-02T08:30:00Z'),
+    prevText: null,
+    records: [{ pr: 4477, lane: 'LANE-A' }],
+    workOrders: { inWindow: true, claimed: ['wo-4477'] },
+    rules: { ...rules, night: { ...rules.night, summary: { ...rules.night.summary, max_bytes: 200 } } },
+  });
+  ok(tight.morning.bytes <= 200 && first(tight) === `Updates 2 Dec (dry-run): ${quietCounts}`
+    && lines(tight.delivery.morning_text).includes('NIGHT INCOMPLETE'),
+    'at 200 bytes the headline and incomplete-night warning survive the hold', tight.morning.text);
+  ok(tight.morning.facts.work_orders.last_hold.ids[0] === 'wo-4477', 'the hold remains in facts at the minimum cap');
+}
+
 section('2. the stored night of 18 Nov, rendered without changing its facts');
 {
   const before = JSON.stringify(real18);

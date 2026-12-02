@@ -825,13 +825,18 @@ async function tick() {
     by_state: Object.fromEntries([...new Set(records.map(r => r.retry?.state))].map(s => [s, records.filter(r => r.retry?.state === s).map(r => r.pr)])) };
 
   // THE MORNING SUMMARY (story 554): composed from what this tick holds; no read of its own
-  let S = null, morning = null;
-  try {
-    S = await import('./night-summary.mjs');
-    const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
-    morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
-      historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims });
-  } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
+  // Preserve both published copies if this tick could not read the preceding summary.
+  let morning = { ok: false, why: 'unreadable: configmaps in upgrade-agent (the prior morning summary)' };
+  if (cms) {
+    let S = null;
+    try {
+      S = await import('./night-summary.mjs');
+      const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
+      morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
+        historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed } });
+    } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
+  }
   summary.morning = morning.ok ? { night: morning.morning.night, ticks_completed: morning.morning.ticks_completed, finished: morning.morning.finished, bytes: morning.morning.bytes, lines_cut: morning.morning.lines_cut } : { error: morning.why };
   log(`${morning.ok ? '' : 'ERROR '}upgrade-night ${MODE}: morning summary: ${morning.ok ? `night ${morning.morning.night}, tick ${morning.morning.ticks_completed} at ${morning.morning.last_tick_local}${morning.morning.finished ? ' (the night\'s last)' : ''}, ${morning.morning.bytes} bytes${morning.morning.lines_cut ? `, ${morning.morning.lines_cut} line(s) cut` : ''}` : `NOT COMPOSED: ${morning.why}`}`);
 
