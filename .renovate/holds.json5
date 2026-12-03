@@ -342,6 +342,17 @@
       matchFileNames: ['kubernetes/main/apps/ai/studio-render/app/requirements.txt'],
       enabled: false,
     },
+    {
+      description: [
+        'HELD docker.io/openproject/openproject auto-merge for all update types during Ceph monitor recovery.',
+        'Reason: an OpenProject rollout writes to its Ceph-backed database while OP995 is active. Keep Renovate update PRs available for review.',
+        'Resume: MANUAL — delete this rule when OP995 closes and a reviewed release window for OP1001 is agreed.',
+        'Recorded: 2026-12-03 by Codex under OP1001.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['docker.io/openproject/openproject', 'openproject/openproject'],
+      automerge: false,
+    },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding
     //   protection (Host/Origin validation on every route, 403 for non-loopback Host).
