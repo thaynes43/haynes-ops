@@ -50,7 +50,11 @@ def replay(work, promtool, prometheus):
     fixture = work / "history.om"
     fixture.write_text("\n".join([*history, "# EOF", ""]))
     storage = work / "tsdb"
-    env = {**os.environ, "GOMAXPROCS": "2"}
+    env = {
+        key: value for key, value in os.environ.items()
+        if key != "KUBECONFIG" and not key.startswith("KUBERNETES_")
+    }
+    env["GOMAXPROCS"] = "2"
     subprocess.run(
         [promtool, "tsdb", "create-blocks-from", "openmetrics", "--quiet", str(fixture), str(storage)],
         check=True, env=env,
