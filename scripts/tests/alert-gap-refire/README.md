@@ -30,7 +30,9 @@ runs. The separate boot replay runs the actual Prometheus binary from persisted
 history, with a 1-second evaluation interval to exercise startup without waiting
 for the production cadence. The wrapper removes `KUBERNETES_*` and `KUBECONFIG`
 from the child environment and configures zero scrape targets and zero
-Alertmanager destinations.
+Alertmanager destinations. A launch check supplied inert Kubernetes
+environment values to the wrapper and verified their absence and both
+empty destination lists before allowing each of the two boots.
 
 Run from the repository root with Python 3, Helm, Kustomize, yq, and the
 matching public Linux amd64 release in `~/.local/bin`. `PROMTOOL` and
