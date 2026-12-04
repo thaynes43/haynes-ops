@@ -136,3 +136,9 @@ episode. The health bit has no per-crash identity.
   series can disappear while operator session metrics stay present. There
   is no specific alert for that loss, and the primary rule clears after
   1800 seconds of nonmatching evaluations.
+
+## Owner decision
+
+- The offline tests and evidence can ship now as a held draft for independent review.
+- The Ceph rule needs Tom's authorization to ship, and a rule hold cannot prevent rescue resends when Prometheus stops renewing alerts.
+- Tom can approve a 120-second Ceph recovery delay and same-label coalescing, keep immediate Ceph recovery with the re-fire risk, or commission a separate change for restart continuity.
