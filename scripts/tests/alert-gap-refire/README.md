@@ -1,186 +1,116 @@
-# Story 1004 · Critical alert re-fires
+# Story 1004 · CephDaemonCrash scrape gaps
 
-`CephDaemonCrash` loses its firing state when the Ceph manager scrape fails. A
-60-second `keep_firing_for` bridges the observed scrape failures for a firing
-alert with the same labels. `DevEnvRescueFailed` already has a 30-minute hold.
-The November resend followed a successful restoration of the alert state
-after Prometheus restarted. Extending the hold would leave that outage
-and resend path in place.
+The candidate for `CephDaemonCrash` uses
+`last_over_time(ceph_health_detail{name="RECENT_CRASH"}[70s]) == 1`
+with the existing 60s `for`. A short scrape gap preserves the current
+alert episode. An explicit 0 clears it on the first evaluation that sees
+the 0, so a real recurrence can start its own episode.
 
-## Deployed rules and reproduce commands
+## Range and timing
 
-Baseline Git SHA `b7358da8ff75466940597987c228024159bdd33b`. The live
-PrometheusRule specifications matched these expressions and durations.
-The cluster uses one Prometheus v3.16.0 replica, a 30-second evaluation
-interval, and 10-second Ceph manager and 60-second operator scrapes.
+The live `rook-ceph-mgr` ServiceMonitor scrapes every 10s. Prometheus
+reports a 30s evaluation interval for `CephDaemonCrash` and
+`DevEnvRescueFailed`. The December 4 replay had scrapes around
+22:17:59.858Z and rule evaluations at 22:17:58.346Z and 22:18:28.346Z.
+On that phase, a three-scrape interval between evaluations can contain an
+early or late first failure. The last good sample is about 68.5s old at
+the second miss in the early case and 78.5s old at the third miss in the
+late case. A 70s range covers both missed evaluations and excludes the
+third in both fixtures. A 90s range would still include the late sample
+at the third miss. These boundaries depend on sample timing. Prometheus
+excludes samples exactly at the left edge of the range.
+[Prometheus range vector selectors](https://prometheus.io/docs/prometheus/latest/querying/basics/#range-vector-selectors)
 
-| Alert | Rule source | Deployed expression | For | Keep firing |
-| --- | --- | --- | ---: | ---: |
-| CephDaemonCrash | `prometheus-ceph-rules`, group `generic`, Rook chart 1.21.3 | `ceph_health_detail{name="RECENT_CRASH"} == 1` | 60s | 0s |
-| DevEnvRescueFailed | `dev-env-operator`, group `dev-env-operator.rules` | `max by (session) (dev_env_session_rescue_failed) > 0` | 1200s | 1800s |
+The missing-sample offsets below start at the first evaluation with a
+stale input. Real-clear offsets start at the first evaluation that sees
+0. Each return needs 60s of pending time if the prior episode ended.
+The table describes rule state. A new episode with the same labels is
+eligible for a fresh page if Alertmanager observes and records the
+resolve before the return. The existing group cadence and deduplication
+still govern delivery.
 
-The runner renders the chart and applies the HelmRelease's Kustomize
-post-renderer, then extracts the relevant rules. The deployed Rook artifact
-and the rendered chart download both reported OCI digest
-`sha256:c4e1a8533f3e3a3cc355aef8cfab8ade144926d29068f9977bf90a04e3c3b1b6`.
-The override uses the chart's zero-based group 12, rule 0, with a JSON Patch
-test on the alert name. Checks read firing and pending state on every evaluation.
-The stale scrape restart cases model series interruption while the evaluator
-runs. The separate boot replay runs the actual Prometheus binary from persisted
-history, with a 1-second evaluation interval to exercise startup without waiting
-for the production cadence. The wrapper removes `KUBERNETES_*` and `KUBECONFIG`
-from the child environment and configures zero scrape targets and zero
-Alertmanager destinations. A launch check supplied inert Kubernetes
-environment values to the wrapper and verified their absence and both
-empty destination lists before allowing each of the two boots.
+| Case | Baseline | Hold-60 (PR 5177) | 70s expression |
+| --- | --- | --- | --- |
+| One missed evaluation, returns at +30s | Clears at +0s. Fires again at +90s | One episode | One episode |
+| Two consecutive misses, returns at +60s | Clears at +0s. Fires again at +120s | One episode | One episode |
+| Three consecutive misses, returns at +90s | Clears at +0s. Fires again at +150s | Clears at +60s. Fires again at +150s | Clears at +60s. Fires again at +150s |
+| One miss at +60s during initial pending, returns at +90s | Restarts the timer. Fires at +150s from onset | Restarts the timer. Fires at +150s from onset | Timer continues. Fires at +60s from onset using the last 1 |
+| 2026-12-04 replay, same crash flag across two separate single misses | Two episodes | One episode | One episode |
+| Fresh onset and fresh onset after full recovery | Fires 60s after each onset | Fires 60s after each onset | Fires 60s after each onset |
+| Explicit 0, same-label return at +30s | Two episodes. Fires again at +90s | One episode | Two episodes. Fires again at +90s |
+| Explicit 0, same-label return at +60s | Two episodes. Fires again at +120s | One episode | Two episodes. Fires again at +120s |
+| Explicit 0, same-label return at +90s | Two episodes. Fires again at +150s | Two episodes. Fires again at +150s | Two episodes. Fires again at +150s |
+| Recovery with a sustained explicit 0 | Clears at +0s | Clears at +60s | Clears at +0s |
+| Series vanishes while firing, with or without its target | Clears at the first stale evaluation | Clears 60s after the first stale evaluation | Clears 60s after the first stale evaluation on the tested grid. The last 1 stays eligible for 70s from its sample timestamp, then expires at the next evaluation |
+| Distinct critical `DevEnvRescueFailed` becomes due during the Ceph gap | Fires at 1200s | Fires at 1200s | Fires at 1200s |
+| New crash record while `RECENT_CRASH` stays 1 | One episode. The flag carries no crash identity | One episode. New record unseen | One episode. New record unseen |
+| `DevEnvRescueFailed` 60s or 1260s gap, or 180s stale scrape restart | One episode per case | One episode per case | One episode per case |
+| `DevEnvRescueFailed` 1860s gap | Two episodes | Two episodes | Two episodes |
+| `DevEnvRescueFailed` initial onset and onset after recovery | Fires after 1200s and clears 1800s after recovery | Same timing | Same timing |
+| `DevEnvRescueFailed` metrics vanish, with or without accompanying operator metrics | Clears after 1800s | Clears after 1800s | Clears after 1800s |
+| `DevEnvRescueFailed` 2026-11-26 Prometheus restart | Both alerts restore their original active time. 300s firing-sample gap permits resend | Same restart exposure | Same restart exposure |
 
-Run from the repository root with Python 3, Helm, Kustomize, yq, and the
-matching public Linux amd64 release in `~/.local/bin`. `PROMTOOL` and
-`PROMETHEUS` can override the binary paths. The unit harness invokes
-`promtool test rules --junit=results.xml tests.yml` in a temporary directory.
-The wrappers run one suite at a time with `GOMAXPROCS=2`.
+The December 4 Ceph replay uses the observed 30s evaluation grid and
+reconstructs the 10s scrapes to the nearest second. Scrape failures
+occurred at 22:18:09.858Z, 22:18:19.858Z, 22:19:39.858Z and 22:19:49.858Z.
+The fixture infers stale markers at the first failure of each pair. The
+baseline returns to firing at 22:21:28.346Z. OP995 comment 11113 records
+a later Alertmanager send at 22:22:28Z. Both candidates preserve one
+continuous firing episode through the known gaps.
 
-| Command | Passed | Failed |
-| --- | ---: | ---: |
-| `python3 scripts/tests/alert-gap-refire/run.py baseline baseline` | 20 | 0 |
-| `python3 scripts/tests/alert-gap-refire/run.py baseline candidate` (expected red) | 9 | 11 |
-| `python3 scripts/tests/alert-gap-refire/run.py candidate candidate` | 20 | 0 |
-| `python3 scripts/tests/alert-gap-refire/restart.py baseline` | 2 | 0 |
-| `python3 scripts/tests/alert-gap-refire/restart.py candidate` | 2 | 0 |
+A vanished series can keep the last value eligible through the lookback.
+On the tested scrape phase the alert clears about 78.5–98.5s after the
+last 1, or 60s after the first stale evaluation. A successful scrape
+that exports 0 bypasses that wait. The check in the Ceph recovery runbook
+at lines 129–131 still holds on the first rule evaluation after that
+scrape, with 0s added delay versus baseline. A single 10s scrape alone
+cannot guarantee that the 30s evaluation has run.
 
-`promtool --version` reported 3.16.0, revision
-`e2e28adeee2c5883d000fc82aca6008cfbf7e96d`. The release checksum
-verified for `prometheus-3.16.0.linux-amd64.tar.gz` was
-`68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34`.
-Extracted binary SHA-256 values were
-`a3c953f444da51b0f1198a11e136715a522bbe003c288b7c27e5007be3780267` for
-`promtool` and
-`fe1fc9a01dbe3c6bd8abda3f050fc9fc85483cbea2b36c8603eef34cbbd36ff9` for
-`prometheus`. [Prometheus 3.16.0 release](https://github.com/prometheus/prometheus/releases/tag/v3.16.0)
-
-## Full chart render
-
-For the baseline and candidate, build the Rook cluster directory with
-`kustomize build`, then run `helm template` for the full pinned Rook
-1.21.3 chart with the rendered HelmRelease values. Apply the HelmRelease
-post-render patches to each complete chart with `kustomize build`.
-The unified diff of those two outputs is 10 lines, including headers
-and context, with one insertion and zero deletions. The only inserted
-field is `keep_firing_for: 60s` on `CephDaemonCrash`.
-
-## Historical replays
-
-- **CephDaemonCrash, 2026-12-04.** The matching scrape target reported `up=0`
-  at 22:18:09.858Z, 22:18:19.858Z, 22:19:39.858Z and 22:19:49.858Z.
-  `RECENT_CRASH` was 1 at every present scrape. The firing and pending
-  samples matched the same alert labels. The fixture projects the scrapes
-  onto the evaluation grid, uses inferred stale markers for the two
-  nonmatching evaluations, and warms up the already-firing condition.
-  The baseline shows pending at 22:18:58.346Z and 22:19:28.346Z, then at
-  22:20:28.346Z and 22:20:58.346Z, then fires at 22:21:28.346Z.
-  The candidate fires continuously through both gaps. OP995 comment 11113
-  recorded the ensuing Alertmanager push at 22:22:28Z. The cause of the
-  failed scrapes was outside this replay. The 14-day review in OP1004 comment
-  11142 measured 86 returns after a single missed evaluation and one return
-  after two separate single misses. The tested one-miss behavior covers all
-  87 returns on that grid.
-- **DevEnvRescueFailed, 2026-11-26.** In both alert instances, the last firing
-  before the restart was 17:19:13.218Z, and the first on return was
-  17:24:13.218Z. Both had the same original `ActiveAt`, 2026-11-12T14:27:13Z,
-  on either side of the gap. The boot fixture seeds the last firing and
-  persisted state plus measured gauge samples from both replicas, shifts
-  timestamps to the local boot, and checks that both labels restore their
-  original active time and resume firing. OP999 comment 10942 recorded one
-  Alertmanager resend at 17:25:13Z. The 2026-12-02 restart showed the same
-  restoration, with firing samples absent between 16:54:13.218Z and
-  17:01:43.218Z. The tracker records responder re-pages after each restart.
-
-Prometheus restores `ActiveAt` for an alert that is active during startup.
-The next transition to firing sets a new `FiredAt`, which the notifier uses
-as `StartsAt`. The default minimum resend interval is 60 seconds. Prometheus
-sets the alert's validity to four times the greater of that delay and the
-rule interval, giving 240 seconds here. Even a renewal at the last pre-outage
-evaluation on November 26 could have expired by 17:23:13.218Z. The observed
-300-second gap and the resend are consistent with expiry followed by a
-renewed firing group. Alertmanager's internal flush and deduplication
-history for this group is unverified. An evaluator that is down cannot
-renew alert validity, regardless of the rule hold.
+The expression fixes the replayed Ceph re-fire and preserves a separate
+rule episode after a true clear. It cannot detect a new record under a
+set flag. `DevEnvRescueFailed` restart resend remains possible. The
+300s firing-sample gap in the November boot replay exceeds the deployed
+240s alert validity because the evaluator cannot renew alerts while down.
+The fixture checks restoration, without exercising notification delivery.
 [Prometheus restoration](https://github.com/prometheus/prometheus/blob/v3.16.0/rules/group.go)
-[Alert lifecycle](https://github.com/prometheus/prometheus/blob/v3.16.0/rules/alerting.go)
 [Notifier timestamps](https://github.com/prometheus/prometheus/blob/v3.16.0/rules/manager.go)
-[Resend default](https://github.com/prometheus/prometheus/blob/v3.16.0/cmd/prometheus/main.go)
 
-## Matched cases
+## Reproduce
 
-Counts are firing episodes per alert label set, including the initial
-episode. The notification columns describe additional Alertmanager activity
-around the transition for an alert already paged. They use the configured
-60-second initial group wait, 600-second group interval, 12-hour repeat,
-grouping by alertname and job, and resolved notifications. In synthetic
-cases the group flush and deduplication determine whether Alertmanager sends
-a resolve or another firing notification. Scheduled reminders are outside
-these counts. Reported sends are sender evidence.
+Use Python 3, Helm, Kustomize, yq and the public Prometheus 3.16.0
+binaries. The runners default to `~/.local/bin` and accept `PROMTOOL`
+and `PROMETHEUS` overrides. Run from the repository root with the draft's
+Git history available. The baseline is pinned at
+`b7358da8ff75466940597987c228024159bdd33b` and hold-60 at
+`9b17b82645a889e5ac22816b8631bf8715a15c99`. Rule tests
+extract the rules from the pinned Rook 1.21.3 chart with HelmRelease
+post-render patches and from the operator PrometheusRule. The restart
+wrapper removes `KUBERNETES_*` and `KUBECONFIG` from the child environment.
+It runs local Prometheus with zero scrape targets and zero Alertmanager
+destinations. Both runners cap Prometheus tools at two workers.
 
-| Case | Firing episodes today → candidate | Notifications today | Notifications with candidate |
-| --- | ---: | --- | --- |
-| CephDaemonCrash, one or two consecutive missed evaluations (30s or 60s to the return) | 2 → 1 each | Up to 1 extra firing and 1 resolve | 0 gap-induced |
-| CephDaemonCrash, three consecutive missed evaluations (90s to the return) | 2 → 2 | Up to 1 extra firing and 1 resolve | Still possible after the hold expires |
-| **Fixed.** CephDaemonCrash re-fires across the observed scrape gaps, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | Continuous firing removes the gap-induced transition that could send again |
-| **Blind spot.** A new Ceph crash record arrives while RECENT_CRASH stays 1 | 1 → 1 | The flag carries no crash identity. The rule cannot see the new record | The new record is still invisible to the rule |
-| Distinct new critical alert, DevEnvRescueFailed, first becomes due during the Ceph gap | 1 → 1 | Firing at 1200s and eligible for its own group wait | Same |
-| CephDaemonCrash, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 60s each time, eligible for 1 resolve on recovery | Same initial firing eligibility, resolve eligibility 60s later |
-| **Tradeoff.** CephDaemonCrash truly clears, then returns with the same labels at 30s or 60s after the first clear evaluation | 2 → 1 each | Up to 1 new firing page and 1 resolve | The original episode stays firing through a return within 60s, inclusive. The second episode gets no page of its own |
-| CephDaemonCrash, real clearance followed by same-label recurrence at 90s | 2 → 2 | Up to 1 extra firing and 1 resolve | A new firing episode after the usual 60s `for`. Alertmanager must observe the resolve for the same labels to page again on the transition |
-| DevEnvRescueFailed, 60s or 1260s gap, or 180s stale scrape restart | 1 → 1 each | 0 gap-induced | 0 gap-induced |
-| DevEnvRescueFailed, 1860s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Same |
-| DevEnvRescueFailed, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 1200s each time, eligible for 1 resolve 1800s after clearance | Same |
-| **Outside the fix.** DevEnvRescueFailed resend after Prometheus restarts, 2026-11-26 replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send reported | Restart resend remains possible. The evaluator cannot renew the alert while it is down |
-| CephDaemonCrash, telemetry stays absent | 1 → 1 | Resolve eligibility on the first nonmatching evaluation | Resolve eligibility 60s later |
-| DevEnvRescueFailed, telemetry stays absent | 1 → 1 | Resolve eligibility 1800s after the first nonmatching evaluation | Same |
+```sh
+python3 scripts/tests/alert-gap-refire/run.py baseline baseline
+python3 scripts/tests/alert-gap-refire/run.py hold-60 hold-60
+python3 scripts/tests/alert-gap-refire/run.py candidate candidate
+python3 scripts/tests/alert-gap-refire/run.py baseline candidate
+python3 scripts/tests/alert-gap-refire/restart.py baseline
+python3 scripts/tests/alert-gap-refire/restart.py hold-60
+python3 scripts/tests/alert-gap-refire/restart.py candidate
+python3 scripts/tests/alert-gap-refire/render.py
+```
 
-The hold starts at the first nonmatching evaluation (0s on this clock). On
-the 30s grid, one miss returns at 30s and two misses return at 60s. Both
-bridge the gap. Two misses is the longest bridged gap because a match at the
-60s expiry tick keeps the episode firing. Three misses is the first gap that
-breaks firing because the 60s tick still has no match. The return at 90s
-starts the usual 60s `for` and fires at 150s.
+The matched rule suites each passed 23 cases with 0 failures. The
+baseline with candidate expectations is the expected-red run, with 12
+passes and 11 failures. Each boot replay passed 2 cases with 0 failures.
+The render proof passed all 3 checks.
 
-A real same-label return at 30s or at the 60s expiry tick shares the original
-episode. At 90s, the first grid tick outside the hold, it starts a new one.
-These times are measured between evaluations that first see clearance and
-return. The health bit has no per-crash identity, so an added record while
-it stays 1 is invisible in both rulesets. The regression uses a fixture
-counter to mark the arrival while keeping the actual rule input constant.
-The distinct critical alert test checks firing state and severity. Delivery
-timings are inferred from routing and deduplication behavior.
-
-A distinct new critical alert or a fresh Ceph alert in a new group gains 0s
-of first-page delay. An existing group still uses its normal 600s flush
-interval. A same-label recurrence within 60s of the first clear evaluation
-gets no separate firing transition and can lose its own page altogether,
-with no finite added delay for that page. An unchanged firing set may send
-a scheduled reminder for the original episode.
-
-A sustained clear adds 60s to rule resolution. At the same Alertmanager
-group phase, the hold can miss one flush, adding up to 600s to resolve
-notification eligibility. The total from the first clear evaluation is
-up to 660s before delivery retries or outages. A clearance bridged by the
-hold can produce no resolve.
-
-## Sustained telemetry loss
-
-- **CephDaemonCrash.** `PrometheusJobMissing` covers a missing
-  `rook-ceph-mgr` target in 30 seconds. `TargetDown` is a warning for
-  sustained scrape failures above its target-failure threshold. There is no
-  dedicated coverage for the loss of only `RECENT_CRASH` while the target
-  scrape is healthy. The healthy-target fixture demonstrates that gap.
-- **DevEnvRescueFailed.** `DevEnvOperatorMetricsAbsent` fires after 900
-  seconds if every replica loses `dev_env_sessions`. A single rescue
-  series can disappear while operator session metrics stay present. There
-  is no specific alert for that loss, and the primary rule clears after
-  1800 seconds of nonmatching evaluations.
-
-## Delivery status
-
-The 60-second candidate is for independent review in a held draft.
-Installation and production acceptance are pending.
+The render command builds the baseline and working-tree Kustomizations,
+uses the same digest-checked chart archive for both full Helm renders,
+and applies each HelmRelease's patches. The unified diff has 11 lines
+including context and headers, with one deletion and one insertion, both
+for the expression of `CephDaemonCrash`. Replacing the chart expression
+ties the patch to the upstream rule and its current expression. The two
+JSON Patch tests enforce that dependency. Renaming the alert or changing
+its expression upstream caused exit 1 with zero rendered bytes in each
+temporary render.
