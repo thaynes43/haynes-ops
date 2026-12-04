@@ -11,6 +11,11 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[3]
 BASELINE = "b7358da8ff75466940597987c228024159bdd33b"
+RULESETS = {
+    "baseline": BASELINE,
+    "hold-60": "9b17b82645a889e5ac22816b8631bf8715a15c99",
+    "candidate": None,
+}
 ROOK = "kubernetes/main/apps/storage/rook-ceph/rook-ceph/cluster"
 OPERATOR = "kubernetes/main/apps/dev-env-system/operator/app/prometheusrule.yaml"
 
@@ -21,6 +26,15 @@ RESCUE_INPUT = 'dev_env_session_rescue_failed{session="example"}'
 CEPH_UP = 'up{job="rook-ceph-mgr"}'
 OPERATOR_SESSIONS = "dev_env_sessions"
 EVALUATION = 30
+
+
+def prometheus_env():
+    env = {
+        key: value for key, value in os.environ.items()
+        if key != "KUBECONFIG" and not key.startswith("KUBERNETES_")
+    }
+    env["GOMAXPROCS"] = "2"
+    return env
 
 
 def output(*command, data=None):
@@ -35,18 +49,8 @@ def select_yaml(document, expression, out="json"):
     return output("yq", "-o", out, expression, "-", data=document)
 
 
-def render_rules(work, ref):
-    chart = source(f"{ROOK}/ocirepository.yaml", ref)
-    url = select_yaml(chart, ".spec.url", "yaml").strip()
-    version = select_yaml(chart, ".spec.ref.tag", "yaml").strip()
-    release = source(f"{ROOK}/helmrelease.yaml", ref)
-    values = work / "values.yaml"
-    values.write_text(select_yaml(release, ".spec.values", "yaml"))
-    (work / "rook.yaml").write_text(output(
-        "helm", "template", "rook-ceph-cluster", url,
-        "--version", version, "--namespace", "rook-ceph", "--values", str(values),
-        "--show-only", "templates/prometheusrules.yaml",
-    ))
+def post_render(work, release, manifest):
+    (work / "rook.yaml").write_text(manifest)
     patches = json.loads(select_yaml(release, ".spec.postRenderers[0].kustomize.patches"))
     (work / "kustomization.yaml").write_text(json.dumps({
         "apiVersion": "kustomize.config.k8s.io/v1beta1",
@@ -54,10 +58,29 @@ def render_rules(work, ref):
         "resources": ["rook.yaml"],
         "patches": patches,
     }))
+    return subprocess.run(
+        ["kustomize", "build", str(work)], cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+
+
+def render_rules(work, ref):
+    chart = source(f"{ROOK}/ocirepository.yaml", ref)
+    url = select_yaml(chart, ".spec.url", "yaml").strip()
+    version = select_yaml(chart, ".spec.ref.tag", "yaml").strip()
+    release = source(f"{ROOK}/helmrelease.yaml", ref)
+    values = work / "values.yaml"
+    values.write_text(select_yaml(release, ".spec.values", "yaml"))
+    manifest = output(
+        "helm", "template", "rook-ceph-cluster", url,
+        "--version", version, "--namespace", "rook-ceph", "--values", str(values),
+        "--show-only", "templates/prometheusrules.yaml",
+    )
+    rook = post_render(work, release, manifest)
+    rook.check_returncode()
 
     groups = []
     for rendered, names in [
-        (output("kustomize", "build", str(work)), {CEPH, "PrometheusJobMissing", "CephMgrPrometheusModuleInactive"}),
+        (rook.stdout, {CEPH, "PrometheusJobMissing", "CephMgrPrometheusModuleInactive"}),
         (source(OPERATOR, ref), {RESCUE, "DevEnvOperatorMetricsAbsent"}),
     ]:
         for group in json.loads(select_yaml(rendered, ".spec.groups")):
@@ -72,6 +95,17 @@ def render_rules(work, ref):
 
 def samples(metric, values):
     return {"series": metric, "values": values}
+
+
+def mgr_samples(metric, end, *gaps):
+    """Use 10s scrapes, at +2s on the whole-second replay grid."""
+    values = ["_"] * (end + 1)
+    values[0] = "1"  # Warm up the first evaluation.
+    values[2::10] = ["1"] * len(values[2::10])
+    for first_stale, resume in gaps:
+        values[first_stale:resume] = ["_"] * (resume - first_stale)
+        values[first_stale] = "stale"
+    return samples(metric, " ".join(values))
 
 
 def spans(*intervals):
@@ -91,40 +125,36 @@ def alert_checks(alert, firing, pending, end):
     return checks
 
 
-def case(name, alert, inputs, firing, pending, end):
+def case(name, alert, inputs, firing, pending, end, sample_interval="30s"):
     return {
         "name": name,
-        "interval": "30s",
+        "interval": sample_interval,
         "input_series": inputs,
         "promql_expr_test": alert_checks(alert, spans(*firing), spans(*pending), end),
     }
 
 
-def cases(held_ceph):
+def cases(ruleset):
     tests = []
-    ceph_clear = 150 if held_ceph else 90
-    for missed in (1, 2, 3):
-        resume = 90 + missed * EVALUATION
-        end = resume + 60
-        # At 150s a matching sample preserves firing. A third miss at
-        # that same evaluation resolves the alert.
-        bridged = held_ceph and missed <= 2
-        tests.append(case(
-            f"{CEPH} / {missed} missed evaluation(s)", CEPH,
-            [samples(CEPH_INPUT, "1x2 stale " + "_ " * (missed - 1) + "1x2")],
-            [(60, end + EVALUATION)] if bridged else [(60, ceph_clear), (end, end + EVALUATION)],
-            [(0, 60)] if bridged else [(0, 60), (resume, end)], end,
-        ))
+    held_ceph = ruleset == "hold-60"
+    bridges_gap = ruleset != "baseline"
+    ceph_clear = 150 if bridges_gap else 90
+    recurrence_clear = 150 if held_ceph else 90
+    # In the replay, scrapes are about 1.5s after each 10s boundary. Test
+    # a failure just after the last matching evaluation and two scrapes
+    # later, when the last good sample is inside the missing interval.
+    for first_stale, phase in [(62, "early scrape failure"), (82, "late scrape failure")]:
+        tests.extend(ceph_gap_cases(first_stale, phase, bridges_gap, ceph_clear))
 
-    # OP995/11113. Each point projects the 10s samples onto the observed 30s
-    # evaluation grid. Stale markers at the two empty evaluations are inferred.
-    # t=0 aligns to 22:14:28.346Z; the first firing in the window was already active.
+    # OP995/11113. t=0 aligns to 22:14:28.346Z. Recreate both pairs of
+    # failed scrapes at 1s precision and infer a stale marker at each first
+    # failure. The first firing in the window was already active.
     tests.append(case(
         f"{CEPH} / 2026-12-04 replay", CEPH,
-        [samples(CEPH_INPUT, "1x7 stale 1x1 stale 1x5"),
-         samples(CEPH_UP, "1x7 0 1x1 0 1x5")],
-        [(60, 540)] if held_ceph else [(60, 240), (420, 540)],
-        [(0, 60)] if held_ceph else [(0, 60), (270, 330), (360, 420)], 510,
+        [mgr_samples(CEPH_INPUT, 510, (222, 242), (312, 332))],
+        [(60, 540)] if bridges_gap else [(60, 240), (420, 540)],
+        [(0, 60)] if bridges_gap else [(0, 60), (270, 330), (360, 420)], 510,
+        sample_interval="1s",
     ))
 
     # The fixture counter represents a second crash record at 90s. The deployed
@@ -141,8 +171,8 @@ def cases(held_ceph):
     })
     tests.append(unseen_crash)
 
-    # The distinct critical alert becomes due on the evaluation that starts
-    # the Ceph hold. Assert its usual pending and firing times on both rulesets.
+    # The distinct critical alert becomes due at the first missed Ceph
+    # evaluation. Assert its usual pending and firing times in all rulesets.
     distinct_alert = case(
         f"{RESCUE} / first firing during a Ceph gap", RESCUE,
         [samples(CEPH_INPUT, "0x36 1x2 stale 1x2"), samples(RESCUE_INPUT, "1x43")],
@@ -155,8 +185,8 @@ def cases(held_ceph):
     }]
     distinct_alert["promql_expr_test"] += alert_checks(
         CEPH,
-        spans((1170, 1320)) if held_ceph else spans((1170, 1200), (1290, 1320)),
-        spans((1110, 1170)) if held_ceph else spans((1110, 1170), (1230, 1290)),
+        spans((1170, 1320)) if bridges_gap else spans((1170, 1200), (1290, 1320)),
+        spans((1110, 1170)) if bridges_gap else spans((1110, 1170), (1230, 1290)),
         1290,
     )
     tests.append(distinct_alert)
@@ -186,10 +216,13 @@ def cases(held_ceph):
         [samples(RESCUE_INPUT, "0 1x40 0x61 1x40"), samples(OPERATOR_SESSIONS, "1x144")],
         [(1230, 3060), (4320, 4350)], [(30, 1230), (3120, 4320)], 4320,
     ))
+    pending_survives_gap = ruleset == "candidate"
     tests.append(case(
         f"{CEPH} / gap while pending", CEPH,
-        [samples(CEPH_INPUT, "1x1 stale 1x2")],
-        [(150, 180)], [(0, 60), (90, 150)], 150,
+        [mgr_samples(CEPH_INPUT, 150, (52, 82))],
+        [(60, 180)] if pending_survives_gap else [(150, 180)],
+        [(0, 60)] if pending_survives_gap else [(0, 60), (90, 150)],
+        150, sample_interval="1s",
     ))
     # With healthy telemetry, explicit zeros model real clearance. Test a
     # return inside the hold, exactly at expiry, and one evaluation later.
@@ -202,14 +235,14 @@ def cases(held_ceph):
             f"{CEPH} / same-label recurrence after {clearance}s of real clearance", CEPH,
             [samples(CEPH_INPUT, f"1x2 0x{clear_ticks - 1} 1x2"),
              samples(CEPH_UP, f"1x{end // EVALUATION}")],
-            [(60, end + EVALUATION)] if bridged else [(60, ceph_clear), (end, end + EVALUATION)],
+            [(60, end + EVALUATION)] if bridged else [(60, recurrence_clear), (end, end + EVALUATION)],
             [(0, 60)] if bridged else [(0, 60), (resume, end)], end,
         ))
 
     ceph_missing = case(
         f"{CEPH} / telemetry missing with target absent", CEPH,
-        [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x2 stale")],
-        [(60, ceph_clear)], [(0, 60)], 240,
+        [mgr_samples(CEPH_INPUT, 240, (82, 241)), mgr_samples(CEPH_UP, 240, (82, 241))],
+        [(60, ceph_clear)], [(0, 60)], 240, sample_interval="1s",
     )
     ceph_missing["promql_expr_test"] += alert_checks(
         "PrometheusJobMissing", spans((120, 270)), spans((90, 120)), 240,
@@ -218,8 +251,8 @@ def cases(held_ceph):
 
     ceph_partial = case(
         f"{CEPH} / telemetry missing with healthy target", CEPH,
-        [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x60")],
-        [(60, ceph_clear)], [(0, 60)], 1800,
+        [mgr_samples(CEPH_INPUT, 1800, (62, 1801)), mgr_samples(CEPH_UP, 1800)],
+        [(60, ceph_clear)], [(0, 60)], 1800, sample_interval="1s",
     )
     ceph_partial["promql_expr_test"] += alert_checks("PrometheusJobMissing", set(), set(), 1800)
     ceph_partial["promql_expr_test"] += alert_checks("CephMgrPrometheusModuleInactive", set(), set(), 1800)
@@ -245,24 +278,38 @@ def cases(held_ceph):
     return tests
 
 
+def ceph_gap_cases(first_stale, phase, bridges_gap, ceph_clear):
+    for missed in (1, 2, 3):
+        resume = 90 + missed * EVALUATION
+        end = resume + 60
+        bridged = bridges_gap and missed <= 2
+        yield case(
+            f"{CEPH} / {missed} missed evaluation(s), {phase}", CEPH,
+            [mgr_samples(CEPH_INPUT, end, (first_stale, resume - 8))],
+            [(60, end + EVALUATION)] if bridged else [(60, ceph_clear), (end, end + EVALUATION)],
+            [(0, 60)] if bridged else [(0, 60), (resume, end)],
+            end, sample_interval="1s",
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rules", choices=("baseline", "candidate"))
-    parser.add_argument("expect", choices=("baseline", "candidate"))
+    parser.add_argument("rules", choices=RULESETS)
+    parser.add_argument("expect", choices=RULESETS)
     args = parser.parse_args()
     promtool = os.environ.get("PROMTOOL", str(Path.home() / ".local/bin/promtool"))
     with tempfile.TemporaryDirectory(prefix="alert-gap-refire-") as directory:
         work = Path(directory)
-        rules = render_rules(work, BASELINE if args.rules == "baseline" else None)
+        rules = render_rules(work, RULESETS[args.rules])
         (work / "rules.yml").write_text(json.dumps(rules))
         (work / "tests.yml").write_text(json.dumps({
             "rule_files": ["rules.yml"],
             "evaluation_interval": "30s",
-            "tests": cases(args.expect == "candidate"),
+            "tests": cases(args.expect),
         }))
         result = subprocess.run(
             [promtool, "test", "rules", "--junit=results.xml", "tests.yml"],
-            cwd=work, env={**os.environ, "GOMAXPROCS": "2"}, check=False,
+            cwd=work, env=prometheus_env(), check=False,
         )
         report = ET.parse(work / "results.xml")
         results = report.findall(".//testcase")

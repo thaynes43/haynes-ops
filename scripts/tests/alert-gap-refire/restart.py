@@ -13,7 +13,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from run import BASELINE, RESCUE, render_rules
+from run import RESCUE, RULESETS, prometheus_env, render_rules
 
 # Two existing alert identities, anonymized. Both had the same ActiveAt and
 # timeline. Each input gauge had value 1 on both replicas whenever sampled.
@@ -50,11 +50,7 @@ def replay(work, promtool, prometheus):
     fixture = work / "history.om"
     fixture.write_text("\n".join([*history, "# EOF", ""]))
     storage = work / "tsdb"
-    env = {
-        key: value for key, value in os.environ.items()
-        if key != "KUBECONFIG" and not key.startswith("KUBERNETES_")
-    }
-    env["GOMAXPROCS"] = "2"
+    env = prometheus_env()
     subprocess.run(
         [promtool, "tsdb", "create-blocks-from", "openmetrics", "--quiet", str(fixture), str(storage)],
         check=True, env=env,
@@ -108,14 +104,14 @@ def replay(work, promtool, prometheus):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in {"baseline", "candidate"}:
-        raise SystemExit(f"Usage: {sys.argv[0]} baseline|candidate")
+    if len(sys.argv) != 2 or sys.argv[1] not in RULESETS:
+        raise SystemExit(f"Usage: {sys.argv[0]} {'|'.join(RULESETS)}")
     bin_dir = Path.home() / ".local/bin"
     promtool = os.environ.get("PROMTOOL", str(bin_dir / "promtool"))
     prometheus = os.environ.get("PROMETHEUS", str(bin_dir / "prometheus"))
     with tempfile.TemporaryDirectory(prefix="alert-gap-restart-") as directory:
         work = Path(directory)
-        rules = render_rules(work, BASELINE if sys.argv[1] == "baseline" else None)
+        rules = render_rules(work, RULESETS[sys.argv[1]])
         (work / "rules.yml").write_text(json.dumps(rules))
         return replay(work, promtool, prometheus)
 
