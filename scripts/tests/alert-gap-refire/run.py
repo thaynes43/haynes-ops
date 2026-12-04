@@ -139,12 +139,13 @@ def cases(ruleset):
     held_ceph = ruleset == "hold-60"
     bridges_gap = ruleset != "baseline"
     ceph_clear = 150 if bridges_gap else 90
+    early_clear = 120 if ruleset == "candidate" else ceph_clear
     recurrence_clear = 150 if held_ceph else 90
     # In the replay, scrapes are about 1.5s after each 10s boundary. Test
     # a failure just after the last matching evaluation and two scrapes
     # later, when the last good sample is inside the missing interval.
-    for first_stale, phase in [(62, "early scrape failure"), (82, "late scrape failure")]:
-        tests.extend(ceph_gap_cases(first_stale, phase, bridges_gap, ceph_clear))
+    tests.extend(ceph_gap_cases(62, "early scrape failure", early_clear))
+    tests.extend(ceph_gap_cases(82, "late scrape failure", ceph_clear))
 
     # OP995/11113. t=0 aligns to 22:14:28.346Z. Recreate both pairs of
     # failed scrapes at 1s precision and infer a stale marker at each first
@@ -224,6 +225,14 @@ def cases(ruleset):
         [(0, 60)] if pending_survives_gap else [(0, 60), (90, 150)],
         150, sample_interval="1s",
     ))
+    # One 1 at t=29 starts pending at t=30. Scrapes fail from t=39
+    # until a 0 at t=99. At t=90 the 1 is 61s old and cannot fire,
+    # though the previous 70s expression would still see it.
+    tests.append(case(
+        f"{CEPH} / one positive scrape before a 60s scrape outage", CEPH,
+        [samples(CEPH_INPUT, "_x28 1 _x8 stale _x58 0")],
+        [], [(30, 90 if pending_survives_gap else 60)], 120, sample_interval="1s",
+    ))
     # With healthy telemetry, explicit zeros model real clearance. Test a
     # return inside the hold, exactly at expiry, and one evaluation later.
     for clear_ticks in (1, 2, 3):
@@ -252,7 +261,7 @@ def cases(ruleset):
     ceph_partial = case(
         f"{CEPH} / telemetry missing with healthy target", CEPH,
         [mgr_samples(CEPH_INPUT, 1800, (62, 1801)), mgr_samples(CEPH_UP, 1800)],
-        [(60, ceph_clear)], [(0, 60)], 1800, sample_interval="1s",
+        [(60, early_clear)], [(0, 60)], 1800, sample_interval="1s",
     )
     ceph_partial["promql_expr_test"] += alert_checks("PrometheusJobMissing", set(), set(), 1800)
     ceph_partial["promql_expr_test"] += alert_checks("CephMgrPrometheusModuleInactive", set(), set(), 1800)
@@ -278,11 +287,11 @@ def cases(ruleset):
     return tests
 
 
-def ceph_gap_cases(first_stale, phase, bridges_gap, ceph_clear):
+def ceph_gap_cases(first_stale, phase, ceph_clear):
     for missed in (1, 2, 3):
         resume = 90 + missed * EVALUATION
         end = resume + 60
-        bridged = bridges_gap and missed <= 2
+        bridged = resume <= ceph_clear
         yield case(
             f"{CEPH} / {missed} missed evaluation(s), {phase}", CEPH,
             [mgr_samples(CEPH_INPUT, end, (first_stale, resume - 8))],

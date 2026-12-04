@@ -13,7 +13,7 @@ from run import BASELINE, CEPH, ROOK, ROOT, output, post_render, select_yaml
 CHART_DIGEST = "sha256:c4e1a8533f3e3a3cc355aef8cfab8ade144926d29068f9977bf90a04e3c3b1b6"
 RULE_PATH = "/spec/groups/12/rules/0"
 UPSTREAM = 'expr: ceph_health_detail{name="RECENT_CRASH"} == 1'
-CANDIDATE = 'expr: last_over_time(ceph_health_detail{name="RECENT_CRASH"}[70s]) == 1'
+CANDIDATE = 'expr: last_over_time(ceph_health_detail{name="RECENT_CRASH"}[60s]) == 1'
 
 
 def rook_sources(directory):
