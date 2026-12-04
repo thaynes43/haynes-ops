@@ -104,10 +104,11 @@ def cases(held_ceph):
                             ("beyond the hold", 5)]:
         end = (5 + gap_ticks) * EVALUATION
         covered = held_ceph and gap_ticks < 5
+        first_end = 210 if held_ceph else 90
         tests.append(case(
             f"{CEPH} / {name}", CEPH,
             [samples(CEPH_INPUT, "1x2 stale " + "_ " * (gap_ticks - 1) + "1x2")],
-            [(60, end + EVALUATION)] if covered else [(60, 90), (end, end + EVALUATION)],
+            [(60, end + EVALUATION)] if covered else [(60, first_end), (end, end + EVALUATION)],
             [(0, 60)] if covered else [(0, 60), (end - 60, end)], end,
         ))
 
