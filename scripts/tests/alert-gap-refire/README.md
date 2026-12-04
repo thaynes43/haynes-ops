@@ -58,6 +58,16 @@ Extracted binary SHA-256 values were
 `fe1fc9a01dbe3c6bd8abda3f050fc9fc85483cbea2b36c8603eef34cbbd36ff9` for
 `prometheus`. [Prometheus 3.16.0 release](https://github.com/prometheus/prometheus/releases/tag/v3.16.0)
 
+## Full chart render
+
+For the baseline and candidate, build the Rook cluster directory with
+`kustomize build`, then run `helm template` for the full pinned Rook
+1.21.3 chart with the rendered HelmRelease values. Apply the HelmRelease
+post-render patches to each complete chart with `kustomize build`.
+The unified diff of those two outputs is 10 lines, including headers
+and context, with one insertion and zero deletions. The only inserted
+field is `keep_firing_for: 60s` on `CephDaemonCrash`.
+
 ## Historical replays
 
 - **CephDaemonCrash, 2026-12-04.** The matching scrape target reported `up=0`
