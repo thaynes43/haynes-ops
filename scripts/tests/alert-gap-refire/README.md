@@ -38,9 +38,9 @@ The wrappers run one suite at a time with `GOMAXPROCS=2`.
 
 | Command | Passed | Failed |
 | --- | ---: | ---: |
-| `python3 scripts/tests/alert-gap-refire/run.py baseline baseline` | 18 | 0 |
-| `python3 scripts/tests/alert-gap-refire/run.py baseline candidate` (expected red) | 8 | 10 |
-| `python3 scripts/tests/alert-gap-refire/run.py candidate candidate` | 18 | 0 |
+| `python3 scripts/tests/alert-gap-refire/run.py baseline baseline` | 20 | 0 |
+| `python3 scripts/tests/alert-gap-refire/run.py baseline candidate` (expected red) | 10 | 10 |
+| `python3 scripts/tests/alert-gap-refire/run.py candidate candidate` | 20 | 0 |
 | `python3 scripts/tests/alert-gap-refire/restart.py baseline` | 2 | 0 |
 | `python3 scripts/tests/alert-gap-refire/restart.py candidate` | 2 | 0 |
 
@@ -80,7 +80,7 @@ Extracted binary SHA-256 values were
 
 Prometheus restores `ActiveAt` for an alert that is active during startup.
 The next transition to firing sets a new `FiredAt`, which the notifier uses
-as `StartsAt`. The effective default resend delay is 60 seconds. Prometheus
+as `StartsAt`. The default minimum resend interval is 60 seconds. Prometheus
 sets the alert's validity to four times the greater of that delay and the
 rule interval, giving 240 seconds here. Even a renewal at the last pre-outage
 evaluation on November 26 could have expired by 17:23:13.218Z. The observed
@@ -108,13 +108,15 @@ these counts. Reported sends are sender evidence.
 | --- | ---: | --- | --- |
 | CephDaemonCrash, 30s, 90s, or 120s gap, or 60s stale scrape restart | 2 → 1 each | Up to 1 extra firing and 1 resolve | 0 gap-induced |
 | CephDaemonCrash, 150s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Still possible after the hold expires |
-| CephDaemonCrash, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | 0 gap-induced expected |
+| CephDaemonCrash, same crash records across scrape gaps, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | 0 gap-induced expected |
+| CephDaemonCrash, a new crash record arrives while RECENT_CRASH stays 1 | 1 → 1 | No new rule transition for the record | No new rule transition for the record |
+| Distinct new critical alert, DevEnvRescueFailed, first becomes due during the Ceph gap | 1 → 1 | Firing at 1200s and eligible for its own group wait | Same |
 | CephDaemonCrash, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 60s each time, eligible for 1 resolve on recovery | Same initial firing eligibility, resolve eligibility 120s later |
 | CephDaemonCrash, real 30s clearance followed by same-label recurrence | 2 → 1 | Up to 1 extra firing and 1 resolve | Remains firing throughout, with 0 transition sends |
 | DevEnvRescueFailed, 60s or 1260s gap, or 180s stale scrape restart | 1 → 1 each | 0 gap-induced | 0 gap-induced |
 | DevEnvRescueFailed, 1860s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Same |
 | DevEnvRescueFailed, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 1200s each time, eligible for 1 resolve 1800s after clearance | Same |
-| DevEnvRescueFailed, 2026-11-26 restart replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send observed | 1 resend expected on the same trace |
+| DevEnvRescueFailed, 2026-11-26 restart replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send reported | Resend remains possible on the same trace |
 | CephDaemonCrash, telemetry stays absent | 1 → 1 | Resolve eligibility on the first nonmatching evaluation | Resolve eligibility 120s later |
 | DevEnvRescueFailed, telemetry stays absent | 1 → 1 | Resolve eligibility 1800s after the first nonmatching evaluation | Same |
 
@@ -122,7 +124,20 @@ The hold starts at the first nonmatching evaluation. A good sample evaluated
 at the expiry boundary keeps the episode firing. If the gap outlasts the
 hold, the next matching evaluation starts the usual `for` period. A genuine
 same-label recurrence during Ceph's two-minute hold shares the original
-episode. The health bit has no per-crash identity.
+episode. The health bit has no per-crash identity, so an added record while
+it stays 1 is invisible in both rulesets. The regression uses a fixture
+counter to mark the arrival while keeping the actual rule input constant.
+The distinct critical alert test checks firing state and severity. Delivery
+timings are inferred from routing and deduplication behavior.
+
+For an already-notified group, the same-label recurrence can lose a fresh
+page if the baseline would have sent a resolve before the recurrence fired.
+An unchanged firing set waits for the scheduled repeat, which may occur
+12 hours plus one 600-second group interval after the last successful send.
+That repeat belongs to the original alert. A sustained clear takes another
+120 seconds at the rule and can miss an Alertmanager flush. A transient
+clear within the hold can produce no resolve, and a repeat due during the
+hold can still send.
 
 ## Sustained telemetry loss
 

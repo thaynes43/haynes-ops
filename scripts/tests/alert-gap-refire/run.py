@@ -125,6 +125,34 @@ def cases(held_ceph):
         [(0, 60)] if held_ceph else [(0, 60), (270, 330), (360, 420)], 510,
     ))
 
+    # The fixture counter represents a second crash record at 90s. The deployed
+    # rule observes only RECENT_CRASH, which stays at 1 across that arrival.
+    unseen_crash = case(
+        f"{CEPH} / new crash record while RECENT_CRASH stays high", CEPH,
+        [samples(CEPH_INPUT, "1x6"), samples("test_ceph_crash_records", "1x2 2x3")],
+        [(60, 210)], [(0, 60)], 180,
+    )
+    unseen_crash["promql_expr_test"].append({
+        "expr": "test_ceph_crash_records - test_ceph_crash_records offset 30s",
+        "eval_time": "90s",
+        "exp_samples": [{"labels": "{}", "value": 1}],
+    })
+    tests.append(unseen_crash)
+
+    # The distinct critical alert becomes due on the evaluation that starts
+    # the Ceph hold. Assert its usual pending and firing times on both rulesets.
+    distinct_alert = case(
+        f"{RESCUE} / first firing during a Ceph gap", RESCUE,
+        [samples(CEPH_INPUT, "0x36 1x2 stale 1x2"), samples(RESCUE_INPUT, "1x43")],
+        [(1200, 1320)], [(0, 1200)], 1290,
+    )
+    distinct_alert["alert_rule_test"] = [{
+        "eval_time": "1200s",
+        "alertname": RESCUE,
+        "exp_alerts": [{"exp_labels": {"namespace": "dev-agents", "session": "example", "severity": "critical"}}],
+    }]
+    tests.append(distinct_alert)
+
     for name, gap_ticks in [("short gap", 2), ("longer than for", 42), ("stale scrape restart", 6),
                             ("beyond the existing hold", 62)]:
         first_stale = 1230
