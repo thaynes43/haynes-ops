@@ -1,7 +1,7 @@
 # Story 1004 · Critical alert re-fires
 
 `CephDaemonCrash` loses its firing state when the Ceph manager scrape fails. A
-two-minute `keep_firing_for` bridges the observed scrape failures for a firing
+60-second `keep_firing_for` bridges the observed scrape failures for a firing
 alert with the same labels. `DevEnvRescueFailed` already has a 30-minute hold.
 The November resend followed a successful restoration of the alert state
 after Prometheus restarted. Extending the hold would leave that outage
@@ -28,7 +28,9 @@ test on the alert name. Checks read firing and pending state on every evaluation
 The stale scrape restart cases model series interruption while the evaluator
 runs. The separate boot replay runs the actual Prometheus binary from persisted
 history, with a 1-second evaluation interval to exercise startup without waiting
-for the production cadence. It starts with zero scrape or Alertmanager targets.
+for the production cadence. The wrapper removes `KUBERNETES_*` and `KUBECONFIG`
+from the child environment and configures zero scrape targets and zero
+Alertmanager destinations.
 
 Run from the repository root with Python 3, Helm, Kustomize, yq, and the
 matching public Linux amd64 release in `~/.local/bin`. `PROMTOOL` and
@@ -39,7 +41,7 @@ The wrappers run one suite at a time with `GOMAXPROCS=2`.
 | Command | Passed | Failed |
 | --- | ---: | ---: |
 | `python3 scripts/tests/alert-gap-refire/run.py baseline baseline` | 20 | 0 |
-| `python3 scripts/tests/alert-gap-refire/run.py baseline candidate` (expected red) | 10 | 10 |
+| `python3 scripts/tests/alert-gap-refire/run.py baseline candidate` (expected red) | 9 | 11 |
 | `python3 scripts/tests/alert-gap-refire/run.py candidate candidate` | 20 | 0 |
 | `python3 scripts/tests/alert-gap-refire/restart.py baseline` | 2 | 0 |
 | `python3 scripts/tests/alert-gap-refire/restart.py candidate` | 2 | 0 |
@@ -66,7 +68,10 @@ Extracted binary SHA-256 values were
   22:20:28.346Z and 22:20:58.346Z, then fires at 22:21:28.346Z.
   The candidate fires continuously through both gaps. OP995 comment 11113
   recorded the ensuing Alertmanager push at 22:22:28Z. The cause of the
-  failed scrapes is unknown.
+  failed scrapes was outside this replay. The 14-day review in OP1004 comment
+  11142 measured 86 returns after a single missed evaluation and one return
+  after two separate single misses. The tested one-miss behavior covers all
+  87 returns on that grid.
 - **DevEnvRescueFailed, 2026-11-26.** In both alert instances, the last firing
   before the restart was 17:19:13.218Z, and the first on return was
   17:24:13.218Z. Both had the same original `ActiveAt`, 2026-11-12T14:27:13Z,
@@ -106,38 +111,49 @@ these counts. Reported sends are sender evidence.
 
 | Case | Firing episodes today → candidate | Notifications today | Notifications with candidate |
 | --- | ---: | --- | --- |
-| CephDaemonCrash, 30s, 90s, or 120s gap, or 60s stale scrape restart | 2 → 1 each | Up to 1 extra firing and 1 resolve | 0 gap-induced |
-| CephDaemonCrash, 150s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Still possible after the hold expires |
+| CephDaemonCrash, one or two consecutive missed evaluations (30s or 60s to the return) | 2 → 1 each | Up to 1 extra firing and 1 resolve | 0 gap-induced |
+| CephDaemonCrash, three consecutive missed evaluations (90s to the return) | 2 → 2 | Up to 1 extra firing and 1 resolve | Still possible after the hold expires |
 | CephDaemonCrash, same crash records across scrape gaps, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | 0 gap-induced expected |
 | CephDaemonCrash, a new crash record arrives while RECENT_CRASH stays 1 | 1 → 1 | No new rule transition for the record | No new rule transition for the record |
 | Distinct new critical alert, DevEnvRescueFailed, first becomes due during the Ceph gap | 1 → 1 | Firing at 1200s and eligible for its own group wait | Same |
-| CephDaemonCrash, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 60s each time, eligible for 1 resolve on recovery | Same initial firing eligibility, resolve eligibility 120s later |
-| CephDaemonCrash, real 30s clearance followed by same-label recurrence | 2 → 1 | Up to 1 extra firing and 1 resolve | Remains firing throughout, with 0 transition sends |
+| CephDaemonCrash, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 60s each time, eligible for 1 resolve on recovery | Same initial firing eligibility, resolve eligibility 60s later |
+| CephDaemonCrash, real 30s or 60s clearance followed by same-label recurrence | 2 → 1 each | Up to 1 extra firing and 1 resolve | Remains firing throughout, with 0 transition sends |
+| CephDaemonCrash, real clearance followed by same-label recurrence at 90s | 2 → 2 | Up to 1 extra firing and 1 resolve | A new firing episode after the usual 60s `for`. Alertmanager must observe the resolve for the same labels to page again on the transition |
 | DevEnvRescueFailed, 60s or 1260s gap, or 180s stale scrape restart | 1 → 1 each | 0 gap-induced | 0 gap-induced |
 | DevEnvRescueFailed, 1860s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Same |
 | DevEnvRescueFailed, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 1200s each time, eligible for 1 resolve 1800s after clearance | Same |
 | DevEnvRescueFailed, 2026-11-26 restart replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send reported | Resend remains possible on the same trace |
-| CephDaemonCrash, telemetry stays absent | 1 → 1 | Resolve eligibility on the first nonmatching evaluation | Resolve eligibility 120s later |
+| CephDaemonCrash, telemetry stays absent | 1 → 1 | Resolve eligibility on the first nonmatching evaluation | Resolve eligibility 60s later |
 | DevEnvRescueFailed, telemetry stays absent | 1 → 1 | Resolve eligibility 1800s after the first nonmatching evaluation | Same |
 
-The hold starts at the first nonmatching evaluation. A good sample evaluated
-at the expiry boundary keeps the episode firing. If the gap outlasts the
-hold, the next matching evaluation starts the usual `for` period. A genuine
-same-label recurrence during Ceph's two-minute hold shares the original
-episode. The health bit has no per-crash identity, so an added record while
+The hold starts at the first nonmatching evaluation (0s on this clock). On
+the 30s grid, one miss returns at 30s and two misses return at 60s. Both
+bridge the gap. Two misses is the longest bridged gap because a match at the
+60s expiry tick keeps the episode firing. Three misses is the first gap that
+breaks firing because the 60s tick still has no match. The return at 90s
+starts the usual 60s `for` and fires at 150s.
+
+A real same-label return at 30s or at the 60s expiry tick shares the original
+episode. At 90s, the first grid tick outside the hold, it starts a new one.
+These times are measured between evaluations that first see clearance and
+return. The health bit has no per-crash identity, so an added record while
 it stays 1 is invisible in both rulesets. The regression uses a fixture
 counter to mark the arrival while keeping the actual rule input constant.
 The distinct critical alert test checks firing state and severity. Delivery
 timings are inferred from routing and deduplication behavior.
 
-For an already-notified group, the same-label recurrence can lose a fresh
-page if the baseline would have sent a resolve before the recurrence fired.
-An unchanged firing set waits for the scheduled repeat, which may occur
-12 hours plus one 600-second group interval after the last successful send.
-That repeat belongs to the original alert. A sustained clear takes another
-120 seconds at the rule and can miss an Alertmanager flush. A transient
-clear within the hold can produce no resolve, and a repeat due during the
-hold can still send.
+A distinct new critical alert or a fresh Ceph alert in a new group gains 0s
+of first-page delay. An existing group still uses its normal 600s flush
+interval. A same-label recurrence within 60s of the first clear evaluation
+gets no separate firing transition and can lose its own page altogether,
+with no finite added delay for that page. An unchanged firing set may send
+a scheduled reminder for the original episode.
+
+A sustained clear adds 60s to rule resolution. At the same Alertmanager
+group phase, the hold can miss one flush, adding up to 600s to resolve
+notification eligibility. The total from the first clear evaluation is
+up to 660s before delivery retries or outages. A clearance bridged by the
+hold can produce no resolve.
 
 ## Sustained telemetry loss
 
@@ -152,8 +168,7 @@ hold can still send.
   is no specific alert for that loss, and the primary rule clears after
   1800 seconds of nonmatching evaluations.
 
-## Owner decision
+## Delivery status
 
-- The offline tests and evidence can ship now as a held draft for independent review.
-- The Ceph rule needs Tom's authorization to ship, and a rule hold cannot prevent rescue resends when Prometheus stops renewing alerts.
-- Tom can approve a 120-second Ceph recovery delay and same-label coalescing, keep immediate Ceph recovery with the re-fire risk, or commission a separate change for restart continuity.
+The 60-second candidate is for independent review in a held draft.
+Installation and production acceptance are pending.

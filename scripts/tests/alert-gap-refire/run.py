@@ -102,16 +102,18 @@ def case(name, alert, inputs, firing, pending, end):
 
 def cases(held_ceph):
     tests = []
-    for name, gap_ticks in [("short gap", 1), ("longer than for", 3), ("stale scrape restart", 2),
-                            ("at the hold boundary", 4), ("beyond the hold", 5)]:
-        end = (5 + gap_ticks) * EVALUATION
-        covered = held_ceph and gap_ticks < 5
-        first_end = 210 if held_ceph else 90
+    ceph_clear = 150 if held_ceph else 90
+    for missed in (1, 2, 3):
+        resume = 90 + missed * EVALUATION
+        end = resume + 60
+        # At 150s a matching sample preserves firing. A third miss at
+        # that same evaluation resolves the alert.
+        bridged = held_ceph and missed <= 2
         tests.append(case(
-            f"{CEPH} / {name}", CEPH,
-            [samples(CEPH_INPUT, "1x2 stale " + "_ " * (gap_ticks - 1) + "1x2")],
-            [(60, end + EVALUATION)] if covered else [(60, first_end), (end, end + EVALUATION)],
-            [(0, 60)] if covered else [(0, 60), (end - 60, end)], end,
+            f"{CEPH} / {missed} missed evaluation(s)", CEPH,
+            [samples(CEPH_INPUT, "1x2 stale " + "_ " * (missed - 1) + "1x2")],
+            [(60, end + EVALUATION)] if bridged else [(60, ceph_clear), (end, end + EVALUATION)],
+            [(0, 60)] if bridged else [(0, 60), (resume, end)], end,
         ))
 
     # OP995/11113. Each point projects the 10s samples onto the observed 30s
@@ -151,6 +153,12 @@ def cases(held_ceph):
         "alertname": RESCUE,
         "exp_alerts": [{"exp_labels": {"namespace": "dev-agents", "session": "example", "severity": "critical"}}],
     }]
+    distinct_alert["promql_expr_test"] += alert_checks(
+        CEPH,
+        spans((1170, 1320)) if held_ceph else spans((1170, 1200), (1290, 1320)),
+        spans((1110, 1170)) if held_ceph else spans((1110, 1170), (1230, 1290)),
+        1290,
+    )
     tests.append(distinct_alert)
 
     for name, gap_ticks in [("short gap", 2), ("longer than for", 42), ("stale scrape restart", 6),
@@ -171,7 +179,7 @@ def cases(held_ceph):
     tests.append(case(
         f"{CEPH} / new alerts and real recovery", CEPH,
         [samples(CEPH_INPUT, "0 1x2 0x5 1x3"), samples(CEPH_UP, "1x13")],
-        [(90, 240 if held_ceph else 120), (360, 420)], [(30, 90), (300, 360)], 390,
+        [(90, 180 if held_ceph else 120), (360, 420)], [(30, 90), (300, 360)], 390,
     ))
     tests.append(case(
         f"{RESCUE} / new alerts and real recovery", RESCUE,
@@ -183,17 +191,25 @@ def cases(held_ceph):
         [samples(CEPH_INPUT, "1x1 stale 1x2")],
         [(150, 180)], [(0, 60), (90, 150)], 150,
     ))
-    tests.append(case(
-        f"{CEPH} / same label recurrence before the hold expires", CEPH,
-        [samples(CEPH_INPUT, "1x2 0 1x2"), samples(CEPH_UP, "1x6")],
-        [(60, 210)] if held_ceph else [(60, 90), (180, 210)],
-        [(0, 60)] if held_ceph else [(0, 60), (120, 180)], 180,
-    ))
+    # With healthy telemetry, explicit zeros model real clearance. Test a
+    # return inside the hold, exactly at expiry, and one evaluation later.
+    for clear_ticks in (1, 2, 3):
+        clearance = clear_ticks * EVALUATION
+        resume = 90 + clearance
+        end = resume + 60
+        bridged = held_ceph and clear_ticks <= 2
+        tests.append(case(
+            f"{CEPH} / same-label recurrence after {clearance}s of real clearance", CEPH,
+            [samples(CEPH_INPUT, f"1x2 0x{clear_ticks - 1} 1x2"),
+             samples(CEPH_UP, f"1x{end // EVALUATION}")],
+            [(60, end + EVALUATION)] if bridged else [(60, ceph_clear), (end, end + EVALUATION)],
+            [(0, 60)] if bridged else [(0, 60), (resume, end)], end,
+        ))
 
     ceph_missing = case(
         f"{CEPH} / telemetry missing with target absent", CEPH,
         [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x2 stale")],
-        [(60, 210 if held_ceph else 90)], [(0, 60)], 240,
+        [(60, ceph_clear)], [(0, 60)], 240,
     )
     ceph_missing["promql_expr_test"] += alert_checks(
         "PrometheusJobMissing", spans((120, 270)), spans((90, 120)), 240,
@@ -203,7 +219,7 @@ def cases(held_ceph):
     ceph_partial = case(
         f"{CEPH} / telemetry missing with healthy target", CEPH,
         [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x60")],
-        [(60, 210 if held_ceph else 90)], [(0, 60)], 1800,
+        [(60, ceph_clear)], [(0, 60)], 1800,
     )
     ceph_partial["promql_expr_test"] += alert_checks("PrometheusJobMissing", set(), set(), 1800)
     ceph_partial["promql_expr_test"] += alert_checks("CephMgrPrometheusModuleInactive", set(), set(), 1800)
