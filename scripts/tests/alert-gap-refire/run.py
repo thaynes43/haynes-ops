@@ -18,6 +18,8 @@ CEPH = "CephDaemonCrash"
 RESCUE = "DevEnvRescueFailed"
 CEPH_INPUT = 'ceph_health_detail{name="RECENT_CRASH",job="rook-ceph-mgr"}'
 RESCUE_INPUT = 'dev_env_session_rescue_failed{session="example"}'
+CEPH_UP = 'up{job="rook-ceph-mgr"}'
+OPERATOR_SESSIONS = "dev_env_sessions"
 EVALUATION = 30
 
 
@@ -101,7 +103,7 @@ def case(name, alert, inputs, firing, pending, end):
 def cases(held_ceph):
     tests = []
     for name, gap_ticks in [("short gap", 1), ("longer than for", 3), ("stale scrape restart", 2),
-                            ("beyond the hold", 5)]:
+                            ("at the hold boundary", 4), ("beyond the hold", 5)]:
         end = (5 + gap_ticks) * EVALUATION
         covered = held_ceph and gap_ticks < 5
         first_end = 210 if held_ceph else 90
@@ -117,7 +119,8 @@ def cases(held_ceph):
     # t=0 aligns to 22:14:28.346Z; the first firing in the window was already active.
     tests.append(case(
         f"{CEPH} / 2026-12-04 replay", CEPH,
-        [samples(CEPH_INPUT, "1x7 stale 1x1 stale 1x5")],
+        [samples(CEPH_INPUT, "1x7 stale 1x1 stale 1x5"),
+         samples(CEPH_UP, "1x7 0 1x1 0 1x5")],
         [(60, 540)] if held_ceph else [(60, 240), (420, 540)],
         [(0, 60)] if held_ceph else [(0, 60), (270, 330), (360, 420)], 510,
     ))
@@ -134,6 +137,61 @@ def cases(held_ceph):
             [(1200, 3030), (end, end + EVALUATION)] if expired else [(1200, end + EVALUATION)],
             [(0, 1200), (resume, end)] if expired else [(0, 1200)], end,
         ))
+
+    # A cold start and a new failure after a completed recovery both wait exactly
+    # the deployed 'for'. Recovery begins at t=120s / t=1260s.
+    tests.append(case(
+        f"{CEPH} / new alerts and real recovery", CEPH,
+        [samples(CEPH_INPUT, "0 1x2 0x5 1x3"), samples(CEPH_UP, "1x13")],
+        [(90, 240 if held_ceph else 120), (360, 420)], [(30, 90), (300, 360)], 390,
+    ))
+    tests.append(case(
+        f"{RESCUE} / new alerts and real recovery", RESCUE,
+        [samples(RESCUE_INPUT, "0 1x40 0x61 1x40"), samples(OPERATOR_SESSIONS, "1x144")],
+        [(1230, 3060), (4320, 4350)], [(30, 1230), (3120, 4320)], 4320,
+    ))
+    tests.append(case(
+        f"{CEPH} / gap while pending", CEPH,
+        [samples(CEPH_INPUT, "1x1 stale 1x2")],
+        [(150, 180)], [(0, 60), (90, 150)], 150,
+    ))
+
+    ceph_missing = case(
+        f"{CEPH} / telemetry missing with target absent", CEPH,
+        [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x2 stale")],
+        [(60, 210 if held_ceph else 90)], [(0, 60)], 240,
+    )
+    ceph_missing["promql_expr_test"] += alert_checks(
+        "PrometheusJobMissing", spans((120, 270)), spans((90, 120)), 240,
+    )
+    tests.append(ceph_missing)
+
+    ceph_partial = case(
+        f"{CEPH} / telemetry missing with healthy target", CEPH,
+        [samples(CEPH_INPUT, "1x2 stale"), samples(CEPH_UP, "1x60")],
+        [(60, 210 if held_ceph else 90)], [(0, 60)], 1800,
+    )
+    ceph_partial["promql_expr_test"] += alert_checks("PrometheusJobMissing", set(), set(), 1800)
+    ceph_partial["promql_expr_test"] += alert_checks("CephMgrPrometheusModuleInactive", set(), set(), 1800)
+    tests.append(ceph_partial)
+
+    rescue_missing = case(
+        f"{RESCUE} / operator metrics missing", RESCUE,
+        [samples(RESCUE_INPUT, "1x40 stale"), samples(OPERATOR_SESSIONS, "1x40 stale")],
+        [(1200, 3030)], [(0, 1200)], 3060,
+    )
+    rescue_missing["promql_expr_test"] += alert_checks(
+        "DevEnvOperatorMetricsAbsent", spans((2130, 3090)), spans((1230, 2130)), 3060,
+    )
+    tests.append(rescue_missing)
+
+    rescue_partial = case(
+        f"{RESCUE} / one failure series missing with operator metrics present", RESCUE,
+        [samples(RESCUE_INPUT, "1x40 stale"), samples(OPERATOR_SESSIONS, "1x102")],
+        [(1200, 3030)], [(0, 1200)], 3060,
+    )
+    rescue_partial["promql_expr_test"] += alert_checks("DevEnvOperatorMetricsAbsent", set(), set(), 3060)
+    tests.append(rescue_partial)
     return tests
 
 
