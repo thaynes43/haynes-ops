@@ -125,16 +125,16 @@ these counts. Reported sends are sender evidence.
 | --- | ---: | --- | --- |
 | CephDaemonCrash, one or two consecutive missed evaluations (30s or 60s to the return) | 2 → 1 each | Up to 1 extra firing and 1 resolve | 0 gap-induced |
 | CephDaemonCrash, three consecutive missed evaluations (90s to the return) | 2 → 2 | Up to 1 extra firing and 1 resolve | Still possible after the hold expires |
-| CephDaemonCrash, same crash records across scrape gaps, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | 0 gap-induced expected |
-| CephDaemonCrash, a new crash record arrives while RECENT_CRASH stays 1 | 1 → 1 | No new rule transition for the record | No new rule transition for the record |
+| **Fixed.** CephDaemonCrash re-fires across the observed scrape gaps, 2026-12-04 replay | 2 → 1 | 1 extra Alertmanager firing send observed | Continuous firing removes the gap-induced transition that could send again |
+| **Blind spot.** A new Ceph crash record arrives while RECENT_CRASH stays 1 | 1 → 1 | The flag carries no crash identity. The rule cannot see the new record | The new record is still invisible to the rule |
 | Distinct new critical alert, DevEnvRescueFailed, first becomes due during the Ceph gap | 1 → 1 | Firing at 1200s and eligible for its own group wait | Same |
 | CephDaemonCrash, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 60s each time, eligible for 1 resolve on recovery | Same initial firing eligibility, resolve eligibility 60s later |
-| CephDaemonCrash, real 30s or 60s clearance followed by same-label recurrence | 2 → 1 each | Up to 1 extra firing and 1 resolve | Remains firing throughout, with 0 transition sends |
+| **Tradeoff.** CephDaemonCrash truly clears, then returns with the same labels at 30s or 60s after the first clear evaluation | 2 → 1 each | Up to 1 new firing page and 1 resolve | The original episode stays firing through a return within 60s, inclusive. The second episode gets no page of its own |
 | CephDaemonCrash, real clearance followed by same-label recurrence at 90s | 2 → 2 | Up to 1 extra firing and 1 resolve | A new firing episode after the usual 60s `for`. Alertmanager must observe the resolve for the same labels to page again on the transition |
 | DevEnvRescueFailed, 60s or 1260s gap, or 180s stale scrape restart | 1 → 1 each | 0 gap-induced | 0 gap-induced |
 | DevEnvRescueFailed, 1860s gap | 2 → 2 | Up to 1 extra firing and 1 resolve | Same |
 | DevEnvRescueFailed, fresh onset and fresh onset after full resolve | 2 → 2 | Initial firing eligibility after 1200s each time, eligible for 1 resolve 1800s after clearance | Same |
-| DevEnvRescueFailed, 2026-11-26 restart replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send reported | Resend remains possible on the same trace |
+| **Outside the fix.** DevEnvRescueFailed resend after Prometheus restarts, 2026-11-26 replay | 2 → 2 sampled firing segments each for 2 restored alerts | 1 extra Alertmanager firing send reported | Restart resend remains possible. The evaluator cannot renew the alert while it is down |
 | CephDaemonCrash, telemetry stays absent | 1 → 1 | Resolve eligibility on the first nonmatching evaluation | Resolve eligibility 60s later |
 | DevEnvRescueFailed, telemetry stays absent | 1 → 1 | Resolve eligibility 1800s after the first nonmatching evaluation | Same |
 
