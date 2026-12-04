@@ -109,6 +109,19 @@ spec:
               - op: replace
                 path: /spec/groups/6/rules/4/expr
                 value: predict_linear(node_filesystem_free_bytes{device=~"/.*", role!="nas"}[2d], 3600 * 24 * 5) * on(cluster, instance) group_left(nodename) node_uname_info < 0
+          # Hold an already-firing RECENT_CRASH alert across a short mgr metrics gap.
+          # The rule still waits 1m to fire and takes 60s to clear after the first
+          # evaluation without a match. Pin the chart rule index before patching it.
+          - target:
+              kind: PrometheusRule
+              name: prometheus-ceph-rules
+            patch: |
+              - op: test
+                path: /spec/groups/12/rules/0/alert
+                value: CephDaemonCrash
+              - op: add
+                path: /spec/groups/12/rules/0/keep_firing_for
+                value: 60s
   dependsOn:
     - name: rook-ceph-operator
       namespace: rook-ceph
