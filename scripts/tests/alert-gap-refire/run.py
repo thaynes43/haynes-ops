@@ -155,6 +155,12 @@ def cases(held_ceph):
         [samples(CEPH_INPUT, "1x1 stale 1x2")],
         [(150, 180)], [(0, 60), (90, 150)], 150,
     ))
+    tests.append(case(
+        f"{CEPH} / same label recurrence before the hold expires", CEPH,
+        [samples(CEPH_INPUT, "1x2 0 1x2"), samples(CEPH_UP, "1x6")],
+        [(60, 210)] if held_ceph else [(60, 90), (180, 210)],
+        [(0, 60)] if held_ceph else [(0, 60), (120, 180)], 180,
+    ))
 
     ceph_missing = case(
         f"{CEPH} / telemetry missing with target absent", CEPH,
