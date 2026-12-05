@@ -326,7 +326,7 @@ def main():
                     check_sessions(checks, side, port, sink)
                 with alertmanager(binary, config, tmp / f"{side}-standing") as (port, sink):
                     check_standing(checks, side, port, sink)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         checks.check("replay setup or notification wait", False, str(error))
     return checks.finish()
 

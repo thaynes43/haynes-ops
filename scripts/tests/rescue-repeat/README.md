@@ -75,6 +75,20 @@ repeat due at that boundary. Alertmanager evaluates reminders on group
 ticks and records successful notifications after sending. The test also
 checks the spacing of every observed repeat.
 
+## Results
+
+Routing passed 9 checks with 0 failures. Replay passed 11 checks with 0
+failures.
+
+| Replay case | Before | After |
+| --- | --- | --- |
+| First `DevEnvRescueFailed` firing | Sent after the group wait | Sent after the same wait |
+| Second rescue session | Updated the first group with both sessions | Sent separately after its own group wait |
+| Standing rescue in 48h | 4 reminders | 0 reminders |
+| Standing rescue in 8 days | 48h baseline used for comparison | 2 reminders |
+| Resolve, then refire the same session | Resolved, then sent a new firing | Resolved, then sent a new firing |
+| `KubePodCrashLooping` in 48h | 4 reminders | 4 reminders |
+
 The replay exercises Alertmanager from alert ingestion to a local
 webhook. Prometheus evaluation and restart behavior, the responder,
 cluster gossip, External Secrets rollout, production Pushover and handset

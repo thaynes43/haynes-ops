@@ -25,7 +25,9 @@ DUMMY_VALUES = {
 
 def child_env():
     names = ("PATH", "HOME", "TMPDIR")
-    return {**{name: os.environ[name] for name in names if name in os.environ}, "GOMAXPROCS": "2"}
+    env = {name: os.environ[name] for name in names if name in os.environ}
+    env["GOMAXPROCS"] = "2"
+    return env
 
 
 def command(*args, check=True):

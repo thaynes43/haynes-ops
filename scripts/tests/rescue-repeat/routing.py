@@ -5,6 +5,7 @@
 """Check receiver parity and the exact rendered route-tree change."""
 
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 
 import yaml
@@ -74,7 +75,7 @@ def main():
     try:
         with TemporaryDirectory(prefix="rescue-routing-") as tmp:
             check_routes(checks, Path(tmp))
-    except (OSError, RuntimeError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         checks.check("routing setup", False, str(error))
     return checks.finish()
 
