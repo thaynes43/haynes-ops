@@ -40,7 +40,7 @@ spec:
           migrate-seed:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
+              tag: 18.0.1-slim@sha256:8dc8ce665d08be13f30b9949aba683773941cffc3740e6edbd2da03252e3f3b3
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -89,7 +89,7 @@ spec:
           app:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
+              tag: 18.0.1-slim@sha256:8dc8ce665d08be13f30b9949aba683773941cffc3740e6edbd2da03252e3f3b3
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -218,7 +218,7 @@ spec:
           wait-for-database:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
+              tag: 18.0.1-slim@sha256:8dc8ce665d08be13f30b9949aba683773941cffc3740e6edbd2da03252e3f3b3
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -278,7 +278,7 @@ spec:
           app:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
+              tag: 18.0.1-slim@sha256:8dc8ce665d08be13f30b9949aba683773941cffc3740e6edbd2da03252e3f3b3
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
