@@ -6,6 +6,7 @@
   "overnight": "2026-12-07T06:00:00.000Z",
   "failing_checks": ["Build and Push ControlFoley Image / validate"],
   "other_session": "wo-5174-30fd294bae667d7ed42a8928e6ac6c17c932a803",
+  "ack_follower": { "pr": 5174, "head": "30fd294bae667d7ed42a8928e6ac6c17c932a803" },
   "partial_records": [{ "pr": 4757 }],
   "publication": {
     "prior": "2026-12-07T11:39:00.000Z",

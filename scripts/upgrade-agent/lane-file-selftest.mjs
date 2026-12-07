@@ -15,6 +15,7 @@ const startTime = Date.parse(scenario.start_time);
 const broken = snapshot.records.find(r => r.pr === scenario.pr);
 const key = `wo-${scenario.pr}-${scenario.head}`;
 const nextKey = `wo-${scenario.pr}-${scenario.next_head}`;
+const unreadableBundles = [null, undefined, false, 7, 'unavailable', []];
 const createWindow = (at, count = 0) => {
   const startsAt = Math.floor(at / 3600e3) * 3600e3;
   return { startsAt, endsAt: startsAt + 3600e3, count };
@@ -58,6 +59,19 @@ function memoryStore() {
       writes.push(['retire', k]);
       return 'retired';
     },
+    commitAck(k, proposal, expectedVersion, expectedReceipt) {
+      if (version !== expectedVersion || receipts[k] !== expectedReceipt) return false;
+      assert.ok(Object.hasOwn(receipts, k), 'acknowledgements can only update an existing receipt');
+      assert.equal(JSON.parse(data[k]).status, 'claimed');
+      const receipt = JSON.parse(receipts[k]);
+      assert.equal(receipt.state, 'consumed');
+      assert.equal(receipt.disposition, 'filed');
+      data[k] = JSON.stringify(proposal.order);
+      receipts[k] = JSON.stringify({ ...receipt, ...proposal.receiptUpdate });
+      version++;
+      writes.push(['ack', k]);
+      return true;
+    },
     pruneOrder(k) {
       assert.ok(['done', 'failed', 'escalated'].includes(JSON.parse(data[k]).status));
       delete data[k];
@@ -80,6 +94,37 @@ const execute = (steps, store, at = now) => fileOrders(steps, store, at);
 const order = () => JSON.parse(steps(memoryStore())[0].writes[1].value);
 const claimed = () => ({ ...order(), status: 'claimed', dispatch: 'reserved', session: key });
 const report = (overrides = {}) => ({ session: key, head: scenario.head, outcome: 'done', ...overrides });
+const filedReceipt = () => JSON.stringify({ state: 'consumed', disposition: 'filed', order: order() });
+const ackFacts = (overrides = {}) => ({ key, receipt: filedReceipt(), authoritative: true, ...overrides });
+
+async function fileClaimed(store, record = broken) {
+  const [{ key, action }] = await execute(steps(store, plan(record)), store);
+  assert.equal(action, 'filed');
+  const row = { ...JSON.parse(store.data[key]), status: 'claimed', dispatch: 'reserved', session: key };
+  store.data[key] = JSON.stringify(row);
+  return row;
+}
+
+function reportReader(store, reports) {
+  let cursor = 0;
+  return {
+    get cursor() { return cursor; },
+    read(overrides = {}) {
+      const { key, report } = reports[cursor];
+      const { data, version } = store.readOrders();
+      const observation = { key, receipt: store.readReceipts()[key], authoritative: true, ...overrides };
+      const row = Object.hasOwn(overrides, 'row') ? overrides.row : data[key] && JSON.parse(data[key]);
+      const result = applyAck(row, report, observation);
+      if (result.action === 'retry') return result;
+      if (result.action === 'apply' && !store.commitAck(key, result, version, observation.receipt)) {
+        return { action: 'retry', reason: 'acknowledgement write conflict' };
+      }
+      assert.ok(['apply', 'noop', 'reject', 'dead'].includes(result.action));
+      cursor++;
+      return result;
+    },
+  };
+}
 
 test('current head: PR 4757 files receipt then full-head fix-check and proposes one start', async () => {
   const store = memoryStore();
@@ -153,6 +198,12 @@ test('pending: pending, claimed, exact or suffixed session, hourly quota and con
     assert.deepEqual(decideRun(candidate, facts(overrides)), { action: 'wait', reason });
   }
   assert.equal(decideRun(filed, facts({ sessions: [{ name: scenario.other_session, active: false }] })).action, 'start');
+});
+
+test('null observation: decideRun waits when the facts bundle is missing or unreadable', () => {
+  for (const missing of unreadableBundles) {
+    assert.deepEqual(decideRun(order(), missing), { action: 'wait', reason: 'runner facts unreadable' });
+  }
 });
 
 test('MEDIUM b: multiline, unknown and overlong check names are counted and excluded from the brief', async () => {
@@ -258,8 +309,8 @@ test('MEDIUM e: refused or unconfirmed create records prevent a second start', (
   assert.deepEqual(decideRun(unconfirmed, facts()), { action: 'wait', reason: 'order is claimed' });
   assert.deepEqual(decideRun(unconfirmed, facts({ now: Date.parse(unconfirmed.expires_at) })),
     { action: 'expire', reason: 'order expired' });
-  assert.deepEqual(applyAck(refused, report()), { action: 'reject' });
-  assert.equal(applyAck(unconfirmed, report()).action, 'apply', 'the exact session may appear after a timeout');
+  assert.deepEqual(applyAck(refused, report(), ackFacts()), { action: 'dead', reason: 'order is create-refused' });
+  assert.equal(applyAck(unconfirmed, report(), ackFacts()).action, 'apply', 'the exact session may appear after a timeout');
 });
 
 test('expiry: an unstarted order expires exactly at its deadline and cannot create a session', () => {
@@ -428,11 +479,54 @@ test('no double file (v): unreadable receipts cause zero writes', async () => {
   const store = memoryStore();
   const planned = steps(store);
   assert.deepEqual(planFiling(plan().entries, {}, null, now), [{ key, action: 'wait', reason: 'receipts unreadable' }]);
-  for (const readReceipts of [() => null, () => { throw new Error('unreadable'); }]) {
-    assert.deepEqual(await execute(planned, { ...store, readReceipts }),
-      [{ key, action: 'error', reason: 'store error during read snapshots' }]);
-  }
+  const readReceipts = () => { throw new Error('unreadable'); };
+  assert.deepEqual(await execute(planned, { ...store, readReceipts }),
+    [{ key, action: 'error', reason: 'store error during read snapshots' }]);
   assert.deepEqual(store.writes, []);
+});
+
+test('null observation: planFiling waits when the plan or either store snapshot is missing or unreadable', () => {
+  const entries = plan().entries;
+  for (const missing of unreadableBundles) {
+    if (!Array.isArray(missing)) {
+      assert.deepEqual(planFiling(missing, {}, {}, now), [{ action: 'wait', reason: 'plan entries unreadable' }]);
+    }
+    assert.deepEqual(planFiling(entries, missing, {}, now), [{ key, action: 'wait', reason: 'order store unreadable' }]);
+    assert.deepEqual(planFiling(entries, {}, missing, now), [{ key, action: 'wait', reason: 'receipts unreadable' }]);
+    assert.deepEqual(planFiling([], {}, missing, now), [{ action: 'wait', reason: 'receipts unreadable' }]);
+  }
+  assert.deepEqual(planFiling([], {}, {}, now), []);
+  assert.deepEqual(planFiling([null], {}, {}, now), [{ action: 'wait', reason: 'plan entries unreadable' }]);
+});
+
+test('null observation: fileOrders waits and stops the batch on an unreadable store read', async () => {
+  const store = memoryStore();
+  const planned = steps(store);
+  for (const missing of unreadableBundles) {
+    if (!Array.isArray(missing)) {
+      assert.deepEqual(await execute(missing, store), [{ action: 'wait', reason: 'filing steps unreadable' }]);
+    }
+    assert.deepEqual(await execute(planned, missing), [{ action: 'wait', reason: 'filing store unreadable' }]);
+    assert.deepEqual(await execute(planned, { ...store, readReceipts: () => missing }),
+      [{ key, action: 'wait', reason: 'receipts unreadable' }]);
+    assert.deepEqual(await execute(planned, { ...store, readOrders: () => missing }),
+      [{ key, action: 'wait', reason: 'order store unreadable' }]);
+    assert.deepEqual(await execute(planned, { ...store, readOrders: () => ({ version: 1, data: missing }) }),
+      [{ key, action: 'wait', reason: 'order store unreadable' }]);
+  }
+  assert.deepEqual(await execute([], store), []);
+  assert.deepEqual(store.writes, []);
+
+  const follower = steps(store, plan({ ...broken, ...scenario.ack_follower }));
+  const results = await execute([...planned, ...follower], {
+    ...store, readReceipts: () => store.writes.length ? null : store.readReceipts(),
+  });
+  assert.deepEqual(results, [
+    { key, action: 'wait', reason: 'receipts unreadable' },
+    { key: follower[0].key, action: 'wait', reason: 'earlier store error' },
+  ]);
+  assert.deepEqual(store.writes, [['receipt', key]]);
+  assert.equal((await execute(steps(store), store))[0].action, 'filed');
 });
 
 test('no double file: a stale order version is a no-op and the receipt can resume next pass', async () => {
@@ -449,44 +543,136 @@ test('no double file: a stale order version is a no-op and the receipt can resum
   assert.equal(store.writes.filter(([_, written]) => written === key).length, 2);
 });
 
-test('duplicate acknowledgement: terminal report applies once, wrong head or session is rejected', () => {
+test('duplicate acknowledgement: terminal report applies once and conflicting outcomes reject', () => {
   const initial = claimed();
+  const observed = ackFacts();
   for (const [outcome, status] of [['done', 'done'], ['failed', 'failed'], ['escalate', 'escalated']]) {
     const ack = report({ outcome });
-    const next = applyAck(initial, ack);
-    assert.deepEqual(next, { action: 'apply', order: { ...initial, status, ack: outcome } });
-    assert.deepEqual(applyAck(next.order, ack), { action: 'noop' });
+    const next = applyAck(initial, ack, observed);
+    assert.deepEqual(next, {
+      action: 'apply', order: { ...initial, status, ack: outcome }, receiptUpdate: { session: key, ack: outcome },
+    });
+    assert.deepEqual(applyAck(next.order, ack, observed), { action: 'noop' });
   }
-  assert.deepEqual(applyAck(initial, report({ head: scenario.next_head })), { action: 'reject' });
-  assert.deepEqual(applyAck(initial, report({ session: scenario.other_session })), { action: 'reject' });
-  assert.deepEqual(applyAck(order(), report()), { action: 'retry' });
-  const { order: failed } = applyAck(initial, report({ outcome: 'failed' }));
-  assert.deepEqual(applyAck(failed, report()), { action: 'reject' });
+  assert.deepEqual(applyAck(initial, report({ head: scenario.next_head }), observed), { action: 'reject' });
+  const { order: failed } = applyAck(initial, report({ outcome: 'failed' }), observed);
+  assert.deepEqual(applyAck(failed, report(), observed), { action: 'reject' });
   assert.equal(initial.status, 'claimed');
 });
 
-test('HIGH 2: pre-claim snapshot retains the report and cursor until the bound claim is visible', () => {
-  let cursor = 0;
-  let queued = report();
-  let saved = claimed();
-  function readReport(snapshot) {
-    const result = applyAck(snapshot, queued);
-    if (result.action !== 'retry') {
-      if (result.action === 'apply') saved = result.order;
-      queued = null;
-      cursor++;
-    }
-    return result;
+test('acknowledgement cursor: a stale snapshot retries and keeps the cursor until a reread applies the report', async () => {
+  const store = memoryStore();
+  await fileClaimed(store);
+  const reader = reportReader(store, [{ key, report: report() }]);
+  assert.deepEqual(reader.read({ row: order(), authoritative: false }),
+    { action: 'retry', reason: 'bound claim unavailable' });
+  assert.equal(reader.cursor, 0);
+  assert.equal(reader.read({ authoritative: true }).action, 'apply');
+  assert.equal(reader.cursor, 1);
+  assert.equal(JSON.parse(store.data[key]).ack, 'done');
+});
+
+test('acknowledgement cursor: prune then replay advances and a later valid acknowledgement applies', async () => {
+  const store = memoryStore();
+  const first = await fileClaimed(store);
+  const later = await fileClaimed(store, { ...broken, ...scenario.ack_follower });
+  const reports = [{ key, report: report() }, { key: later.key, report: report({ session: later.session, head: later.head }) }];
+  assert.equal(reportReader(store, reports).read().action, 'apply');
+  store.pruneOrder(key);
+
+  // The first reader committed the acknowledgement but lost its cursor write.
+  const restarted = reportReader(store, reports);
+  assert.deepEqual(restarted.read(), { action: 'noop' });
+  assert.equal(restarted.cursor, 1);
+  assert.equal(restarted.read().action, 'apply');
+  assert.equal(restarted.cursor, 2);
+  assert.equal(store.data[key], undefined);
+  assert.equal(JSON.parse(store.receipts[first.key]).ack, 'done');
+  assert.equal(JSON.parse(store.data[later.key]).ack, 'done');
+  assert.deepEqual(store.writes.filter(([kind]) => kind === 'ack'), [['ack', key], ['ack', later.key]]);
+});
+
+test('acknowledgement cursor: an authoritative wrong bound session is terminal and the next report applies', async () => {
+  const store = memoryStore();
+  const first = await fileClaimed(store);
+  const later = await fileClaimed(store, { ...broken, ...scenario.ack_follower });
+  store.data[key] = JSON.stringify({ ...first, session: later.session });
+  const reader = reportReader(store, [
+    { key, report: report() }, { key: later.key, report: report({ session: later.session, head: later.head }) },
+  ]);
+  assert.deepEqual(reader.read({ authoritative: false }),
+    { action: 'retry', reason: 'session mismatch requires an authoritative read' });
+  assert.equal(reader.cursor, 0);
+  assert.deepEqual(reader.read(),
+    { action: 'dead', reason: 'report or bound session differs from the deterministic session name' });
+  assert.equal(reader.cursor, 1);
+  assert.equal(reader.read().action, 'apply');
+  assert.equal(reader.cursor, 2);
+  assert.equal(JSON.parse(store.data[key]).ack, undefined);
+  assert.equal(JSON.parse(store.data[later.key]).ack, 'done');
+});
+
+test('acknowledgement cursor: row absent with no consumed receipt stays retry', () => {
+  const pendingReceipt = JSON.stringify({ state: 'awaiting', order: order() });
+  const unrelated = JSON.stringify({ state: 'consumed', disposition: 'filed',
+    order: { ...order(), key: nextKey, head: scenario.next_head }, session: nextKey, ack: 'done',
+  });
+  for (const receipt of [undefined, null, pendingReceipt, unrelated]) {
+    assert.deepEqual(applyAck(undefined, report(), ackFacts({ receipt })),
+      { action: 'retry', reason: 'order and consumed receipt unavailable' });
   }
-  assert.deepEqual(readReport(order()), { action: 'retry' });
-  assert.deepEqual(queued, report());
-  assert.equal(cursor, 0);
-  const result = readReport(claimed());
-  assert.deepEqual(result, { action: 'apply', order: { ...claimed(), status: 'done', ack: 'done' } });
-  assert.equal(cursor, 1);
-  assert.deepEqual(applyAck(saved, report()), { action: 'noop' });
-  for (const disposition of ['superseded', 'expired']) {
-    assert.deepEqual(applyAck({ ...claimed(), status: 'failed', disposition }, report()), { action: 'reject' });
+  assert.deepEqual(applyAck(null, report(), ackFacts()), { action: 'retry', reason: 'bound claim unavailable' });
+});
+
+test('acknowledgement cursor: row absent with a consumed receipt showing the same report applied is noop', () => {
+  const receipt = JSON.stringify({ ...JSON.parse(filedReceipt()), session: key, ack: 'done' });
+  assert.deepEqual(applyAck(null, report(), ackFacts({ receipt })), { action: 'noop' });
+  assert.deepEqual(applyAck(null, report({ outcome: 'failed' }), ackFacts({ receipt })), { action: 'reject' });
+});
+
+test('acknowledgement cursor: a session name that can never match is terminal on an authoritative read', () => {
+  const wrong = report({ session: `${key}-2` });
+  assert.deepEqual(applyAck(order(), wrong, ackFacts({ authoritative: false })),
+    { action: 'retry', reason: 'session mismatch requires an authoritative read' });
+  assert.deepEqual(applyAck(order(), wrong, ackFacts()),
+    { action: 'dead', reason: 'report or bound session differs from the deterministic session name' });
+  const receipt = JSON.stringify({ ...JSON.parse(filedReceipt()), session: scenario.other_session });
+  assert.deepEqual(applyAck(null, report(), ackFacts({ receipt, authoritative: false })),
+    { action: 'dead', reason: 'consumed receipt binds a different session' });
+});
+
+test('acknowledgement cursor: recorded supersession, expiry and retirement survive pruning', () => {
+  for (const disposition of ['superseded', 'expired', 'retired']) {
+    const dead = { action: 'dead', reason: `order is ${disposition}` };
+    const receipt = JSON.stringify({ ...JSON.parse(filedReceipt()), orderDisposition: disposition });
+    assert.deepEqual(applyAck({ ...claimed(), status: 'failed', disposition }, report(), ackFacts()), dead);
+    assert.deepEqual(applyAck(null, report(), ackFacts({ receipt, authoritative: false })), dead);
+  }
+  const receipt = JSON.stringify({ state: 'consumed', disposition: 'retired', reason: 'orphan expired', order: order() });
+  assert.deepEqual(applyAck(null, report(), ackFacts({ receipt })), { action: 'dead', reason: 'receipt retired' });
+});
+
+test('acknowledgement cursor: no path creates a receipt', async () => {
+  const store = memoryStore();
+  store.data[key] = JSON.stringify(claimed());
+  const reports = [{ key, report: report() }];
+  assert.deepEqual(reportReader(store, reports).read(), { action: 'retry', reason: 'consumed receipt unavailable' });
+  assert.deepEqual(store.receipts, {});
+  assert.deepEqual(store.writes, []);
+
+  const filedStore = memoryStore();
+  await fileClaimed(filedStore);
+  const before = JSON.parse(filedStore.receipts[key]);
+  assert.equal(reportReader(filedStore, reports).read().action, 'apply');
+  assert.deepEqual(Object.keys(filedStore.receipts), [key]);
+  assert.deepEqual(JSON.parse(filedStore.receipts[key]), { ...before, session: key, ack: 'done' });
+  assert.deepEqual(filedStore.writes, [['receipt', key], ['order', key], ['ack', key]]);
+});
+
+test('null observation: applyAck keeps the report when either observation bundle is missing or unreadable', () => {
+  for (const missing of unreadableBundles) {
+    assert.deepEqual(applyAck(claimed(), missing, ackFacts()), { action: 'retry', reason: 'report unreadable' });
+    assert.deepEqual(applyAck(claimed(), report(), missing), { action: 'retry', reason: 'acknowledgement observation unreadable' });
   }
 });
 
@@ -499,6 +685,12 @@ const inventoryOf = records => records.map(({ pr, head }) => ({ pr, head }));
 const prepare = (overrides = {}) => preparePlanPublication({
   records: [complete], inventory: inventoryOf([complete]), orderData: {}, previous: null,
   generation: 2, startedAt: publication.older, ...overrides,
+});
+
+test('null observation: preparePlanPublication waits when the observation bundle is missing or unreadable', () => {
+  for (const missing of unreadableBundles) {
+    assert.deepEqual(preparePlanPublication(missing), { action: 'wait', reason: 'publication observation unreadable' });
+  }
 });
 
 test('plan quality: size fallback fits its cap with a huge source_updated or keeps the prior value', () => {
