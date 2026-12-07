@@ -2,17 +2,26 @@ import { fenceOrder, planOrders } from './lane-orders.mjs';
 
 const HEAD = /^[0-9a-f]{40}$/;
 const DNS_LABEL = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
+const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,127}$/;
+const REPO = 'thaynes43/haynes-ops';
 const CLASSES = new Set(['fix-check', 'agent-session']);
 const LANES = new Set(['LANE-A', 'LANE-B-OWNER', 'LANE-B-AGENT', 'BLOCKED', 'EXCLUDED']);
 const ACK_STATUS = new Map([['done', 'done'], ['failed', 'failed'], ['escalate', 'escalated']]);
 const TERMINAL = new Set(ACK_STATUS.values());
+const RETIRED = new Set(['superseded', 'expired']);
+const EASTERN_HOUR = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23',
+});
 
 const record = value => value != null && [Object.prototype, null].includes(Object.getPrototypeOf(value));
 const fullHead = value => typeof value === 'string' && value.length === 40 && HEAD.test(value);
 const prNumber = value => Number.isSafeInteger(value) && value > 0;
-const strings = value => Array.isArray(value) && Array.from(value).every(s => typeof s === 'string' && s.trim());
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const strings = value => Array.isArray(value) && Array.from(value).every(nonempty);
+const epoch = value => Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
 const timestamp = value => typeof value === 'string' && value.length === 24 &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const generationNumber = value => Number.isSafeInteger(value) && value > 0;
 const keyFor = (pr, head) => `wo-${pr}-${head}`;
 
 function parse(value) {
@@ -22,7 +31,7 @@ function parse(value) {
 
 function orderIdentity(order) {
   if (typeof order?.pr !== 'string') return false;
-  const pr = Number(order?.pr);
+  const pr = Number(order.pr);
   return prNumber(pr) && order.pr === String(pr) && fullHead(order.head) &&
     order.key === keyFor(pr, order.head) && DNS_LABEL.test(order.key);
 }
@@ -32,63 +41,109 @@ function orderBrief(order) {
     (order.class !== 'fix-check' || order.failing_checks.length > 0);
 }
 
-function filingStep(entry, orderData, receipts, now) {
-  const key = entry.order_key;
+function receiptOrder(order, key) {
+  return orderBrief(order) && order.key === key && order.repo === REPO && nonempty(order.reason) &&
+    order.status === 'pending' && order.dispatch === 'ready' && order.session == null && order.ack == null &&
+    timestamp(order.created) && order.updated === order.created &&
+    timestamp(order.expires_at) && order.expires_at > order.created;
+}
+
+function readReceiptSnapshot(snapshot) {
+  if (!record(snapshot)) return null;
+  const receipts = new Map();
+  for (const [key, value] of Object.entries(snapshot)) {
+    const receipt = parse(value);
+    if (!receiptOrder(receipt?.order, key)) return null;
+    if (receipt.state === 'awaiting') {
+      if (receipt.disposition !== undefined || receipt.reason !== undefined) return null;
+    } else if (receipt.state === 'consumed') {
+      if (receipt.disposition !== 'filed' &&
+          !(receipt.disposition === 'retired' && nonempty(receipt.reason))) return null;
+    } else {
+      return null;
+    }
+    receipts.set(key, receipt);
+  }
+  return receipts;
+}
+
+function filingStep(key, entry, orderData, receipts, now) {
   const result = (action, reason) => ({ key, action, reason });
-  if (entry.action !== 'file') return result('skip', `plan action is ${entry.action}`);
-  if (!record(receipts)) return result('wait', 'receipts unreadable');
+  if (!receipts) return result('wait', 'receipts unreadable');
   if (!record(orderData)) return result('wait', 'order store unreadable');
+  if (!epoch(now)) return result('wait', 'filing time unreadable');
 
-  const receipt = Object.hasOwn(receipts, key) ? receipts[key] : undefined;
-  // Only a complete receipt can resume its order. Leave all other fences in place.
-  const fence = fenceOrder(entry, orderData, Object.keys(receipts).filter(k => k !== key));
-  if (!fence.write) return result('skip', fence.skip);
+  const saved = receipts.get(key);
+  if (saved?.state === 'consumed') return result('skip', 'receipt already consumed');
+  if (saved && Object.hasOwn(orderData, key)) return result('wait', 'awaiting receipt already has an order');
+  if (saved && Date.parse(saved.order.expires_at) <= now) {
+    const reason = 'orphan receipt expired without an eligible order insert';
+    return { ...result('retire', reason), writes: [{ operation: 'retireReceipt', key, reason }] };
+  }
+  const blocked = reason => saved
+    ? result('wait', 'orphan receipt cannot be resumed with these facts')
+    : result('skip', reason);
+  if (entry?.action !== 'file') return blocked(`plan action is ${entry?.action}`);
+  if (!fullHead(entry.head)) return result('wait', 'incomplete order facts');
 
-  const base = JSON.parse(fence.write.value);
+  const fence = fenceOrder(entry, orderData, new Set());
+  if (!fence.write) return blocked(fence.skip);
+
   const order = {
-    ...base, key, repo: 'thaynes43/haynes-ops', dispatch: 'ready', failing_checks: entry.failing_checks,
+    ...JSON.parse(fence.write.value), key, repo: REPO, dispatch: 'ready', failing_checks: entry.failing_checks,
     created: entry.planned_at, updated: entry.planned_at, expires_at: entry.expires_at,
   };
-  if (!orderBrief(order) || !timestamp(order.created) || !timestamp(order.expires_at) || !Number.isFinite(now)) {
-    return result('wait', 'incomplete order facts');
-  }
-  if (Date.parse(order.expires_at) <= now) return result('skip', 'order intent expired');
-
-  if (Object.hasOwn(receipts, key)) {
-    const saved = parse(receipt);
-    if (!orderBrief(saved) || saved.key !== key || saved.status !== 'pending' || saved.dispatch !== 'ready' ||
-        saved.session != null || saved.ack != null || !timestamp(saved.created) || saved.updated !== saved.created ||
-        !timestamp(saved.expires_at) ||
-        Date.parse(saved.expires_at) <= now || saved.class !== order.class ||
-        JSON.stringify(saved.failing_checks) !== JSON.stringify(order.failing_checks)) {
-      return result('wait', 'orphan receipt cannot be resumed with these facts');
+  if (!receiptOrder(order, key)) return result('wait', 'incomplete order facts');
+  if (Date.parse(order.expires_at) <= now) return blocked('order intent expired');
+  if (saved) {
+    if (saved.order.class !== order.class ||
+        JSON.stringify(saved.order.failing_checks) !== JSON.stringify(order.failing_checks)) {
+      return blocked();
     }
-    return { ...result('recover', 'orphan receipt'), writes: [{ operation: 'createOrder', key, value: receipt }] };
+    return { ...result('recover', 'orphan receipt'),
+      writes: [{ operation: 'createOrder', key, value: JSON.stringify(saved.order) }] };
   }
 
-  const value = JSON.stringify(order);
   return { key, action: 'file', writes: [
-    { operation: 'appendReceipt', key, value }, { operation: 'createOrder', key, value },
+    { operation: 'appendReceipt', key, value: JSON.stringify({ state: 'awaiting', order }) },
+    { operation: 'createOrder', key, value: JSON.stringify(order) },
   ] };
 }
 
-// Entries carry failing_checks from the same exact-head record that produced the plan.
-// Receipts map each key to the immutable, single-encoded JSON of its intended order.
-export function planFiling(planEntries, orderData, receipts, now) {
-  return planEntries.map(entry => {
-    const step = filingStep(entry, orderData, receipts, now);
-    return step.writes ? { ...step, entry, now } : step;
-  });
+// Entries carry failing_checks from the exact-head record that produced the plan.
+// Sweep expired orphans even after their PR head has left the plan.
+export function planFiling(planEntries, orderData, snapshot, now) {
+  const receipts = readReceiptSnapshot(snapshot);
+  const proposed = (key, entry) => {
+    const step = filingStep(key, entry, orderData, receipts, now);
+    return step.writes ? { ...step, entry } : step;
+  };
+  const steps = planEntries.map(entry => proposed(entry.order_key, entry));
+  const plannedKeys = new Set(steps.map(step => step.key));
+  for (const [key, receipt] of receipts ?? []) {
+    if (!plannedKeys.has(key) && receipt.state === 'awaiting' && Date.parse(receipt.order.expires_at) <= now) {
+      steps.push(proposed(key, null));
+    }
+  }
+  return steps;
 }
 
-// readOrders returns {data, version}. Each write returns 'created' or 'exists'.
-// createOrder may return 'conflict' for a stale version. Reads throw on failure.
-// Both writes are atomic and create-only. Other replies/errors stop the batch.
-export async function fileOrders(steps, store) {
+async function readFilingState(store) {
+  const receipts = readReceiptSnapshot(await store.readReceipts());
+  const orders = await store.readOrders();
+  if (!receipts || !record(orders?.data) || !orders.version) throw new Error('unreadable snapshot');
+  return { receipts, orders };
+}
+
+// appendReceipt is create-only. createOrder and retireReceipt compare the order
+// version and require an awaiting receipt. Committing the insert also consumes
+// the receipt atomically. A retirement consumes it with a reason and no row.
+// Conflicts are no-ops. Unconfirmed writes stop the batch.
+export async function fileOrders(steps, store, now) {
   const results = [];
   let stopped = false;
   for (const step of steps) {
-    const { key, entry, now } = step;
+    const { key, entry } = step;
     if (stopped) {
       results.push({ key, action: 'wait', reason: 'earlier store error' });
       continue;
@@ -100,35 +155,37 @@ export async function fileOrders(steps, store) {
 
     let phase = 'read snapshots';
     try {
-      let receipts = await store.readReceipts();
-      let orders = await store.readOrders();
-      if (!record(receipts) || !record(orders?.data) || !orders.version) throw new Error('unreadable snapshot');
-      if (step.action === 'recover' && !Object.hasOwn(receipts, key)) throw new Error('receipt disappeared');
-      let current = filingStep(entry, orders.data, receipts, now);
+      let { receipts, orders } = await readFilingState(store);
+      if (step.action !== 'file' && !receipts.has(key)) throw new Error('receipt disappeared');
+      let current = filingStep(key, entry, orders.data, receipts, now);
       if (current.action === 'file') {
         phase = 'append receipt';
-        const receipt = current.writes[0];
-        const appended = await store.appendReceipt(key, receipt.value);
+        const appended = await store.appendReceipt(key, current.writes[0].value);
         if (!['created', 'exists'].includes(appended)) throw new Error('unconfirmed append');
 
         phase = 'read after append';
-        receipts = await store.readReceipts();
-        orders = await store.readOrders();
-        if (!record(receipts) || !Object.hasOwn(receipts, key) || !record(orders?.data) || !orders.version) {
-          throw new Error('unconfirmed receipt or order snapshot');
-        }
-        current = filingStep(entry, orders.data, receipts, now);
-      }
-      if (current.action !== 'recover') {
-        results.push({ key, action: current.action, reason: current.reason });
-        continue;
+        ({ receipts, orders } = await readFilingState(store));
+        if (!receipts.has(key)) throw new Error('unconfirmed receipt');
+        current = filingStep(key, entry, orders.data, receipts, now);
       }
 
-      phase = 'create order';
-      const created = await store.createOrder(key, current.writes[0].value, orders.version);
-      if (!['created', 'exists', 'conflict'].includes(created)) throw new Error('unconfirmed create');
-      results.push({ key, action: created === 'created' ? 'filed' : 'noop',
-        reason: created === 'created' ? (step.action === 'recover' ? 'recovered orphan receipt' : 'order created') : created });
+      if (current.action === 'recover') {
+        phase = 'create order';
+        const created = await store.createOrder(key, current.writes[0].value, orders.version);
+        if (!['created', 'exists', 'conflict'].includes(created)) throw new Error('unconfirmed create');
+        results.push(created === 'created'
+          ? { key, action: 'filed', reason: step.action === 'recover' ? 'recovered orphan receipt' : 'order created' }
+          : { key, action: 'noop', reason: created });
+      } else if (current.action === 'retire') {
+        phase = 'retire receipt';
+        const retired = await store.retireReceipt(key, current.reason, orders.version);
+        if (!['retired', 'conflict'].includes(retired)) throw new Error('unconfirmed retirement');
+        results.push(retired === 'retired'
+          ? { key, action: 'retired', reason: current.reason }
+          : { key, action: 'noop', reason: retired });
+      } else {
+        results.push({ key, action: current.action, reason: current.reason });
+      }
     } catch {
       results.push({ key, action: 'error', reason: `store error during ${phase}` });
       stopped = true;
@@ -145,13 +202,16 @@ export function decideRun(order, facts = {}) {
   if (facts.prOpen === false) return { action: 'supersede', reason: 'PR closed' };
   if (facts.prOpen !== true || !fullHead(facts.currentHead)) return wait('current PR head unreadable');
   if (facts.currentHead !== order.head) return { action: 'supersede', reason: 'PR head moved' };
-  if (!timestamp(order.expires_at) || !Number.isFinite(facts.now)) return wait('order expiry unreadable');
+  if (!timestamp(order.expires_at) || !epoch(facts.now)) return wait('order expiry unreadable');
   if (Date.parse(order.expires_at) <= facts.now) return { action: 'expire', reason: 'order expired' };
   if (order.status !== 'pending' || order.dispatch !== 'ready' || order.session != null) return wait(`order is ${order.status}`);
   if (!orderBrief(order)) return wait('order brief data unreadable');
 
+  const hour = Number(EASTERN_HOUR.format(facts.now));
+  if (hour < 9 || hour >= 20) return wait('outside New York start window');
+
   const { key: name, head } = order;
-  const { sessions, createsThisHour } = facts;
+  const { sessions, createWindow, expectedChecks } = facts;
   if (!Array.isArray(sessions) || Array.from(sessions).some(s => !record(s) ||
       typeof s.name !== 'string' || s.name.trim() !== s.name || !DNS_LABEL.test(s.name) || typeof s.active !== 'boolean' ||
       (s.idempotencyKey != null && typeof s.idempotencyKey !== 'string'))) return wait('session list unreadable');
@@ -159,55 +219,85 @@ export function decideRun(order, facts = {}) {
     return wait('session for this order already exists');
   }
   if (sessions.some(s => s.active)) return wait('caller already has a concurrent session');
-  if (!Number.isSafeInteger(createsThisHour) || createsThisHour < 0) return wait('hourly create count unreadable');
-  if (createsThisHour >= 1) return wait('hourly create limit reached');
+  if (!epoch(createWindow?.startsAt) || !epoch(createWindow?.endsAt) ||
+      createWindow.startsAt > facts.now || createWindow.endsAt <= facts.now ||
+      !Number.isSafeInteger(createWindow.count) || createWindow.count < 0) return wait('hourly create window unreadable');
+  if (createWindow.count >= 1) return wait('hourly create limit reached');
 
-  return { action: 'start', name, data: {
-    pr: Number(order.pr), head, order_class: order.class, failing_checks: [...order.failing_checks],
+  if (!strings(expectedChecks)) return wait('expected check catalogue unreadable');
+  const catalogue = new Set(expectedChecks);
+  const names = order.failing_checks.filter(name => name.trim() === name && CHECK_NAME.test(name) && catalogue.has(name));
+  const droppedChecks = order.failing_checks.length - names.length;
+  if (order.class === 'fix-check' && !names.length) return { ...wait('no recognised failing checks'), droppedChecks };
+  return { action: 'start', name, droppedChecks, data: {
+    pr: Number(order.pr), head, order_class: order.class, failing_checks: names,
   } };
 }
 
 // The adapter verifies report provenance, then commits the state and acknowledgement together.
 export function applyAck(order, report) {
-  if (!orderIdentity(order) || order.session !== order.key || report?.session !== order.session ||
-      report.head !== order.head || !ACK_STATUS.has(report.outcome)) return { action: 'reject' };
+  if (!orderIdentity(order)) return { action: 'retry' };
+  if (report?.head !== order.head || !ACK_STATUS.has(report.outcome) || RETIRED.has(order.disposition) ||
+      (order.session != null && (order.session !== order.key || report.session !== order.session))) {
+    return { action: 'reject' };
+  }
   const status = ACK_STATUS.get(report.outcome);
-  if (order.ack === report.outcome && order.status === status) return { action: 'noop' };
-  if (order.status !== 'claimed' || order.ack != null) return { action: 'reject' };
+  if (TERMINAL.has(order.status)) {
+    return { action: order.session === report.session && order.ack === report.outcome && order.status === status
+      ? 'noop' : 'reject' };
+  }
+  if (order.status !== 'claimed' || order.session == null) return { action: 'retry' };
+  if (order.ack != null) return { action: 'reject' };
   return { action: 'apply', order: { ...order, status, ack: report.outcome } };
 }
 
-function completeRecords(records, expectedPrs) {
-  if (!Array.isArray(records) || !Array.isArray(expectedPrs) || records.length !== expectedPrs.length) return false;
-  const remaining = new Set(expectedPrs);
-  return remaining.size === records.length && Array.from(records).every(r =>
-    record(r) && prNumber(r.pr) && remaining.delete(r.pr) && fullHead(r.head) &&
-    LANES.has(r.lane) && typeof r.class === 'string' && r.class.trim() &&
-    ((r.lane === 'LANE-A' && r.checks == null) || (record(r.checks) &&
-      ['pending', 'missing', 'failing'].every(k => strings(r.checks[k])) &&
-      (!Object.hasOwn(r.checks, 'stale') || strings(r.checks.stale)))) &&
-    (r.findings == null || strings(r.findings)) &&
-    (r.files == null || (strings(r.files) && !r.files.includes('<file list truncated>'))) &&
-    (r.retry?.history == null || (Array.isArray(r.retry.history) && r.retry.history.every(record))));
+function completeRecord(r) {
+  if (!LANES.has(r.lane) || !nonempty(r.class) || !nonempty(r.reason) ||
+      !['open', 'OPEN'].includes(r.state) || !strings(r.findings) ||
+      !strings(r.files) || r.files.includes('<file list truncated>') ||
+      !record(r.checks) || !['pending', 'missing', 'failing', 'stale'].every(k => strings(r.checks[k]))) {
+    return false;
+  }
+  if (r.cluster_effect_wait !== null &&
+      !(record(r.cluster_effect_wait) && nonempty(r.cluster_effect_wait.waits_for))) return false;
+  if (r.retry === null) return r.lane !== 'BLOCKED' || !['check-failing', 'check-failing-after-retry'].includes(r.class);
+  return record(r.retry) && nonempty(r.retry.state) && (r.retry.why == null || nonempty(r.retry.why)) &&
+    Array.isArray(r.retry.history) && Array.from(r.retry.history).every(e =>
+      record(e) && fullHead(e.head) && nonempty(e.status) && (e.outcome === null || nonempty(e.outcome)));
 }
 
-// The publisher must compare-and-set the returned version (null means create-only).
-// expectedPrs comes from a complete, independently read source inventory, never the records array.
-export function preparePlanPublication({ records, expectedPrs, orderData, previous, startedAt, sourceUpdated, cap = 128_000 }) {
+function completeRecords(records, inventory) {
+  if (!Array.isArray(records) || !Array.isArray(inventory) || records.length !== inventory.length) return false;
+  const remaining = new Map();
+  for (const item of inventory) {
+    if (!record(item) || !prNumber(item.pr) || !fullHead(item.head) || remaining.has(item.pr)) return false;
+    remaining.set(item.pr, item.head);
+  }
+  for (const r of records) {
+    if (!record(r) || remaining.get(r.pr) !== r.head || !remaining.delete(r.pr) || !completeRecord(r)) return false;
+  }
+  return remaining.size === 0;
+}
+
+// A shared sequencer issues generation before the run collects facts. The previous
+// generation is read with its plan version and the publisher writes both by CAS.
+export function preparePlanPublication({ records, inventory, orderData, previous, generation, startedAt, sourceUpdated, cap = 128_000 }) {
   const keep = reason => ({ action: 'keep', reason });
-  if (!timestamp(startedAt) || !Number.isSafeInteger(cap) || cap < 1) return keep('invalid publication limits');
-  if (!completeRecords(records, expectedPrs)) return keep('incomplete records snapshot');
+  if (!generationNumber(generation) || !timestamp(startedAt) || !Number.isSafeInteger(cap) || cap < 1) {
+    return keep('invalid publication limits');
+  }
+  if (!completeRecords(records, inventory)) return keep('incomplete records snapshot');
   if (!record(orderData)) return keep('order store unreadable');
   const prior = parse(previous?.value);
-  if (previous !== null && (!previous?.version || !timestamp(prior?.started_at) ||
+  if (previous !== null && (!previous?.version || !generationNumber(prior?.generation) || !timestamp(prior.started_at) ||
       (prior.status !== 'oversize' && (!Array.isArray(prior.entries) || !Array.isArray(prior.retained ?? []))))) {
     return keep('previous plan unreadable');
   }
-  if (prior && prior.started_at >= startedAt) return keep('previous plan is as recent or newer');
+  if (prior && prior.generation >= generation) return keep('previous plan generation is as recent or newer');
 
-  const metadata = { started_at: startedAt, ...(timestamp(sourceUpdated) ? { source_updated: sourceUpdated } : {}) };
+  const metadata = { generation, started_at: startedAt, ...(timestamp(sourceUpdated) ? { source_updated: sourceUpdated } : {}) };
   const fits = value => Buffer.byteLength(value, 'utf8') <= cap;
   const full = JSON.stringify({ ...metadata, ...planOrders(records, orderData, prior, Date.parse(startedAt)) });
-  const value = fits(full) ? full : JSON.stringify({ started_at: startedAt, status: 'oversize' });
+  const value = fits(full) ? full : JSON.stringify({ generation, started_at: startedAt, status: 'oversize' });
   return fits(value) ? { action: 'write', expectedVersion: previous?.version ?? null, value } : keep('plan exceeds cap');
 }

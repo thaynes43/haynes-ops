@@ -11,11 +11,17 @@ const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json
 const snapshot = fixture('lane-order-records-20261207');
 const scenario = fixture('lane-file-scenarios-20261207');
 const now = Date.parse(snapshot.at);
+const startTime = Date.parse(scenario.start_time);
 const broken = snapshot.records.find(r => r.pr === scenario.pr);
 const key = `wo-${scenario.pr}-${scenario.head}`;
 const nextKey = `wo-${scenario.pr}-${scenario.next_head}`;
+const createWindow = (at, count = 0) => {
+  const startsAt = Math.floor(at / 3600e3) * 3600e3;
+  return { startsAt, endsAt: startsAt + 3600e3, count };
+};
 const facts = (overrides = {}) => ({
-  prOpen: true, currentHead: scenario.head, sessions: [], createsThisHour: 0, now, ...overrides,
+  prOpen: true, currentHead: scenario.head, sessions: [], expectedChecks: scenario.failing_checks,
+  now: startTime, createWindow: createWindow(overrides.now ?? startTime), ...overrides,
 });
 
 function memoryStore() {
@@ -34,13 +40,28 @@ function memoryStore() {
       return 'created';
     },
     createOrder(k, value, expectedVersion) {
-      assert.equal(receipts[k], value, 'receipt must already exist and match the order');
       if (Object.hasOwn(data, k)) return 'exists';
-      if (expectedVersion !== version) return 'conflict';
+      const receipt = JSON.parse(receipts[k]);
+      if (expectedVersion !== version || receipt.state !== 'awaiting') return 'conflict';
+      assert.equal(JSON.stringify(receipt.order), value, 'insert the exact receipted payload');
       data[k] = value;
+      receipts[k] = JSON.stringify({ ...receipt, state: 'consumed', disposition: 'filed' });
       version++;
       writes.push(['order', k]);
       return 'created';
+    },
+    retireReceipt(k, reason, expectedVersion) {
+      const receipt = JSON.parse(receipts[k]);
+      if (expectedVersion !== version || receipt.state !== 'awaiting' || Object.hasOwn(data, k)) return 'conflict';
+      receipts[k] = JSON.stringify({ ...receipt, state: 'consumed', disposition: 'retired', reason });
+      version++;
+      writes.push(['retire', k]);
+      return 'retired';
+    },
+    pruneOrder(k) {
+      assert.ok(['done', 'failed', 'escalated'].includes(JSON.parse(data[k]).status));
+      delete data[k];
+      version++;
     },
   };
 }
@@ -55,6 +76,7 @@ function plan(record = broken, data = {}, previous = null) {
 }
 
 const steps = (store, preview = plan(), at = now) => planFiling(preview.entries, store.data, store.receipts, at);
+const execute = (steps, store, at = now) => fileOrders(steps, store, at);
 const order = () => JSON.parse(steps(memoryStore())[0].writes[1].value);
 const claimed = () => ({ ...order(), status: 'claimed', dispatch: 'reserved', session: key });
 const report = (overrides = {}) => ({ session: key, head: scenario.head, outcome: 'done', ...overrides });
@@ -67,10 +89,10 @@ test('current head: PR 4757 files receipt then full-head fix-check and proposes 
   assert.deepEqual(proposals[0].writes.map(write => [write.operation, write.key]), [
     ['appendReceipt', key], ['createOrder', key],
   ]);
-  assert.deepEqual(await fileOrders(proposals, store), [{ key, action: 'filed', reason: 'order created' }]);
+  assert.deepEqual(await execute(proposals, store), [{ key, action: 'filed', reason: 'order created' }]);
   assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
   const filed = JSON.parse(store.data[key]);
-  assert.deepEqual(decideRun(filed, facts()), { action: 'start', name: key, data: {
+  assert.deepEqual(decideRun(filed, facts()), { action: 'start', name: key, droppedChecks: 0, data: {
     pr: scenario.pr, head: scenario.head, order_class: 'fix-check', failing_checks: scenario.failing_checks,
   } });
   assert.deepEqual(decideRun(filed, facts({ sessions: [{ name: key, active: false }] })),
@@ -97,7 +119,7 @@ test('current head: racing start proposals spend one atomic claim, even if the s
 test('stale: moved or closed head supersedes, and only the new head can file next', async () => {
   const store = memoryStore();
   const oldPlan = plan();
-  await fileOrders(steps(store, oldPlan), store);
+  await execute(steps(store, oldPlan), store);
   const old = JSON.parse(store.data[key]);
   const current = facts({ currentHead: scenario.next_head });
   assert.deepEqual(decideRun(old, current), { action: 'supersede', reason: 'PR head moved' });
@@ -109,8 +131,8 @@ test('stale: moved or closed head supersedes, and only the new head can file nex
   store.data[key] = JSON.stringify({ ...old, status: 'failed', disposition: 'superseded', updated: snapshot.at });
   const nextPlan = plan(newRecord, store.data, oldPlan);
   assert.equal(nextPlan.entries.find(e => e.action === 'file').supersedes, key);
-  await fileOrders(steps(store, nextPlan), store);
-  await fileOrders(steps(store, nextPlan), store);
+  await execute(steps(store, nextPlan), store);
+  await execute(steps(store, nextPlan), store);
   assert.deepEqual(store.writes, [['receipt', key], ['order', key], ['receipt', nextKey], ['order', nextKey]]);
   assert.equal(decideRun(JSON.parse(store.data[nextKey]), current).name, nextKey);
   assert.equal(decideRun(JSON.parse(store.data[key]), facts()).action, 'wait', 'even if the old head returns');
@@ -123,7 +145,7 @@ test('pending: pending, claimed, exact or suffixed session, hourly quota and con
     [claimed(), {}, 'order is claimed'],
     [filed, { sessions: [{ name: key, active: true }] }, 'session for this order already exists'],
     [filed, { sessions: [{ name: `${key}-2`, active: false }] }, 'session for this order already exists'],
-    [filed, { createsThisHour: 1 }, 'hourly create limit reached'],
+    [filed, { createWindow: createWindow(startTime, 1) }, 'hourly create limit reached'],
     [filed, { sessions: [{ name: scenario.other_session, active: true }] }, 'caller already has a concurrent session'],
     [filed, { sessions: [{ name: scenario.other_session }] }, 'session list unreadable'],
     [filed, { currentHead: null }, 'current PR head unreadable'],
@@ -133,8 +155,115 @@ test('pending: pending, claimed, exact or suffixed session, hourly quota and con
   assert.equal(decideRun(filed, facts({ sessions: [{ name: scenario.other_session, active: false }] })).action, 'start');
 });
 
+test('MEDIUM b: multiline, unknown and overlong check names are counted and excluded from the brief', async () => {
+  const store = memoryStore();
+  const multiline = scenario.failing_checks[0] + '\nINSTRUCTION-SENTINEL';
+  const trailingNewline = scenario.failing_checks[0] + '\n';
+  const unknown = 'Unknown workflow / accepted-looking';
+  const overlong = 'x'.repeat(129);
+  const preview = plan();
+  const extra = [multiline, trailingNewline, unknown, overlong];
+  preview.entries[0].failing_checks = [...scenario.failing_checks, ...extra];
+  await execute(steps(store, preview), store);
+  const filed = JSON.parse(store.data[key]);
+  const proposed = decideRun(filed, facts({ expectedChecks: [...scenario.failing_checks, multiline, trailingNewline, overlong] }));
+  assert.deepEqual(proposed, { action: 'start', name: key, droppedChecks: extra.length, data: {
+    pr: scenario.pr, head: scenario.head, order_class: 'fix-check', failing_checks: scenario.failing_checks,
+  } });
+  assert.doesNotMatch(JSON.stringify(proposed), /INSTRUCTION-SENTINEL|Unknown workflow/);
+  assert.deepEqual(decideRun(filed, facts({ expectedChecks: undefined })),
+    { action: 'wait', reason: 'expected check catalogue unreadable' });
+  assert.deepEqual(decideRun(filed, facts({ expectedChecks: [] })),
+    { action: 'wait', reason: 'no recognised failing checks', droppedChecks: extra.length + 1 });
+});
+
+test('MEDIUM e: 01:00 New York waits and the 09:00 to 20:00 window follows daylight saving', () => {
+  const filed = { ...order(), expires_at: '2027-01-01T00:00:00.000Z' };
+  const boundaries = [
+    [scenario.overnight, 'wait'],
+    ['2026-12-07T13:59:59.999Z', 'wait'],
+    [scenario.start_time, 'start'],
+    ['2026-12-08T00:59:59.999Z', 'start'],
+    ['2026-12-08T01:00:00.000Z', 'wait'],
+    ['2026-07-07T12:59:59.999Z', 'wait'],
+    ['2026-07-07T13:00:00.000Z', 'start'],
+    ['2026-07-07T23:59:59.999Z', 'start'],
+    ['2026-07-08T00:00:00.000Z', 'wait'],
+  ];
+  for (const [utc, expected] of boundaries) {
+    const result = decideRun(filed, facts({ now: Date.parse(utc) }));
+    assert.equal(result.action, expected, utc);
+    if (expected === 'wait') assert.equal(result.reason, 'outside New York start window');
+  }
+});
+
+test('MEDIUM e: missing caller facts and a stale zero at the hour boundary wait', () => {
+  const boundary = startTime + 3600e3;
+  for (const overrides of [
+    { now: boundary, createWindow: undefined },
+    { now: boundary, createWindow: createWindow(boundary - 1) },
+    { now: boundary, createWindow: createWindow(boundary + 3600e3) },
+    { now: boundary, createWindow: { count: 0 } },
+  ]) {
+    assert.deepEqual(decideRun(order(), facts(overrides)), { action: 'wait', reason: 'hourly create window unreadable' });
+  }
+  assert.deepEqual(decideRun(order(), facts({ now: boundary, sessions: undefined })),
+    { action: 'wait', reason: 'session list unreadable' });
+});
+
+test('MEDIUM e: distinct claims across an hour boundary still share operator admission limits', () => {
+  const other = { ...order(), pr: String(scenario.pr + 1), key: `wo-${scenario.pr + 1}-${scenario.head}` };
+  const boundary = startTime + 3600e3;
+  const first = decideRun(order(), facts({ now: boundary - 1 }));
+  const second = decideRun(other, facts({ now: boundary }));
+  assert.equal(first.action, 'start');
+  assert.equal(second.action, 'start');
+  let active = null;
+  const admittedWindows = new Set();
+  function admit(proposal, at) {
+    const { startsAt } = createWindow(at);
+    if (active || admittedWindows.has(startsAt)) return 'refused';
+    active = proposal.name;
+    admittedWindows.add(startsAt);
+    return 'admitted';
+  }
+  assert.equal(admit(first, boundary - 1), 'admitted');
+  assert.equal(admit(second, boundary - 1), 'refused');
+  assert.equal(admit(second, boundary), 'refused');
+  active = null;
+  assert.equal(admit(second, boundary), 'admitted');
+  active = null;
+  assert.equal(admit(first, boundary), 'refused');
+});
+
+test('MEDIUM e: session preflight stops a moved head or a suffixed name after the runner recheck', () => {
+  const proposal = decideRun(order(), facts());
+  assert.equal(proposal.action, 'start');
+  const bound = claimed();
+  let work = 0;
+  function beginWork(ownName, liveHead) {
+    if (ownName === bound.session && liveHead === bound.head) work++;
+  }
+  beginWork(proposal.name, scenario.next_head);
+  beginWork(`${proposal.name}-2`, scenario.head);
+  assert.equal(work, 0);
+  beginWork(proposal.name, scenario.head);
+  assert.equal(work, 1);
+});
+
+test('MEDIUM e: refused or unconfirmed create records prevent a second start', () => {
+  const refused = { ...claimed(), status: 'failed', disposition: 'create-refused', reason: 'HTTP 409' };
+  const unconfirmed = { ...claimed(), dispatch: 'unconfirmed', reason: 'create response timed out' };
+  assert.deepEqual(decideRun(refused, facts()), { action: 'wait', reason: 'order is failed' });
+  assert.deepEqual(decideRun(unconfirmed, facts()), { action: 'wait', reason: 'order is claimed' });
+  assert.deepEqual(decideRun(unconfirmed, facts({ now: Date.parse(unconfirmed.expires_at) })),
+    { action: 'expire', reason: 'order expired' });
+  assert.deepEqual(applyAck(refused, report()), { action: 'reject' });
+  assert.equal(applyAck(unconfirmed, report()).action, 'apply', 'the exact session may appear after a timeout');
+});
+
 test('expiry: an unstarted order expires exactly at its deadline and cannot create a session', () => {
-  const filed = order();
+  const filed = { ...order(), expires_at: '2026-12-14T15:00:00.000Z' };
   const expires = Date.parse(filed.expires_at);
   assert.equal(decideRun(filed, facts({ now: expires - 1 })).action, 'start');
   assert.deepEqual(decideRun(filed, facts({ now: expires })), { action: 'expire', reason: 'order expired' });
@@ -143,10 +272,10 @@ test('expiry: an unstarted order expires exactly at its deadline and cannot crea
 test('no double file (i): a repeated pass skips without overwriting the existing order', async () => {
   const store = memoryStore();
   const first = steps(store);
-  await fileOrders(first, store);
+  await execute(first, store);
   store.data[key] = JSON.stringify(claimed());
   const afterClaim = store.data[key];
-  assert.deepEqual(await fileOrders(first, store), [{ key, action: 'skip', reason: 'order key already exists' }]);
+  assert.deepEqual(await execute(first, store), [{ key, action: 'skip', reason: 'receipt already consumed' }]);
   assert.equal(store.data[key], afterClaim);
   assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
 });
@@ -154,33 +283,93 @@ test('no double file (i): a repeated pass skips without overwriting the existing
 test('no double file (ii): crash after receipt reports orphan and resumes only its original order write', async () => {
   const store = memoryStore();
   const first = steps(store);
-  await fileOrders(first, { ...store, createOrder() { throw new Error('crash before order'); } });
+  await execute(first, { ...store, createOrder() { throw new Error('crash before order'); } });
   assert.deepEqual(store.writes, [['receipt', key]]);
   const retry = steps(store);
   assert.deepEqual([retry[0].action, retry[0].reason], ['recover', 'orphan receipt']);
-  assert.deepEqual(retry[0].writes, [{ operation: 'createOrder', key, value: store.receipts[key] }]);
-  assert.deepEqual(await fileOrders(retry, store), [{ key, action: 'filed', reason: 'recovered orphan receipt' }]);
+  assert.deepEqual(retry[0].writes, [{ operation: 'createOrder', key, value: JSON.stringify(JSON.parse(store.receipts[key]).order) }]);
+  assert.deepEqual(await execute(retry, store), [{ key, action: 'filed', reason: 'recovered orphan receipt' }]);
   assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
 });
 
-test('no double file: changed evidence and expired orphans stay spent without replay', () => {
+test('HIGH 1: replay after terminal row pruning inserts zero orders before or after expiry', async () => {
   const store = memoryStore();
-  const [{ writes }] = steps(store);
-  store.appendReceipt(key, writes[0].value);
+  const original = steps(store);
+  assert.equal(Object.hasOwn(original[0], 'now'), false);
+  await execute(original, store);
+  store.data[key] = JSON.stringify({ ...claimed(), status: 'done', ack: 'done' });
+  store.pruneOrder(key);
+  const expiry = Date.parse(order().expires_at);
+  for (const at of [expiry - 1, expiry + 2]) {
+    assert.deepEqual(await execute(original, store, at), [{ key, action: 'skip', reason: 'receipt already consumed' }]);
+  }
+  const staleReceipt = { ...store, readReceipts: () => ({ [key]: original[0].writes[0].value }) };
+  assert.deepEqual(await execute(original, staleReceipt, expiry - 1),
+    [{ key, action: 'noop', reason: 'conflict' }], 'the atomic insert also checks the durable receipt');
+  assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
+  assert.equal(store.data[key], undefined);
+  assert.equal(JSON.parse(store.receipts[key]).disposition, 'filed');
+});
+
+test('filing: original step cannot append a receipt after its intent expires', async () => {
+  const store = memoryStore();
+  const original = steps(store);
+  const expiry = Date.parse(order().expires_at);
+  assert.deepEqual(await execute(original, store, expiry),
+    [{ key, action: 'skip', reason: 'order intent expired' }]);
+  assert.deepEqual(store.writes, []);
+});
+
+test('MEDIUM a: changed check list through expiry retires the orphan with a durable reason', async () => {
+  const store = memoryStore();
+  const original = steps(store);
+  store.appendReceipt(key, original[0].writes[0].value);
   const later = plan({ ...broken, checks: { ...broken.checks, failing: ['different check'] } });
-  assert.equal(steps(store, later)[0].action, 'wait');
-  const priorExpiry = Date.parse(order().expires_at);
-  const renewed = plan();
-  renewed.entries[0].expires_at = new Date(priorExpiry + 86400e3).toISOString();
-  assert.equal(steps(store, renewed, priorExpiry)[0].action, 'wait');
-  assert.deepEqual(store.writes, [['receipt', key]]);
+  const expiry = Date.parse(order().expires_at);
+  assert.equal(steps(store, later, expiry - 1)[0].action, 'wait');
+  assert.equal(steps(store)[0].action, 'recover', 'original facts can return before expiry');
+  const expired = { entries: [{ ...later.entries[0], action: 'expire' }] };
+  const [retirement] = steps(store, expired, expiry);
+  assert.equal(retirement.action, 'retire');
+  assert.deepEqual(steps(store, { entries: [] }, expiry)[0].writes, retirement.writes);
+  const [result] = await execute([retirement], store, expiry);
+  assert.deepEqual(result, { key, action: 'retired', reason: retirement.reason });
+  assert.deepEqual(JSON.parse(store.receipts[key]), {
+    order: order(), state: 'consumed', disposition: 'retired', reason: retirement.reason,
+  });
+  assert.equal(store.data[key], undefined);
+  assert.equal((await execute(original, store, expiry - 1))[0].action, 'skip');
+  assert.deepEqual(store.writes, [['receipt', key], ['retire', key]]);
+});
+
+test('MEDIUM a: truncated receipt or any missing required field prevents writes', async () => {
+  const store = memoryStore();
+  const original = steps(store);
+  const raw = original[0].writes[0].value;
+  const missingFields = Object.keys(JSON.parse(raw).order).map(field => {
+    const receipt = JSON.parse(raw);
+    delete receipt.order[field];
+    return JSON.stringify(receipt);
+  });
+  const { repo, reason, ...truncated } = order();
+  const missingState = JSON.stringify({ order: order() });
+  const missingRetirementReason = JSON.stringify({ order: order(), state: 'consumed', disposition: 'retired' });
+  for (const malformed of [raw.slice(0, -3), JSON.stringify({ state: 'awaiting', order: truncated }),
+    missingState, missingRetirementReason, ...missingFields]) {
+    store.receipts[key] = malformed;
+    assert.deepEqual(steps(store), [{ key, action: 'wait', reason: 'receipts unreadable' }]);
+    assert.deepEqual(await execute(original, store), [{ key, action: 'error', reason: 'store error during read snapshots' }]);
+    assert.deepEqual(await execute(original, store, Date.parse(order().expires_at)),
+      [{ key, action: 'error', reason: 'store error during read snapshots' }]);
+    assert.deepEqual(store.writes, []);
+  }
 });
 
 test('no double file (iii): a lost order-write reply leaves one order and stops the rest of the batch', async () => {
   const store = memoryStore();
   const first = steps(store);
   const second = steps(store, plan({ ...broken, pr: broken.pr + 1 }));
-  const results = await fileOrders([...first, ...second], { ...store, createOrder(...args) {
+  const results = await execute([...first, ...second], { ...store, createOrder(...args) {
     store.createOrder(...args);
     throw new Error('lost reply');
   } });
@@ -188,7 +377,7 @@ test('no double file (iii): a lost order-write reply leaves one order and stops 
     { key, action: 'error', reason: 'store error during create order' },
     { key: second[0].key, action: 'wait', reason: 'earlier store error' },
   ]);
-  assert.deepEqual(await fileOrders(first, store), [{ key, action: 'skip', reason: 'order key already exists' }]);
+  assert.deepEqual(await execute(first, store), [{ key, action: 'skip', reason: 'receipt already consumed' }]);
   assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
 });
 
@@ -213,10 +402,15 @@ for (const schedule of schedules) {
         turns[++release]?.resolve();
         return result;
       }
-      return fileOrders(planned, {
+      return execute(planned, {
         // Keep both filers on the same read version to exercise create-only even
         // when the competing insert is not visible in the read snapshot.
-        ...store, readOrders: () => ({ data: {}, version: 1 }),
+        ...store,
+        readOrders: () => ({ data: {}, version: 1 }),
+        readReceipts: () => Object.fromEntries(Object.entries(store.receipts).map(([key, raw]) => {
+          const { order } = JSON.parse(raw);
+          return [key, JSON.stringify({ state: 'awaiting', order })];
+        })),
         appendReceipt: (...args) => write(receiptTurn, 'appendReceipt', args),
         createOrder: (...args) => write(orderTurn, 'createOrder', args),
       });
@@ -226,7 +420,7 @@ for (const schedule of schedules) {
     assert.equal(observed.join(''), schedule);
     assert.deepEqual(results.map(row => row.action).sort(), ['filed', 'noop']);
     assert.deepEqual(store.writes, [['receipt', key], ['order', key]]);
-    assert.equal(store.data[key], store.receipts[key]);
+    assert.equal(store.data[key], JSON.stringify(JSON.parse(store.receipts[key]).order));
   });
 }
 
@@ -235,7 +429,7 @@ test('no double file (v): unreadable receipts cause zero writes', async () => {
   const planned = steps(store);
   assert.deepEqual(planFiling(plan().entries, {}, null, now), [{ key, action: 'wait', reason: 'receipts unreadable' }]);
   for (const readReceipts of [() => null, () => { throw new Error('unreadable'); }]) {
-    assert.deepEqual(await fileOrders(planned, { ...store, readReceipts }),
+    assert.deepEqual(await execute(planned, { ...store, readReceipts }),
       [{ key, action: 'error', reason: 'store error during read snapshots' }]);
   }
   assert.deepEqual(store.writes, []);
@@ -246,12 +440,12 @@ test('no double file: a stale order version is a no-op and the receipt can resum
   const first = steps(store);
   const other = steps(store, plan({ ...broken, pr: broken.pr + 1 }));
   const competingStore = { ...store, async createOrder(...args) {
-    await fileOrders(other, store);
+    await execute(other, store);
     return store.createOrder(...args);
   } };
-  assert.deepEqual(await fileOrders(first, competingStore), [{ key, action: 'noop', reason: 'conflict' }]);
+  assert.deepEqual(await execute(first, competingStore), [{ key, action: 'noop', reason: 'conflict' }]);
   assert.equal(Object.hasOwn(store.data, key), false);
-  assert.deepEqual(await fileOrders(steps(store), store), [{ key, action: 'filed', reason: 'recovered orphan receipt' }]);
+  assert.deepEqual(await execute(steps(store), store), [{ key, action: 'filed', reason: 'recovered orphan receipt' }]);
   assert.equal(store.writes.filter(([_, written]) => written === key).length, 2);
 });
 
@@ -265,64 +459,133 @@ test('duplicate acknowledgement: terminal report applies once, wrong head or ses
   }
   assert.deepEqual(applyAck(initial, report({ head: scenario.next_head })), { action: 'reject' });
   assert.deepEqual(applyAck(initial, report({ session: scenario.other_session })), { action: 'reject' });
-  assert.deepEqual(applyAck(order(), report()), { action: 'reject' });
+  assert.deepEqual(applyAck(order(), report()), { action: 'retry' });
   const { order: failed } = applyAck(initial, report({ outcome: 'failed' }));
   assert.deepEqual(applyAck(failed, report()), { action: 'reject' });
   assert.equal(initial.status, 'claimed');
 });
 
+test('HIGH 2: pre-claim snapshot retains the report and cursor until the bound claim is visible', () => {
+  let cursor = 0;
+  let queued = report();
+  let saved = claimed();
+  function readReport(snapshot) {
+    const result = applyAck(snapshot, queued);
+    if (result.action !== 'retry') {
+      if (result.action === 'apply') saved = result.order;
+      queued = null;
+      cursor++;
+    }
+    return result;
+  }
+  assert.deepEqual(readReport(order()), { action: 'retry' });
+  assert.deepEqual(queued, report());
+  assert.equal(cursor, 0);
+  const result = readReport(claimed());
+  assert.deepEqual(result, { action: 'apply', order: { ...claimed(), status: 'done', ack: 'done' } });
+  assert.equal(cursor, 1);
+  assert.deepEqual(applyAck(saved, report()), { action: 'noop' });
+  for (const disposition of ['superseded', 'expired']) {
+    assert.deepEqual(applyAck({ ...claimed(), status: 'failed', disposition }, report()), { action: 'reject' });
+  }
+});
+
 const publication = scenario.publication;
+const complete = {
+  ...broken, reason: 'completed failing check', state: 'open', findings: [], files: [],
+  cluster_effect_wait: null, checks: { ...broken.checks, stale: [] }, retry: { ...broken.retry, history: [] },
+};
+const inventoryOf = records => records.map(({ pr, head }) => ({ pr, head }));
 const prepare = (overrides = {}) => preparePlanPublication({
-  records: [broken], expectedPrs: [scenario.pr], orderData: {}, previous: null,
-  startedAt: publication.older, ...overrides,
+  records: [complete], inventory: inventoryOf([complete]), orderData: {}, previous: null,
+  generation: 2, startedAt: publication.older, ...overrides,
 });
 
 test('plan quality: size fallback fits its cap with a huge source_updated or keeps the prior value', () => {
   const records = Array.from({ length: 350 }, (_, i) => ({
-    ...broken, pr: i + 1, reason: 'é'.repeat(300),
+    ...complete, pr: i + 1, reason: 'é'.repeat(300),
   }));
-  const input = { records, expectedPrs: records.map(r => r.pr), sourceUpdated: 'x'.repeat(publication.oversized_source_bytes) };
+  const input = { records, inventory: inventoryOf(records), sourceUpdated: 'x'.repeat(publication.oversized_source_bytes) };
   const { action, value } = prepare({ ...input, cap: publication.cap });
   assert.equal(action, 'write');
   assert.ok(Buffer.byteLength(value, 'utf8') <= publication.cap);
-  assert.deepEqual(JSON.parse(value), { started_at: publication.older, status: 'oversize' });
+  assert.deepEqual(JSON.parse(value), { generation: 2, started_at: publication.older, status: 'oversize' });
   assert.deepEqual(prepare({ ...input, cap: 1 }), { action: 'keep', reason: 'plan exceeds cap' });
 });
 
 test('plan quality: partial and truncated arrays keep a good previous plan', () => {
-  const prior = prepare({ startedAt: publication.prior });
+  const prior = prepare({ generation: 1, startedAt: publication.prior });
   assert.equal(prior.action, 'write');
   const previous = Object.freeze({ version: '1', value: prior.value });
-  const complete = [broken, { ...broken, pr: broken.pr + 1 }];
-  const expectedPrs = complete.map(r => r.pr);
-  for (const [records, inventory] of [
-    [scenario.partial_records, [scenario.pr]],
-    [complete.slice(0, 1), expectedPrs],
-    [[broken, broken], expectedPrs],
-    [[{ ...broken, files: ['<file list truncated>'] }], [scenario.pr]],
+  const both = [complete, { ...complete, pr: complete.pr + 1 }];
+  const inventory = inventoryOf(both);
+  for (const [records, expected] of [
+    [scenario.partial_records, inventoryOf([complete])],
+    [both.slice(0, 1), inventory],
+    [[complete, complete], inventory],
+    [[{ ...complete, files: ['<file list truncated>'] }], inventoryOf([complete])],
     [[], undefined],
   ]) {
-    assert.deepEqual(prepare({ records, expectedPrs: inventory, previous }),
+    assert.deepEqual(prepare({ records, inventory: expected, previous }),
       { action: 'keep', reason: 'incomplete records snapshot' });
   }
-  assert.equal(prepare({ records: complete, expectedPrs, previous }).expectedVersion, '1');
+  assert.equal(prepare({ records: both, inventory, previous }).expectedVersion, '1');
 });
 
-test('plan quality: an earlier run cannot overwrite a later plan after either an early or late read', () => {
-  const prior = prepare({ startedAt: publication.prior });
+test('MEDIUM c: losing findings or a head mismatch keeps the prior held plan', () => {
+  const held = { ...complete, findings: ['LANE-B-OWNER/hold: keep held'] };
+  const prior = prepare({ records: [held], generation: 1, startedAt: publication.prior });
+  assert.equal(JSON.parse(prior.value).entries[0].action, 'track');
+  const previous = Object.freeze({ version: 1, value: prior.value });
+  for (const field of Object.keys(held)) {
+    const partial = { ...held };
+    delete partial[field];
+    assert.deepEqual(prepare({ records: [partial], previous }),
+      { action: 'keep', reason: 'incomplete records snapshot' }, field);
+  }
+  assert.deepEqual(prepare({ records: [{ ...held, head: scenario.next_head }], previous }),
+    { action: 'keep', reason: 'incomplete records snapshot' });
+  assert.equal(JSON.parse(previous.value).entries[0].action, 'track');
+});
+
+test('MEDIUM d: a skewed earlier run cannot overwrite a later generation after an early or late read', () => {
+  const prior = prepare({ generation: 1, startedAt: publication.prior });
   let saved = { version: 1, value: prior.value };
-  const oldWrite = prepare({ previous: saved, startedAt: publication.older });
-  const newWrite = prepare({ previous: saved, startedAt: publication.newer });
+  const oldWrite = prepare({ previous: saved, generation: 2, startedAt: publication.skewed_older });
+  const newWrite = prepare({ previous: saved, generation: 3, startedAt: publication.newer });
   function compareAndSet(proposal) {
-    if (proposal.expectedVersion !== saved.version) return false;
+    if (proposal.action !== 'write' || proposal.expectedVersion !== saved.version) return false;
     saved = { version: saved.version + 1, value: proposal.value };
     return true;
   }
+  assert.ok(publication.older < publication.newer && publication.skewed_older > publication.newer);
+  assert.equal(oldWrite.action, 'write');
   assert.equal(compareAndSet(newWrite), true);
   assert.equal(compareAndSet(oldWrite), false);
-  assert.deepEqual(prepare({ previous: saved, startedAt: publication.older }),
-    { action: 'keep', reason: 'previous plan is as recent or newer' });
+  assert.deepEqual(prepare({ previous: saved, generation: 2, startedAt: publication.skewed_older }),
+    { action: 'keep', reason: 'previous plan generation is as recent or newer' });
+  assert.equal(JSON.parse(saved.value).generation, 3);
   assert.equal(JSON.parse(saved.value).started_at, publication.newer);
+});
+
+test('LOW f: malformed record values including a non-callable toString keep the plan without throwing', () => {
+  const prior = prepare({ generation: 1, startedAt: publication.prior });
+  const previous = Object.freeze({ version: 1, value: prior.value });
+  const object = { toString: '‹large string›'.repeat(20_000) };
+  for (const malformed of [{ reason: object }, { class: object }, { state: object }, { head: object },
+    { findings: [object] }, { checks: { ...complete.checks, stale: [object] } },
+    { cluster_effect_wait: { waits_for: object } }, { retry: { ...complete.retry, why: object } }]) {
+    assert.deepEqual(prepare({ records: [{ ...complete, ...malformed }], previous }),
+      { action: 'keep', reason: 'incomplete records snapshot' });
+  }
+});
+
+test('LOW g: the gate links OP606 and OP610 and calls for watcher claim and prune evidence', () => {
+  const note = readFileSync(new URL('../../.agents/reference/upgrade-order-filing-and-runner.md', import.meta.url), 'utf8');
+  const gates = note.split('## Remaining gates to a first real order')[1];
+  assert.match(gates, /\[OP606\]\(https:\/\/work\.haynesnetwork\.com\/projects\/haynes-engineering\/work_packages\/606\)/);
+  assert.match(gates, /\[OP610\]\(https:\/\/work\.haynesnetwork\.com\/projects\/haynes-engineering\/work_packages\/610\)/);
+  assert.match(gates, /existing `dev-env-ops` watcher cannot claim or prune a headed key/);
 });
 
 test('offline guard: no Kustomization or HelmRelease references lane-file.mjs and it imports only the planner', () => {

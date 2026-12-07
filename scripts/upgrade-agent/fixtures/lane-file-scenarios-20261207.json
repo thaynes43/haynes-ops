@@ -2,13 +2,16 @@
   "pr": 4757,
   "head": "3df01cc82da994a11aa88adb58e0c873681d088f",
   "next_head": "bdf01cc82da994a11aa88adb58e0c873681d088f",
+  "start_time": "2026-12-07T14:00:00.000Z",
+  "overnight": "2026-12-07T06:00:00.000Z",
   "failing_checks": ["Build and Push ControlFoley Image / validate"],
   "other_session": "wo-5174-30fd294bae667d7ed42a8928e6ac6c17c932a803",
   "partial_records": [{ "pr": 4757 }],
   "publication": {
     "prior": "2026-12-07T11:39:00.000Z",
-    "older": "2026-12-07T11:40:00.000Z",
+    "older": "2026-12-07T11:40:30.000Z",
     "newer": "2026-12-07T11:41:00.000Z",
+    "skewed_older": "2026-12-07T11:45:30.000Z",
     "cap": 128000,
     "oversized_source_bytes": 150000
   }
