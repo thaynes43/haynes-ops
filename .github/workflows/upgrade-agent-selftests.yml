@@ -87,6 +87,8 @@ jobs:
         run: nice -n 19 node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs
       - name: Order plan preview (OP602)
         run: nice -n 19 node scripts/upgrade-agent/lane-orders-selftest.mjs
+      - name: Offline order filing and runner decisions (OP1084)
+        run: nice -n 19 node scripts/upgrade-agent/lane-file-selftest.mjs
       - name: Merge step and change lock against stubs (story 752)
         run: nice -n 19 node scripts/upgrade-agent/lane-merge-step-selftest.mjs
       - name: Record format of update items and events (OP592)
