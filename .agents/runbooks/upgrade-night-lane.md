@@ -137,6 +137,26 @@ The selftest fails when a workflow's filter and the check map drift apart.
   step can observe the change. The pod only picks it up at its next start.
 - ComfyUI, dev-env v1 and the sha-tag builds have no cluster effect.
 
+## Order plan (preview)
+
+Each completed tick publishes `upgrade-agent/upgrade-lane-state` data `orders_preview`.
+It contains a compact JSON plan and a short text table for open Renovate PRs outside
+lane A, plus expired keys. `wo-<PR>-<40-character head>` identifies one intent for an
+exact PR head. When the head cannot be read, the preview defers and uses a null key if
+it has never seen a head for that PR.
+
+| Action | Meaning |
+|---|---|
+| `file` | One eligible agent order at this head, either `fix-check` after the Renovate retry path or `agent-session`. |
+| `defer` | Waiting on checks, a pin, a daytime window, readable facts or release of a pending or claimed order. |
+| `track` | Held, owned elsewhere, unsupported or out of attempts. Owner and v1 windows stay with Tom, by approval. |
+| `expire` | The PR left the open queue, moved to a new head or the seven-day preview expired. A new head links to the replaced key in `supersedes`. |
+
+The preview carries forward first sighting and allows one observed filing per head.
+Routine waits are rechecked after 15 minutes. The merger's own paths, workflow files and
+Renovate config have a 07:00–22:00 America/New_York window. An active legacy order or
+one at another head still blocks a new `file` preview. Nothing is filed or started yet.
+
 ## Gates the tick evaluates (lane-A candidates only)
 
 Every gate **fails closed**. If a read errors or returns nothing parseable, that gate is a

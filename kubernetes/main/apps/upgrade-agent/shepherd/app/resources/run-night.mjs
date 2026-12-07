@@ -873,10 +873,29 @@ async function tick() {
   process.stdout.write(`history: ${hLine}\n`);
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
+  // OP602: the preview consumes the snapshots already read by this tick in either mode.
+  const stateData = { mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) };
+  let previousPlan;
+  try {
+    const stored = JSON.parse(stateCm?.data?.orders_preview ?? 'null');
+    const prior = stored?.error ? stored.previous : stored;
+    if (prior != null && ![prior.entries, prior.retained ?? []].every(rows => Array.isArray(rows) && rows.every(row => Number.isInteger(row?.pr)))) {
+      throw new Error('unreadable: previous orders preview');
+    }
+    previousPlan = prior ?? undefined;
+    const { planOrders } = await import('./lane-orders.mjs');
+    stateData.orders_preview = JSON.stringify(planOrders(records, cms ? orders?.data ?? {} : null, previousPlan, now));
+    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES - 1024) throw new Error('orders preview exceeds the state size budget');
+  } catch (e) {
+    const error = String(e.message).replace(/\s+/g, ' ').slice(0, 300);
+    log(`ERROR upgrade-night ${MODE}: orders preview: ${error}`);
+    stateData.orders_preview = JSON.stringify({ error, previous: previousPlan });
+    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES - 1024) stateData.orders_preview = JSON.stringify({ error });
+  }
   if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
   // the ledger first (its own field manager), then the tick's state
   if (ledger && JSON.stringify(ledger) !== ledgerBefore) summary.retry.ledger_written = persistLedger(ledger);
-  const ok = writeLaneState(stateManifest({ mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) })).ok;
+  const ok = writeLaneState(stateManifest({ ...stateData, summary: JSON.stringify(summary) })).ok;
   // story 554: the morning summary under its own field manager, then the delivery copy the
   // health gate's 06:30 CronJob reads (it cannot read upgrade-lane-state). Only after a state
   // write that landed: a tick whose state was refused did not complete. Guarded like the

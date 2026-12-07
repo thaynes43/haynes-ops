@@ -20,6 +20,7 @@ configMapGenerator:
       - resources/lane-classify.mjs
       - resources/upgrade-rules.json
       - resources/run-night.mjs
+      - resources/lane-orders.mjs
       # upgrade-night (story 752): the merge step, the change lock and the hand-run CLI.
       - resources/night-merge.mjs
       # upgrade-night (story 593): the history (ConfigMap upgrade-ledger), and the record
