@@ -877,12 +877,10 @@ async function tick() {
   const stateData = { mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) };
   let previousPlan;
   try {
-    const stored = JSON.parse(stateCm?.data?.orders_preview ?? 'null');
-    const prior = stored?.error ? stored.previous : stored;
-    if (prior != null && ![prior.entries, prior.retained ?? []].every(rows => Array.isArray(rows) && rows.every(row => Number.isInteger(row?.pr)))) {
-      throw new Error('unreadable: previous orders preview');
-    }
-    previousPlan = prior ?? undefined;
+    let stored;
+    try { stored = JSON.parse(stateCm?.data?.orders_preview ?? 'null'); }
+    catch { /* Rebuild from the current order snapshot. */ }
+    previousPlan = (stored?.error ? stored.previous : stored) ?? undefined;
     const { planOrders } = await import('./lane-orders.mjs');
     stateData.orders_preview = JSON.stringify(planOrders(records, cms ? orders?.data ?? {} : null, previousPlan, now));
     if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES - 1024) throw new Error('orders preview exceeds the state size budget');
@@ -981,7 +979,21 @@ if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
-    const written = WRITE_STATE && writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })).ok;
-    process.exit(written ? 0 : 1);
+    if (!WRITE_STATE) return process.exit(1);
+    const stateData = { mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) };
+    // The error apply uses the tick's field manager, so omitting its preview key would remove it.
+    const stored = kget(['configmaps', '-n', STATE.namespace, '--field-selector', `metadata.name=${STATE.name}`]);
+    if (!stored) {
+      log('ERROR upgrade-night: error state not written because the existing preview could not be read');
+      return process.exit(1);
+    }
+    const preview = stored.items[0]?.data?.orders_preview;
+    if (typeof preview === 'string') stateData.orders_preview = preview;
+    const manifest = stateManifest(stateData);
+    if (Buffer.byteLength(JSON.stringify(manifest)) > MAX_STATE_BYTES) {
+      log('ERROR upgrade-night: error state and existing preview exceed the state size budget');
+      return process.exit(1);
+    }
+    process.exit(writeLaneState(manifest).ok ? 0 : 1);
   });
 }

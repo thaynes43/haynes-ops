@@ -157,6 +157,13 @@ Routine waits are rechecked after 15 minutes. The merger's own paths, workflow f
 Renovate config have a 07:00–22:00 America/New_York window. An active legacy order or
 one at another head still blocks a new `file` preview. Nothing is filed or started yet.
 
+A `file` row shows that an order is eligible, so it can appear on successive ticks.
+`planned_at` records the first tick that planned the key, `intent` changes from `new`
+to `standing` on later ticks, and `attempts` counts filings observed in the order store.
+A future filer may write only when the exact key is absent from `upgrade-work-orders`
+and the PR has no pending or claimed order under any key, including the legacy key.
+It must replace the store using the `resourceVersion` from the same read and re-plan on conflict.
+
 ## Gates the tick evaluates (lane-A candidates only)
 
 Every gate **fails closed**. If a read errors or returns nothing parseable, that gate is a
