@@ -21,7 +21,7 @@ const key = `wo-4757-${broken.head}`;
 const newHead = 'b'.repeat(40);
 const newKey = `wo-4757-${newHead}`;
 const updated = { ...broken, head: newHead };
-const order = (status, id = key) => ({ [id]: JSON.stringify({ status }) });
+const order = (status, id = key) => ({ [id]: JSON.stringify({ status, updated: snapshot.at }) });
 const plan = (record = broken, orders = {}, prev = null, now = NOW) => planOrders([record], orders, prev, now);
 const entry = (...args) => plan(...args).entries[0];
 
@@ -55,7 +55,7 @@ test('Three eligible previews through the filing fence write only once to the fa
   for (const now of [NOW, LATER, LATER + TICK_MS]) {
     // Preview publication and filing can observe different snapshots of the store.
     preview = plan(broken, {}, preview, now);
-    const result = fenceOrder(preview.entries[0], Object.freeze({ ...store }));
+    const result = fenceOrder(preview.entries[0], Object.freeze({ ...store }), []);
     if (result.write) {
       const { key: id, value } = result.write;
       store[id] = value;
@@ -70,6 +70,35 @@ test('Three eligible previews through the filing fence write only once to the fa
   });
 });
 
+test('A durable receipt blocks a second write after 40 ticks, terminal order removal and preview loss', () => {
+  let preview = null;
+  for (let tick = 0; tick < 40; tick++) {
+    preview = plan(broken, {}, preview, NOW + tick * TICK_MS);
+  }
+  const first = preview.entries[0];
+  const receipts = new Set();
+  const { write } = fenceOrder(first, {}, receipts);
+  assert.equal(write.key, key);
+  receipts.add(write.key);
+  const store = { [write.key]: write.value };
+  store[key] = JSON.stringify({ ...JSON.parse(store[key]), status: 'done' });
+  assert.ok(fenceOrder(first, store, receipts).skip);
+
+  delete store[key];
+  const rebuilt = entry(broken, store, null, NOW + 40 * TICK_MS);
+  assert.equal(rebuilt.action, 'file');
+  for (const e of [rebuilt, first]) {
+    assert.ok(fenceOrder(e, store, receipts).skip);
+    assert.ok(fenceOrder(e, store, [key]).skip);
+  }
+});
+
+test('Null and malformed receipt snapshots yield zero writes', () => {
+  for (const receipts of [null, undefined, {}, key, [key, 5], Array(1), new Set([5])]) {
+    assert.deepEqual(fenceOrder(entry(), {}, receipts), { skip: 'receipts unreadable' });
+  }
+});
+
 test('Lost preview with pending, claimed, done or failed order defers, defers, tracks, tracks without writes', () => {
   assertLostPreviewFenced(null);
 });
@@ -80,31 +109,31 @@ test('Unreadable preview with pending, claimed, done or failed order defers, def
 
 function assertLostPreviewFenced(previous) {
   const first = plan().entries[0];
-  const { write } = fenceOrder(first, {});
+  const { write } = fenceOrder(first, {}, []);
   assert.equal(write.key, key);
   const filed = JSON.parse(write.value);
   for (const [status, action] of [['pending', 'defer'], ['claimed', 'defer'], ['done', 'track'], ['failed', 'track']]) {
     const store = { [write.key]: JSON.stringify({ ...filed, status }) };
     const e = entry(broken, store, previous, LATER);
     assert.deepEqual([e.action, e.order_key, e.attempts], [action, key, 1]);
-    assert.ok(fenceOrder(e, store).skip);
-    assert.ok(fenceOrder(first, store).skip);
+    assert.ok(fenceOrder(e, store, []).skip);
+    assert.ok(fenceOrder(first, store, []).skip);
   }
 }
 
 test('Lost preview without an order restores a new file intent and permits only one write', () => {
   const first = entry();
-  assert.ok(fenceOrder(first, {}).write); // The caller did not write before losing the preview.
+  assert.ok(fenceOrder(first, {}, []).write); // The caller did not write before losing the preview.
   const second = plan(broken, {}, null, LATER);
   const e = second.entries[0];
   assert.deepEqual([e.action, e.order_key, e.intent, e.planned_at], ['file', key, 'new', new Date(LATER).toISOString()]);
-  const { write } = fenceOrder(e, {});
+  const { write } = fenceOrder(e, {}, []);
   assert.equal(write.key, key);
   const store = { [write.key]: write.value };
   const third = entry(broken, store, second, LATER + TICK_MS);
   assert.deepEqual([third.action, third.intent, third.planned_at], ['defer', 'standing', e.planned_at]);
-  assert.ok(fenceOrder(third, store).skip);
-  assert.ok(fenceOrder(e, store).skip);
+  assert.ok(fenceOrder(third, store, []).skip);
+  assert.ok(fenceOrder(e, store, []).skip);
 });
 
 test('Two records for one PR in a tick produce one entry for the last record', () => {
@@ -115,7 +144,7 @@ test('Two records for one PR in a tick produce one entry for the last record', (
 
 test('Two successive head changes both defer while the first order is claimed and neither can write', () => {
   const first = plan();
-  const { write } = fenceOrder(first.entries[0], {});
+  const { write } = fenceOrder(first.entries[0], {}, []);
   const store = { [write.key]: JSON.stringify({ ...JSON.parse(write.value), status: 'claimed' }) };
   let previous = first;
   const thirdHead = 'c'.repeat(40);
@@ -125,8 +154,8 @@ test('Two successive head changes both defer while the first order is claimed an
     const e = preview.entries.find(e => e.head === head);
     assert.equal(e.action, 'defer');
     assert.match(e.reason, /claimed/);
-    assert.ok(fenceOrder(e, store).skip);
-    assert.ok(fenceOrder(entry(record), store).skip);
+    assert.ok(fenceOrder(e, store, []).skip);
+    assert.ok(fenceOrder(entry(record), store, []).skip);
     previous = preview;
   }
 });
@@ -174,19 +203,36 @@ test('Legacy wo-4757 pending or claimed defers every head', () => {
     const store = order(status, 'wo-4757');
     const e = entry(updated, store);
     assert.deepEqual([e.action, e.attempts, e.reason], ['defer', 0, `work order wo-4757 is ${status}`]);
-    assert.ok(fenceOrder(entry(updated), store).skip);
+    assert.ok(fenceOrder(entry(updated), store, []).skip);
   }
   assert.equal(entry(broken, order('done', 'wo-4757')).action, 'file');
   assert.equal(entry(broken, order('claimed', 'wo-6000')).action, 'file');
 });
 
+for (const status of ['pending', 'claimed']) {
+  test(`An active ${status} order under another PR's key defers and fences its payload PR`, () => {
+    const store = { 'wo-9999': JSON.stringify({ pr: '4757', status }) };
+    assert.deepEqual([entry(broken, store).action, fenceOrder(entry(), store, []).skip], ['defer', `order wo-9999 is ${status}`]);
+  });
+}
+
+test('Conflicting headed order and payload identities defer and fence both PRs', () => {
+  const other = { ...broken, pr: 9999 };
+  const store = { [key]: JSON.stringify({ pr: '9999', status: 'claimed' }) };
+  const { entries } = planOrders([broken, other], store, null, NOW);
+  assert.deepEqual(entries.map(e => [e.pr, e.action]), [[4757, 'defer'], [9999, 'defer']]);
+  for (const r of [broken, other]) {
+    assert.match(fenceOrder(entry(r), store, []).skip ?? '', /order key already exists|wo-4757/);
+  }
+});
+
 test('Filing fence skips a PR order under another key, an unreadable store, and an unreadable exact key', () => {
   const e = entry();
-  assert.ok(fenceOrder(e, { 'esc-fake': JSON.stringify({ pr: '4757', status: 'claimed' }) }).skip);
-  assert.ok(fenceOrder(e, null).skip);
-  assert.ok(fenceOrder(e, { [key]: '{' }).skip);
-  assert.ok(fenceOrder(e, order('done', 'wo-4757')).write);
-  assert.ok(fenceOrder(e, order('claimed', 'wo-6000')).write);
+  assert.ok(fenceOrder(e, { 'esc-fake': JSON.stringify({ pr: '4757', status: 'claimed' }) }, []).skip);
+  assert.ok(fenceOrder(e, null, []).skip);
+  assert.ok(fenceOrder(e, { [key]: '{' }, []).skip);
+  assert.ok(fenceOrder(e, order('done', 'wo-4757'), []).write);
+  assert.ok(fenceOrder(e, order('claimed', 'wo-6000'), []).write);
 });
 
 function assertCheckWait(record, reason) {
@@ -263,6 +309,27 @@ test('Retry bound tracks after one observed filing, and closed, merged and timed
   for (const state of ['closed', 'MERGED']) assert.equal(entry({ ...broken, state }, {}, seen, LATER).action, 'expire');
   assert.equal(planOrders([], {}, seen, LATER).entries[0].action, 'expire');
 });
+
+for (const status of ['done', 'failed']) {
+  test(`A ${status} headed order expires from its own update time and stays retired`, () => {
+    const store = { [key]: JSON.stringify({ status, updated: snapshot.at }) };
+    const boundary = NOW + 7 * 86400e3;
+    for (const records of [[], [{ ...broken, state: 'closed' }], [{ ...broken, state: 'merged' }], [updated]]) {
+      const rows = (previous, now) => planOrders(records, store, previous, now);
+      const first = rows(null, NOW);
+      const atBoundary = rows(first, boundary);
+      for (const previous of [first, atBoundary, null]) {
+        for (const now of [boundary, boundary + TICK_MS]) {
+          assert.equal(rows(previous, now).entries.some(e => e.order_key === key), false);
+        }
+      }
+      for (const previous of [first, null]) {
+        const before = rows(previous, boundary - 1).entries.filter(e => e.order_key === key);
+        assert.deepEqual(before.map(e => [e.action, e.expires_at]), [['expire', new Date(boundary).toISOString()]]);
+      }
+    }
+  });
+}
 
 test('Lane A records produce no entry and preserve the attempt receipt if the head returns', () => {
   const laneA = { ...broken, lane: 'LANE-A', class: 'cluster-change' };
@@ -380,7 +447,7 @@ if (a[0] === 'get' && a[1] === 'configmaps' && !a.includes('--field-selector')) 
   process.exit(status ?? 1);
 } else { process.argv.splice(1, 1, ${JSON.stringify(fake)}, 'kubectl'); import(${JSON.stringify(fake)}); }
 `, { mode: 0o755 });
-    const run = ({ mode = 'dryrun', now = LATER, openPr = false, fail = false, unreadable = false, exit = 0 } = {}) => {
+    const run = ({ mode = 'dryrun', now = LATER, openPr = false, fail = false, unreadable = false } = {}) => {
       const res = spawnSync(process.execPath, ['--import', clock, tick, '--write-state'], {
         encoding: 'utf8', timeout: 20e3, env: {
           PATH: dir, FAKE_NOW: new Date(now).toISOString(), FAKE_KUBE_STATE: state,
@@ -389,10 +456,10 @@ if (a[0] === 'get' && a[1] === 'configmaps' && !a.includes('--field-selector')) 
           FAKE_KUBE_UNREADABLE: unreadable ? '1' : '',
         },
       });
-      assert.equal(res.status, exit, res.stderr);
+      assert.equal(res.status, 0, res.stderr);
       const stored = JSON.parse(readFileSync(state, 'utf8')).configmaps;
       assert.deepEqual(stored[ordersKey], workOrders);
-      if (exit === 0) assert.equal(stored[stateKey].data.mode, mode);
+      assert.equal(stored[stateKey].data.mode, mode);
       return stored[stateKey].data;
     };
     runTest(seed, run);
@@ -435,12 +502,13 @@ test('Good tick, failed tick, good tick preserves planned_at and first_seen thro
   });
 });
 
-test('Failed tick leaves the preview in place if it cannot be read or would exceed the state budget', () => {
+test('A failed tick writes its failure record and retires an unreadable or oversized preview', () => {
   withFakeTick({}, (seed, run) => {
     for (const [preview, unreadable] of [[JSON.stringify(plan()), true], [' '.repeat(768 * 1024), false]]) {
       seed(preview);
-      const data = run({ fail: true, unreadable, exit: 1 });
-      assert.deepEqual(data, { orders_preview: preview });
+      const data = run({ fail: true, unreadable });
+      assert.match(data.error, /injected PR list failure/);
+      assert.equal(Object.hasOwn(data, 'orders_preview'), false);
     }
   });
 });
@@ -451,6 +519,6 @@ test('The tick reports an oversized order preview without failing the tick', () 
     previous.entries[0].first_seen = ' '.repeat(768 * 1024);
     seed(JSON.stringify(previous));
     const data = run({ openPr: true });
-    assert.deepEqual(JSON.parse(data.orders_preview), { error: 'orders preview exceeds the state size budget' });
+    assert.deepEqual(JSON.parse(data.orders_preview), { error: 'dropped: size' });
   });
 });

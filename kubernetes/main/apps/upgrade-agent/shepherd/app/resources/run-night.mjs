@@ -874,26 +874,30 @@ async function tick() {
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
   // OP602: the preview consumes the snapshots already read by this tick in either mode.
-  const stateData = { mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) };
-  let previousPlan;
+  let previousPlan, preview;
   try {
     let stored;
     try { stored = JSON.parse(stateCm?.data?.orders_preview ?? 'null'); }
     catch { /* Rebuild from the current order snapshot. */ }
     previousPlan = (stored?.error ? stored.previous : stored) ?? undefined;
     const { planOrders } = await import('./lane-orders.mjs');
-    stateData.orders_preview = JSON.stringify(planOrders(records, cms ? orders?.data ?? {} : null, previousPlan, now));
-    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES - 1024) throw new Error('orders preview exceeds the state size budget');
+    preview = JSON.stringify(planOrders(records, cms ? orders?.data ?? {} : null, previousPlan, now));
   } catch (e) {
-    const error = String(e.message).replace(/\s+/g, ' ').slice(0, 300);
+    const error = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 300);
     log(`ERROR upgrade-night ${MODE}: orders preview: ${error}`);
-    stateData.orders_preview = JSON.stringify({ error, previous: previousPlan });
-    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES - 1024) stateData.orders_preview = JSON.stringify({ error });
+    try { preview = JSON.stringify({ error, previous: previousPlan }); }
+    catch { preview = JSON.stringify({ error }); }
   }
   if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
   // the ledger first (its own field manager), then the tick's state
   if (ledger && JSON.stringify(ledger) !== ledgerBefore) summary.retry.ledger_written = persistLedger(ledger);
-  const ok = writeLaneState(stateManifest({ ...stateData, summary: JSON.stringify(summary) })).ok;
+  const stateData = { mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records), orders_preview: preview };
+  // Check the final manifest after the retry ledger result is in summary.
+  if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) {
+    stateData.orders_preview = '{"error":"dropped: size"}';
+    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) delete stateData.orders_preview;
+  }
+  const ok = writeLaneState(stateManifest(stateData)).ok;
   // story 554: the morning summary under its own field manager, then the delivery copy the
   // health gate's 06:30 CronJob reads (it cannot read upgrade-lane-state). Only after a state
   // write that landed: a tick whose state was refused did not complete. Guarded like the
@@ -981,19 +985,17 @@ if (L.isMain(import.meta.url)) {
     log(`upgrade-night: FAILED: ${e.message}`);
     if (!WRITE_STATE) return process.exit(1);
     const stateData = { mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) };
-    // The error apply uses the tick's field manager, so omitting its preview key would remove it.
-    const stored = kget(['configmaps', '-n', STATE.namespace, '--field-selector', `metadata.name=${STATE.name}`]);
-    if (!stored) {
-      log('ERROR upgrade-night: error state not written because the existing preview could not be read');
-      return process.exit(1);
+    // Preserve the preview owned by this field manager when a fresh read succeeds and it fits.
+    try {
+      const stored = kget(['configmaps', '-n', STATE.namespace, '--field-selector', `metadata.name=${STATE.name}`]);
+      const preview = stored?.items[0]?.data?.orders_preview;
+      if (typeof preview === 'string') {
+        stateData.orders_preview = preview;
+        if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) delete stateData.orders_preview;
+      }
+    } catch {
+      delete stateData.orders_preview;
     }
-    const preview = stored.items[0]?.data?.orders_preview;
-    if (typeof preview === 'string') stateData.orders_preview = preview;
-    const manifest = stateManifest(stateData);
-    if (Buffer.byteLength(JSON.stringify(manifest)) > MAX_STATE_BYTES) {
-      log('ERROR upgrade-night: error state and existing preview exceed the state size budget');
-      return process.exit(1);
-    }
-    process.exit(writeLaneState(manifest).ok ? 0 : 1);
+    process.exit(writeLaneState(stateManifest(stateData)).ok ? 0 : 1);
   });
 }

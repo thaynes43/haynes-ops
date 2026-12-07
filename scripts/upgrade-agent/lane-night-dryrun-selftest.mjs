@@ -43,10 +43,10 @@
 // Requires: node 24. No network (one loopback listener), no cluster access.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -633,7 +633,7 @@ process.exit(0);
   // here runs with it unset and its clock pinned by the test-only preload (FAKE_NOW,
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
-  const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
+  const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false, script = join(RES, 'run-night.mjs'), preload } = {}) => new Promise(resolve => {
     for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${ghFile}.pull-reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
     if (!world.rawSettle) {
@@ -644,7 +644,7 @@ process.exit(0);
     const e = { ...env, ...extraEnv };
     const pin = !keepNow;
     if (pin) { e.FAKE_NOW = e.FAKE_NOW || e.UPGRADE_NIGHT_NOW || NOW; delete e.UPGRADE_NIGHT_NOW; }
-    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), join(RES, 'run-night.mjs'), ...args], { env: e });
+    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), ...(preload ? ['--import', preload] : []), script, ...args], { env: e });
     let stdout = '', stderr = '';
     p.stdout.on('data', d => { stdout += d; }); p.stderr.on('data', d => { stderr += d; });
     const timer = setTimeout(() => p.kill(), 60000);
@@ -662,6 +662,108 @@ process.exit(0);
       resolve({ status, stdout, stderr, calls: c, writes: w, m, recs, summary, lock: lockNow, atMerge, merges, lockWrites, ghWrites, rec: n => recs.find(r => r.pr === n) || { gates: { blockers: [] } } });
     });
   });
+
+  // OP602. Supply LANE_NIGHT_MAIN_TICK from git show origin/main:<path> to replay main.
+  // The shallow CI checkout also exercises these cases, using unpadded and readable controls.
+  {
+    const preload = join(tmp, 'preview-inputs.mjs');
+    writeFileSync(preload, `
+      import crypto from 'node:crypto';
+      import { syncBuiltinESMExports } from 'node:module';
+      // Date.now is already pinned. Give the error handler's new Date() and the
+      // lock holder's random suffix the same inputs on both sides of the replay.
+      globalThis.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [Date.now()])); }
+      };
+      crypto.randomBytes = size => Buffer.alloc(size, 42);
+      syncBuiltinESMExports();
+    `);
+    const makeTick = (name, source) => {
+      const dir = join(tmp, name);
+      mkdirSync(dir);
+      for (const file of readdirSync(RES).filter(f => /\.(mjs|json)$/.test(f) && !['run-night.mjs', 'lane-classify.mjs'].includes(f))) {
+        symlinkSync(join(RES, file), join(dir, file));
+      }
+      const classifier = JSON.stringify(pathToFileURL(join(RES, 'lane-classify.mjs')).href);
+      writeFileSync(join(dir, 'lane-classify.mjs'), `
+        export * from ${classifier};
+        import { formatTable as original } from ${classifier};
+        export function formatTable(records) {
+          return original(records) + ' '.repeat(Number(process.env.STUB_TABLE_PADDING || 0));
+        }
+      `);
+      const script = join(dir, 'run-night.mjs');
+      writeFileSync(script, readFileSync(source));
+      return (world, env) => tick(world, env, ['--write-state'], { script, preload });
+    };
+    const candidate = makeTick('preview-candidate', join(RES, 'run-night.mjs'));
+    const main = process.env.LANE_NIGHT_MAIN_TICK && makeTick('preview-main', process.env.LANE_NIGHT_MAIN_TICK);
+    const withoutPreview = (manifest) => {
+      const clean = structuredClone(manifest);
+      if (clean.data) delete clean.data.orders_preview;
+      return clean;
+    };
+    const stateWrites = r => r.writes.filter(w => isSsa(w) || w.argv.includes('--field-manager=upgrade-night-summary'))
+      .map(w => [w.argv, withoutPreview(JSON.parse(w.stdin))]);
+    const compare = (want, got, name) => {
+      ok(got.status === want.status, `${name}: exit code matches the reference`, `expected ${want.status}, got ${got.status}`);
+      const expected = stateWrites(want), actual = stateWrites(got);
+      ok(JSON.stringify(actual) === JSON.stringify(expected), `${name}: state and summary applies match with the preview removed`,
+        `expected ${expected.length} applies, got ${actual.length}`);
+    };
+    const seed = (state, delivery) => {
+      const world = baseWorld([]);
+      world.k8s.configmaps.items.push(state, delivery);
+      return world;
+    };
+    const limit = 768 * 1024;
+    const preview = JSON.stringify({ entries: [], table: 'prior preview' });
+    for (const mode of ['dryrun', 'live']) {
+      const env = { UPGRADE_NIGHT_MODE: mode, FAKE_NOW: '2026-12-07T10:45:00.000Z' };
+      const first = await (main || candidate)(baseWorld([]), { ...env, FAKE_NOW: '2026-12-07T10:30:00.000Z' });
+      const delivery = JSON.parse(first.writes.find(w => w.argv.includes('--field-manager=upgrade-night-summary')
+        && JSON.parse(w.stdin).metadata.name === 'upgrade-orphan-report').stdin);
+      const prior = structuredClone(first.m);
+      prior.data.orders_preview = preview;
+      const small = await (main || candidate)(seed(prior, delivery), env);
+      const padding = limit - 16 - Buffer.byteLength(JSON.stringify(withoutPreview(small.m)));
+      const padded = { ...env, STUB_TABLE_PADDING: String(padding) };
+      const boundary = main
+        ? await main(seed(prior, delivery), padded)
+        : { ...small, writes: small.writes.map(w => {
+          if (!isSsa(w)) return w;
+          const m = withoutPreview(JSON.parse(w.stdin));
+          m.data.table += ' '.repeat(padding);
+          return { ...w, stdin: JSON.stringify(m) };
+        }) };
+      const boundaryState = stateWrites(boundary)[0]?.[1];
+      ok(Buffer.byteLength(JSON.stringify(boundaryState)) === limit - 16, `OP602 G3 ${mode}: the normal apply is 16 bytes below the budget`);
+      const overflow = await candidate(seed(prior, delivery), padded);
+      compare(boundary, overflow, `OP602 G3 ${mode} overflow`);
+      const summaries = stateWrites(overflow).filter(([argv]) => argv.includes('--field-manager=upgrade-night-summary'));
+      ok(summaries.length === 2 && summaries[1][1].data.morning_composed_at === env.FAKE_NOW
+        && summaries[1][1].data.morning_last_tick === '05:45' && delivery.data.morning_last_tick === '05:30',
+      `OP602 G3 ${mode}: both morning applies land and delivery advances from 05:30 to 05:45`);
+
+      const failed = () => ({ ...seed(structuredClone(prior), delivery), failList: true });
+      const control = main ? null : await candidate(failed(), env);
+      for (const reason of ['unreadable', 'oversized']) {
+        const world = failed();
+        if (reason === 'unreadable') {
+          world.configMapsListTimeout = true;
+          world.pauseFailFromRead = 1;
+        } else {
+          world.k8s.configmaps.items.find(cm => cm.metadata.name === 'upgrade-lane-state').data.orders_preview = ' '.repeat(limit);
+        }
+        const reference = main ? await main(world, env) : control;
+        const result = await candidate(world, env);
+        compare(reference, result, `OP602 G4 ${mode} ${reason} preview`);
+        ok(result.status === 0 && stateWrites(result).length === 1 && result.m.data?.error
+          && !Object.hasOwn(result.m.data, 'orders_preview'), `OP602 G4 ${mode} ${reason}: the small failure record lands without a preview`);
+      }
+    }
+    console.log(`OP602 G3/G4 comparison reference ${main ? 'main run-night.mjs' : 'local fake-tick controls'}`);
+  }
   const blk = (r, n) => (r.rec(n).gates?.blockers || []).join(' | ');
   // story 549: the only GitHub writes a tick may make, and never a merge
   const isPrWrite = c => c.cmd === 'gh' && c.argv[0] === 'api' && c.argv[1] === '--method' && c.argv[4] === '--input' && c.argv[5] === '-' && c.argv.length === 6

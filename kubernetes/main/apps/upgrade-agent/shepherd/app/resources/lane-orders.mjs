@@ -50,23 +50,34 @@ function readOrders(data) {
     const m = KEY.exec(key);
     let order;
     try { order = JSON.parse(data[key]); } catch { /* Unreadable status fences a PR identified by the key. */ }
-    const pr = Number(m?.[1] ?? order?.pr);
-    if (!Number.isSafeInteger(pr) || pr < 1) continue;
+    const keyPr = Number(m?.[1]);
+    const payloadPr = Number(order?.pr);
     const status = order?.status;
-    const list = byPr.get(pr) ?? [];
-    list.push({ key, head: m?.[2] ?? null, status, known: ACTIVE.has(status) || TERMINAL.has(status) });
-    byPr.set(pr, list);
+    for (const pr of new Set([keyPr, payloadPr])) {
+      if (!Number.isSafeInteger(pr) || pr < 1) continue;
+      const list = byPr.get(pr) ?? [];
+      // Only the PR named in the key owns its exact-head history.
+      list.push({ key, head: pr === keyPr ? m[2] ?? null : null, status, updated: order?.updated,
+        known: ACTIVE.has(status) || TERMINAL.has(status) });
+      byPr.set(pr, list);
+    }
   }
   return byPr;
 }
 
-// The caller must replace using the resourceVersion from the same read and re-plan on conflict.
-export function fenceOrder(entry, orderData) {
+// The filing step must append the receipt to upgrade-ledger in the same pass as the order,
+// receipt first, then replace using the resourceVersion from the same read and re-plan on conflict.
+export function fenceOrder(entry, orderData, receipts) {
+  if (!(receipts instanceof Set) && !Array.isArray(receipts)) return { skip: 'receipts unreadable' };
+  for (const receipt of receipts) {
+    if (typeof receipt !== 'string') return { skip: 'receipts unreadable' };
+  }
   if (entry.action !== 'file') return { skip: 'action is not file' };
   const { pr, head, order_key: key, order_class: kind, reason } = entry;
   if (!Number.isSafeInteger(pr) || pr < 1 || !HEAD.test(head ?? '') || key !== keyFor(pr, head)) return { skip: 'invalid order key' };
   if (!orderData || typeof orderData !== 'object' || Array.isArray(orderData)) return { skip: 'unreadable order store' };
   if (Object.hasOwn(orderData, key)) return { skip: 'order key already exists' };
+  if (receipts instanceof Set ? receipts.has(key) : receipts.includes(key)) return { skip: 'order key already receipted' };
   const occupied = readOrders(orderData).get(pr)?.find(o => !TERMINAL.has(o.status));
   if (occupied) return { skip: `order ${occupied.key} is ${occupied.status ?? 'unreadable'}` };
   const value = JSON.stringify({ pr: String(pr), head, class: kind, reason, status: 'pending' });
@@ -133,16 +144,23 @@ function decide(r, entry, { ordersReadable, orders, priorActive, previous, now, 
   return entry.planned_at == null ? { ...file, planned_at: iso(now), intent: 'new' } : file;
 }
 
-function entryFor({ pr, head, lane = null, cls = null, kind = null, prior, order, supersedes = null, now }) {
+function entryFor({ pr, head, lane = null, cls = null, kind = null, prior, order, obsolete, supersedes = null, now }) {
+  let expiresAt = prior?.expires_at ?? iso(now + TTL_MS);
+  if (obsolete && (order?.status === 'done' || order?.status === 'failed')) {
+    const expires = Date.parse(order.updated) + TTL_MS;
+    // The order's timestamp bounds its retirement even when the preview was lost.
+    if (!(expires > now)) return null;
+    expiresAt = iso(expires);
+  }
   const first_seen = prior?.first_seen ?? iso(now);
   const planned_at = prior?.planned_at ?? null;
   return {
     pr, head, lane, class: cls, order_class: kind, action: null,
     order_key: head ? keyFor(pr, head) : null, reason: null, first_seen, planned_at,
     intent: planned_at == null ? null : 'standing',
-    // Keep the receipt for an observed filing if its order has been pruned from the store.
+    // Preserve an observed attempt if its order has been pruned from the store.
     attempts: Math.max(prior?.attempts ?? 0, Number(order?.known ?? false)),
-    not_before: null, expires_at: prior?.expires_at ?? iso(now + TTL_MS),
+    not_before: null, expires_at: expiresAt,
     supersedes: prior ? prior.supersedes : supersedes,
     ...(ACTIVE.has(prior?.status) && !TERMINAL.has(order?.status) ? { status: prior.status } : {}),
   };
@@ -159,7 +177,7 @@ function tableFor(entries) {
 }
 
 // records is the open Renovate snapshot. Null order data means the CM read failed.
-// A previously seen key keeps its receipt even if it moves to lane A or an older head returns.
+// The previous preview carries observed attempts across lane and head changes.
 export function planOrders(records, orderData, previous, now) {
   // If a PR occurs twice in the tick snapshot, the last record wins.
   const current = new Map(records.map(r => [r.pr, r]));
@@ -190,9 +208,11 @@ export function planOrders(records, orderData, previous, now) {
     if (r && r.lane !== 'LANE-A') {
       const before = prior.get(head);
       const entry = entryFor({ pr, head, lane: r.lane, cls: r.class, kind: orderClass(r), prior: before,
-        order: keyed.get(head), supersedes: previousHead && head && previousHead !== head ? keyFor(pr, previousHead) : null, now });
-      const priorActive = [...prior.values()].find(p => ACTIVE.has(p.status) && !live.some(o => o.key === p.order_key && TERMINAL.has(o.status)));
-      entries.push(decide(r, entry, { ordersReadable: orderData != null, orders: live, priorActive, previous: before, now, daytime }));
+        order: keyed.get(head), obsolete: closed(r), supersedes: previousHead && head && previousHead !== head ? keyFor(pr, previousHead) : null, now });
+      if (entry) {
+        const priorActive = [...prior.values()].find(p => ACTIVE.has(p.status) && !live.some(o => o.key === p.order_key && TERMINAL.has(o.status)));
+        entries.push(decide(r, entry, { ordersReadable: orderData != null, orders: live, priorActive, previous: before, now, daytime }));
+      }
     }
 
     for (const oldHead of new Set([...prior.keys(), ...keyed.keys()])) {
@@ -200,9 +220,12 @@ export function planOrders(records, orderData, previous, now) {
       const order = keyed.get(oldHead);
       if (r?.lane !== 'LANE-A' && r && oldHead === head) continue;
       if (!oldHead && r && head) continue; // The current head resolved an unkeyed read failure.
-      const old = entryFor({ pr, head: oldHead, lane: before?.lane, cls: before?.class, kind: before?.order_class, prior: before, order, now });
-      if (r?.lane === 'LANE-A' || r && !HEAD.test(r.head ?? '')) {
-        const moved = HEAD.test(r.head ?? '') && oldHead !== r.head;
+      const headReadable = HEAD.test(r?.head ?? '');
+      const moved = headReadable && oldHead !== r.head;
+      const old = entryFor({ pr, head: oldHead, lane: before?.lane, cls: before?.class, kind: before?.order_class,
+        prior: before, order, obsolete: !r || closed(r) || moved, now });
+      if (!old) continue;
+      if (r?.lane === 'LANE-A' || r && !headReadable) {
         retained.push({ ...old, action: moved || before?.action === 'expire' ? 'expire' : 'track',
           reason: moved ? 'PR head changed' : r.lane === 'LANE-A' ? 'lane A has custody' : 'unreadable: current PR head' });
       } else if (r || before?.action !== 'expire' || Date.parse(old.expires_at) > now || ACTIVE.has(order?.status) || ACTIVE.has(old.status)) {
