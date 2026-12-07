@@ -11,7 +11,8 @@
 // kubectl or flux verb can appear on the dry-run path (other than the lane's own PR record
 // and retry box, story 549), or if a gate opens on a failed read:
 //   1. statically: lane-classify.mjs and run-night.mjs start processes at exactly one
-//      call site each (runReadOnly, writeLaneState); night-merge.mjs at three (writeLock,
+//      call site each (runReadOnly, writeLaneState) outside the isolated order preview;
+//      night-merge.mjs at three (writeLock,
 //      callMerge, ghWrite), callMerge refuses every mode but live and hand before it
 //      spawns, and ghWrite (story 549) sends only the lane's record and the retry box;
 //      fetch() is GET-only; no mutating verb is spelled in the first two; git ships
@@ -21,7 +22,7 @@
 //      with the real schedules), the scoped Flux baseline and the state evidence;
 //   4. dynamically: the real tick runs against stub gh/kubectl/git/flux/curl binaries,
 //      a stub Prometheus and a fake of the lock ConfigMap. In dry-run the non-reads are
-//      the lock's take and release and one server-side apply of upgrade-lane-state, and
+//      the lock's take and release, the lane's state and the order preview, and
 //      no gh write is made even with a write token and the class allowlisted; every
 //      failed read is a named blocker; pause stops the tick; an unknown mode or class is
 //      refused before a single command runs. Live mode merges once, pinned to the head,
@@ -40,13 +41,16 @@
 //      wait until Flux settled, each read fails closed, and live mode does not merge.
 //
 // Usage: node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs
+// Set LANE_NIGHT_MAIN_TICK to a scratch export of origin/main's run-night.mjs to
+// compare all fake tick scenarios against main in both modes.
 // Requires: node 24. No network (one loopback listener), no cluster access.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -71,8 +75,8 @@ const strip = s => s.replace(/^\s*\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '
 const night = strip(readFileSync(join(RES, 'run-night.mjs'), 'utf8'));
 const classify = strip(readFileSync(join(RES, 'lane-classify.mjs'), 'utf8'));
 const count = (s, re) => (s.match(re) || []).length;
-for (const [name, src] of [['run-night.mjs', night], ['lane-classify.mjs', classify]]) {
-  ok(count(src, /\bspawnSync\s*\(/g) === 1, `${name}: exactly one spawnSync call site`, `found ${count(src, /\bspawnSync\s*\(/g)}`);
+for (const [name, src, spawns] of [['run-night.mjs', night, 3], ['lane-classify.mjs', classify, 1]]) {
+  ok(count(src, /\bspawnSync\s*\(/g) === spawns, `${name}: only the expected spawnSync call sites`, `found ${count(src, /\bspawnSync\s*\(/g)}`);
   ok(!/(?<![.\w])(execSync|execFileSync|execFile|exec|spawn|fork)\s*\(/.test(src.replace(/spawnSync\s*\(/g, '')), `${name}: no other process API`);
   ok(!/from 'node:child_process'/.test(src) || /import \{ spawnSync \} from 'node:child_process'/.test(src), `${name}: child_process imports spawnSync only`);
   ok(!/['"](git|flux|curl|helm)['"]/.test(src), `${name}: never runs git, flux, curl or helm`);
@@ -94,7 +98,8 @@ ok(count(classify, /\bfetch\s*\(/g) === 0, 'lane-classify.mjs: no fetch');
 const MUTATING = /['"](merge|comment|edit|close|reopen|review|ready|lock|unlock|push|commit|checkout|switch|branch|tag|reset|rebase|annotate|label|replace|delete|create|scale|rollout|exec|cp|run|set|taint|cordon|drain|reconcile|suspend|resume|POST|PUT|DELETE)['"]/g;
 ok(!MUTATING.test(classify), 'lane-classify.mjs: no mutating verb literal', String(classify.match(MUTATING)));
 ok(!(night.match(MUTATING) || []).length, 'run-night.mjs: no mutating verb literal', String(night.match(MUTATING)));
-ok(count(night, /['"]apply['"]/g) === 1, "run-night.mjs: 'apply' appears once (writeLaneState)");
+ok(count(night, /['"]apply['"]/g) === 2 && /spawnSync\('kubectl', \['apply', '--server-side', '--field-manager=upgrade-night-orders', '-f', '-'\]/.test(night),
+  'run-night.mjs: applies use writeLaneState or the order preview field manager');
 ok(/const MODES = \['dryrun', 'live'\];/.test(night) && /if \(!MODES\.includes\(MODE\) \|\| LIVE\.unknown\.length\) \{[\s\S]*?process\.exit\(3\)/.test(night) && night.indexOf('!MODES.includes(MODE)') < night.indexOf('readFileSync(tokenFile'), 'run-night.mjs: the mode and allowlist refusal comes before any read');
 ok(!/900 \* 1024/.test(night) && /MAX_STATE_BYTES = 768 \* 1024/.test(night), 'run-night.mjs: state size budget is 768 KiB under the 1 MiB object limit');
 
@@ -500,7 +505,7 @@ const cmd = path.basename(process.argv[1]); const argv = process.argv.slice(2);
 let stdin = ''; try { if ((cmd === 'kubectl' && ['apply', 'create', 'replace'].includes(argv[0])) || (cmd === 'gh' && argv[0] === 'api' && argv[1] === '--method')) stdin = fs.readFileSync(0, 'utf8'); } catch {}
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ cmd, argv, stdin }) + '\\n');
 const w = JSON.parse(fs.readFileSync(process.env.STUB_WORLD, 'utf8'));
-const out = o => { process.stdout.write(typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
+const out = o => { fs.writeFileSync(1, typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
 const fail = (m = 'Error from server (Forbidden)') => { process.stderr.write(m); process.exit(1); };
 const LOCKF = process.env.STUB_LOCK, MERGED = process.env.STUB_MERGED;
 const lock = () => (fs.existsSync(LOCKF) ? JSON.parse(fs.readFileSync(LOCKF, 'utf8')) : null);
@@ -509,6 +514,8 @@ const fsel = () => { const i = argv.indexOf('--field-selector'); return i < 0 ? 
 // story 549: GitHub's comments and PR bodies as the lane's writes leave them (STUB_GH),
 // initialised from the world; the retry ledger the lane applied (STUB_LEDGER)
 const GHF = process.env.STUB_GH, LEDF = process.env.STUB_LEDGER, RVF = process.env.STUB_LEDGER + '.rv', HISTF = process.env.STUB_HISTORY, MARKF = process.env.STUB_HISTORY + '.marker';
+const PLANF = process.env.STUB_PLAN, STATEF = process.env.STUB_STATE;
+const hang = () => { process.on('SIGTERM', () => {}); setInterval(() => {}, 60000); };
 const stateRv = () => (fs.existsSync(RVF) ? fs.readFileSync(RVF, 'utf8') : String(w.stateRv || 8));
 const bumpRv = () => { const v = String(Number(stateRv()) + 1); fs.writeFileSync(RVF, v); return v; };
 const ghs = () => (GHF && fs.existsSync(GHF) ? JSON.parse(fs.readFileSync(GHF, 'utf8')) : { comments: w.comments || {}, pulls: {}, next: 9000 });
@@ -564,6 +571,13 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/commits\\?sha=main&/
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /issues\\/\\d+\\/comments/.test(a))) { const n = argv.find(a => /issues\\/\\d+\\/comments/.test(a)).match(/issues\\/(\\d+)/)[1]; out([ghs().comments[n] || []]); }
 if (cmd === 'kubectl' && argv[0] === 'get') {
   const ns = argv[argv.indexOf('-n') + 1], name = fsel();
+  if (argv[1] === 'configmap' && argv[2] === 'upgrade-order-plan' && ns === 'upgrade-agent') {
+    if (w.planRead === 'hang') return hang();
+    if (w.planRead === 'fail') fail('injected plan read failure');
+    if (fs.existsSync(PLANF)) out(fs.readFileSync(PLANF, 'utf8'));
+    if (argv.includes('--ignore-not-found')) out('');
+    fail('Error from server (NotFound): configmaps "upgrade-order-plan" not found');
+  }
   if (argv[1] === 'configmaps' && ns === 'upgrade-agent') {
     if (!name && w.configMapsListTimeout) fail('Error from server (Timeout): ConfigMap LIST timed out');
     if (name === 'upgrade-change-lock' && w.lockRead) fail();
@@ -571,6 +585,7 @@ if (cmd === 'kubectl' && argv[0] === 'get') {
     if (base === 'FAIL' || base === undefined) fail();
     if (base === 'GARBAGE') out('not json');
     let items = [...base.items, ...(lock() ? [lock()] : []), ...(HISTF && fs.existsSync(HISTF) && !w.historyHiddenOnRead ? [JSON.parse(fs.readFileSync(HISTF, 'utf8'))] : []), ...(fs.existsSync(MARKF) && !w.markerHiddenOnRead ? [JSON.parse(fs.readFileSync(MARKF, 'utf8'))] : [])];
+    if (!name && fs.existsSync(PLANF)) items.push(JSON.parse(fs.readFileSync(PLANF, 'utf8')));
     const led = LEDF && fs.existsSync(LEDF) ? fs.readFileSync(LEDF, 'utf8') : (w.ledger ?? null);
     if (led !== null || w.stateRvOnRead) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), { metadata: { name: 'upgrade-lane-state', resourceVersion: w.stateRvOnRead || stateRv() }, data: led !== null ? { retry_ledger: led } : {} }];
     const reads = name === 'upgrade-lane-state' ? Number(fs.existsSync(LOCKF + '.state-reads') ? fs.readFileSync(LOCKF + '.state-reads', 'utf8') : 0) + 1 : 0;
@@ -598,6 +613,28 @@ if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=u
   fs.writeFileSync(LEDF, m.data.retry_ledger); out({ metadata: { name: 'upgrade-lane-state', resourceVersion: bumpRv() } });
 }
 if (cmd === 'kubectl' && argv[0] === 'apply' && w.failApply) fail();
+if (cmd === 'kubectl' && argv[0] === 'apply') {
+  const m = JSON.parse(stdin);
+  if (m.metadata.name === 'upgrade-order-plan') {
+    if (w.planApply === 'hang') return hang();
+    if (w.planApply === 'fail') fail('injected plan apply failure');
+    fs.writeFileSync(PLANF, stdin); out(m);
+  }
+  if (w.stateSizeLimit && m.metadata.name === 'upgrade-lane-state') {
+    const seed = w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state');
+    const cur = fs.existsSync(STATEF) ? JSON.parse(fs.readFileSync(STATEF, 'utf8')) : seed.data;
+    // The verifier and morning summary own their own keys. A tick reapply replaces
+    // only the tick's keys. Validate total data bytes after merging the fields.
+    if (argv.includes('--field-manager=upgrade-night')) {
+      for (const key of Object.keys(seed.data)) {
+        if (!['verify_table', 'morning'].includes(key)) delete cur[key];
+      }
+    }
+    const data = { ...cur, ...m.data };
+    if (Object.values(data).reduce((n, value) => n + Buffer.byteLength(value), 0) > w.stateSizeLimit) fail('ConfigMap data exceeds 1 MiB');
+    fs.writeFileSync(STATEF, JSON.stringify(data));
+  }
+}
 // story 593: ConfigMap upgrade-ledger-marker (no version), then upgrade-ledger: the empty
 // create, then writes at a resourceVersion
 if (cmd === 'kubectl' && argv[0] === 'apply' && argv[2] === '--field-manager=upgrade-night-history-marker') {
@@ -624,17 +661,42 @@ process.exit(0);
     k8s: { ...healthy(), 'deployments.apps': { items: [] }, 'statefulsets.apps': { items: [] }, 'daemonsets.apps': { items: [] }, persistentvolumeclaims: { items: [] } },
   });
   const lockFile = join(tmp, 'lock.json'), mergedFile = join(tmp, 'merged.json'), ghFile = join(tmp, 'github.json'), ledgerFile = join(tmp, 'ledger.json'), historyFile = join(tmp, 'history.json');
+  const planFile = join(tmp, 'plan.json'), stateFile = join(tmp, 'lane-state.json');
+  const persistent = [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`];
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: tmp, STUB_LOG: logFile, STUB_WORLD: join(tmp, 'world.json'), GH_TOKEN_FILE: join(tmp, 'no-token'),
     GH_TOKEN_PERMISSIONS_FILE: join(tmp, 'no-permissions'), STUB_LOCK: lockFile, STUB_MERGED: mergedFile, STUB_GH: ghFile, STUB_LEDGER: ledgerFile, STUB_HISTORY: historyFile, HOSTNAME: 'upgrade-shepherd-upgrade-night-test',
-    PROMETHEUS_URL: `http://127.0.0.1:${server.address().port}`, UPGRADE_NIGHT_NOW: NOW, UPGRADE_NIGHT_MODE: 'dryrun' };
+    STUB_PLAN: planFile, STUB_STATE: stateFile, PROMETHEUS_URL: `http://127.0.0.1:${server.address().port}`, UPGRADE_NIGHT_NOW: NOW, UPGRADE_NIGHT_MODE: 'dryrun' };
   const calls = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []);
   const isSsa = x => x.cmd === 'kubectl' && JSON.stringify(x.argv) === JSON.stringify(SSA);
   // A tick refuses UPGRADE_NIGHT_NOW in live mode and with --write-state, so every tick
   // here runs with it unset and its clock pinned by the test-only preload (FAKE_NOW,
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
-  const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
-    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${ghFile}.pull-reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
+  const tickScript = join(RES, 'run-night.mjs');
+  const stdoutFile = join(tmp, 'stdout.log');
+  const isPlanApply = c => c.cmd === 'kubectl' && c.argv[0] === 'apply' && JSON.parse(c.stdin).metadata.name === 'upgrade-order-plan';
+  const preload = join(tmp, 'tick-inputs.mjs');
+  writeFileSync(preload, `
+    import crypto from 'node:crypto';
+    import { syncBuiltinESMExports } from 'node:module';
+    const fixed = Date.parse(process.env.FAKE_NOW);
+    if (Number.isFinite(fixed)) globalThis.Date = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [fixed])); }
+    };
+    crypto.randomBytes = size => Buffer.alloc(size, 42);
+    syncBuiltinESMExports();
+    if (process.env.STUB_PROCESS_AGE_MS) {
+      const uptime = process.uptime;
+      let start;
+      process.uptime = () => {
+        const now = uptime();
+        start ??= now;
+        return Number(process.env.STUB_PROCESS_AGE_MS) / 1000 + now - start;
+      };
+    }
+  `);
+  const runTick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false, keepPlan = false, script = tickScript } = {}) => new Promise(resolve => {
+    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${ghFile}.pull-reads`, stateFile, ...(keepGh ? [] : persistent), ...(keepPlan ? [] : [planFile])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
     if (!world.rawSettle) {
       world = { ...world, k8s: { ...world.k8s } };
@@ -644,13 +706,18 @@ process.exit(0);
     const e = { ...env, ...extraEnv };
     const pin = !keepNow;
     if (pin) { e.FAKE_NOW = e.FAKE_NOW || e.UPGRADE_NIGHT_NOW || NOW; delete e.UPGRADE_NIGHT_NOW; }
-    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), join(RES, 'run-night.mjs'), ...args], { env: e });
-    let stdout = '', stderr = '';
-    p.stdout.on('data', d => { stdout += d; }); p.stderr.on('data', d => { stderr += d; });
+    // A regular file captures even the padded table in full when the tick calls
+    // process.exit before Node could drain a pipe.
+    const output = openSync(stdoutFile, 'w');
+    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), '--import', preload, script, ...args], { env: e, stdio: ['ignore', output, 'pipe'] });
+    closeSync(output);
+    let stderr = '';
+    p.stderr.on('data', d => { stderr += d; });
     const timer = setTimeout(() => p.kill(), 60000);
     p.on('close', status => {
       clearTimeout(timer);
-      const c = calls(), w = c.filter(x => !L.isReadOnlyCommand(x.cmd, x.argv));
+      const stdout = readFileSync(stdoutFile, 'utf8');
+      const c = calls(), w = c.filter(x => !L.isReadOnlyCommand(x.cmd, x.argv) && !isPlanApply(x));
       let m = {}; try { m = JSON.parse(w.find(isSsa)?.stdin || '{}'); } catch {}
       const recs = (() => { try { return JSON.parse(m.data?.records || '[]'); } catch { return []; } })();
       const summary = (() => { try { return JSON.parse(m.data?.summary || '{}'); } catch { return {}; } })();
@@ -662,6 +729,174 @@ process.exit(0);
       resolve({ status, stdout, stderr, calls: c, writes: w, m, recs, summary, lock: lockNow, atMerge, merges, lockWrites, ghWrites, rec: n => recs.find(r => r.pr === n) || { gates: { blockers: [] } } });
     });
   });
+
+  const makeTick = (name, source, overrides = {}) => {
+    const dir = join(tmp, name);
+    mkdirSync(dir);
+    for (const file of readdirSync(RES).filter(f => /\.(mjs|json)$/.test(f) && f !== 'run-night.mjs')) {
+      if (Object.hasOwn(overrides, file)) writeFileSync(join(dir, file), overrides[file]);
+      else symlinkSync(join(RES, file), join(dir, file));
+    }
+    const script = join(dir, 'run-night.mjs');
+    writeFileSync(script, readFileSync(source));
+    return script;
+  };
+  const mainSource = process.env.LANE_NIGHT_MAIN_TICK;
+  const mainTick = mainSource && makeTick('origin-main', mainSource);
+  const allLogs = output => output.split('\n').map(line => line.replace(/^\d{4}-\S+ /, ''));
+  const ordinaryLogs = output => allLogs(output).filter(line => !line.startsWith('orders plan:'));
+  const compare = (want, got, name) => {
+    // Includes every old apply (even a refused one), lock operation and GitHub write.
+    const mismatch = got.writes.findIndex((call, i) => !isDeepStrictEqual(call, want.writes[i]));
+    ok(mismatch === -1 && got.writes.length === want.writes.length, `${name}: existing writes match in order`,
+      `${want.writes.length} expected, ${got.writes.length} observed, first differing index ${mismatch}`);
+    ok(got.status !== null && got.status === want.status, `${name}: exit status matches`, `expected ${want.status}, got ${got.status}`);
+    ok(got.stdout === want.stdout, `${name}: stdout matches byte for byte`);
+    ok(isDeepStrictEqual(ordinaryLogs(got.stderr), ordinaryLogs(want.stderr)), `${name}: stderr matches outside preview logs and wall-clock prefixes`,
+      ordinaryLogs(got.stderr).find((line, i) => line !== ordinaryLogs(want.stderr)[i]));
+  };
+  const replayFiles = [...persistent, planFile, lockFile];
+  const snapshot = () => replayFiles.map(file => existsSync(file) ? readFileSync(file) : null);
+  const restore = files => files.forEach((data, i) => data === null ? rmSync(replayFiles[i], { force: true }) : writeFileSync(replayFiles[i], data));
+  let replays = 0;
+  const tick = async (world, extraEnv = {}, args, opts) => {
+    if (!mainTick) return runTick(world, extraEnv, args, opts);
+    const before = snapshot();
+    const result = await runTick(world, extraEnv, args, opts);
+    const after = snapshot();
+    const requested = extraEnv.UPGRADE_NIGHT_MODE || 'dryrun';
+    const scenario = ++replays;
+    try {
+      for (const mode of new Set([requested, 'dryrun', 'live'])) {
+        const patch = { ...extraEnv, UPGRADE_NIGHT_MODE: mode };
+        restore(before);
+        const want = await runTick(world, patch, args, { ...opts, script: mainTick });
+        restore(before);
+        const got = mode === requested ? result : await runTick(world, patch, args, opts);
+        compare(want, got, `OP1083 scenario ${scenario} (${mode})`);
+      }
+    } finally {
+      restore(after);
+    }
+    return result;
+  };
+
+  // OP1083: isolate publication failures, including a stall near the process cutoff.
+  {
+    const planner = (name, body) => makeTick(name, tickScript, { 'lane-orders.mjs': `export function planOrders() { ${body} }` });
+    const throwing = planner('throwing-planner', "throw new Error('injected planner failure');");
+    const oversized = planner('oversized-planner', "return { entries: [{ reason: 'é'.repeat(260_000) }], table: 'short' };");
+    const classifier = JSON.stringify(pathToFileURL(join(RES, 'lane-classify.mjs')).href);
+    const padding = { 'lane-classify.mjs': `
+      export * from ${classifier};
+      import { formatTable as original } from ${classifier};
+      export const formatTable = records => original(records) + ' '.repeat(695_000);
+    ` };
+    const paddedTick = makeTick('padded-tick', tickScript, padding);
+    const paddedMain = mainSource && makeTick('padded-main', mainSource, padding);
+    const planRead = c => c.cmd === 'kubectl' && c.argv[0] === 'get' && c.argv[2] === 'upgrade-order-plan';
+    const planLog = r => allLogs(r.stderr).filter(line => line.startsWith('orders plan:'));
+    const published = () => existsSync(planFile) ? JSON.parse(readFileSync(planFile, 'utf8')) : null;
+    const entry = () => JSON.parse(published()?.data.plan ?? '{}').entries?.find(row => row.pr === 4349);
+    const at = '2026-12-07T10:45:00.000Z';
+    const priorAt = '2026-12-07T10:30:00.000Z';
+    const nextAt = '2026-12-08T06:00:00.000Z';
+    const bytes = data => Object.values(data).reduce((total, value) => total + Buffer.byteLength(value), 0);
+    const stateSummary = r => JSON.parse(r.writes.find(w => w.argv.includes('--field-manager=upgrade-night-summary')
+      && JSON.parse(w.stdin).metadata.name === 'upgrade-lane-state').stdin).data;
+    for (const mode of ['dryrun', 'live']) {
+      const env = { UPGRADE_NIGHT_MODE: mode, FAKE_NOW: at };
+      const world = baseWorld([4349, 4477]);
+      world.prs[4349].statusCheckRollup = world.prs[4349].statusCheckRollup.map(check => ({ ...check, startedAt: priorAt, completedAt: priorAt }));
+      const reference = await runTick(world, env, undefined, { script: mainTick || tickScript });
+      const good = await runTick(world, env);
+      compare(reference, good, `OP1083 ${mode} successful publication`);
+      const publication = published();
+      const first = entry();
+      ok(good.calls.at(-2) && planRead(good.calls.at(-2)) && isPlanApply(good.calls.at(-1))
+        && good.calls.at(-1).argv.includes('--field-manager=upgrade-night-orders') && good.calls.at(-1).argv.includes('--server-side')
+        && publication.metadata.namespace === 'upgrade-agent' && Object.keys(publication.data).join() === 'plan,table,updated'
+        && publication.data.table.includes('#4349') && !publication.data.table.includes('#4477')
+        && publication.data.updated === at && planLog(good).length === 0,
+      `OP1083 ${mode}: the named read and dedicated apply run after all existing writes and publish only the preview`);
+      ok(first?.first_seen === at && first.planned_at === at && first.intent === 'new', `OP1083 ${mode}: publication saves the eligible row's first_seen and planned_at`, JSON.stringify(first));
+
+      const failedWorld = { ...world, failList: true, planRead: 'hang' };
+      const failed = await runTick(failedWorld, { ...env, FAKE_NOW: nextAt }, undefined, { keepPlan: true });
+      if (mainTick) compare(await runTick(failedWorld, { ...env, FAKE_NOW: nextAt }, undefined, { keepPlan: true, script: mainTick }), failed, `OP1083 ${mode} failed tick`);
+      ok(failed.m.data?.error && !failed.calls.some(c => planRead(c) || isPlanApply(c)) && isDeepStrictEqual(published(), publication),
+        `OP1083 ${mode}: a failed tick leaves the saved plan untouched and skips its read even if that read would hang`);
+      await runTick(world, { ...env, FAKE_NOW: nextAt }, undefined, { keepPlan: true });
+      const next = entry();
+      ok(published()?.data.updated === nextAt && next?.first_seen === at && next.planned_at === at && next.intent === 'standing',
+        `OP1083 ${mode}: good, failed, good preserves both timestamps`, JSON.stringify(next));
+
+      const priorPlan = JSON.parse(publication.data.plan);
+      priorPlan.entries = priorPlan.entries.map(row => ({ ...row, first_seen: priorAt, planned_at: row.planned_at === null ? null : priorAt }));
+      const priorPublication = { ...publication, data: { ...publication.data, plan: JSON.stringify(priorPlan), updated: priorAt } };
+      for (const { label, changes, script, age, diagnostic, applied } of [
+        { label: 'planner throws', script: throwing, diagnostic: 'planner failed', applied: false },
+        { label: 'previous read fails', changes: { planRead: 'fail' }, diagnostic: 'previous plan unreadable', applied: true },
+        { label: 'plan apply fails', changes: { planApply: 'fail' }, diagnostic: 'ConfigMap apply failed', applied: false },
+        { label: 'previous read hangs', changes: { planRead: 'hang' }, age: 299_000, diagnostic: 'process time budget exhausted', applied: false },
+        { label: 'plan apply hangs', changes: { planApply: 'hang' }, age: 298_000, diagnostic: 'ConfigMap apply failed (ETIMEDOUT)', applied: false },
+        { label: 'tick too old for preview', age: 300_000, diagnostic: 'process time budget exhausted', applied: false },
+      ]) {
+        writeFileSync(planFile, JSON.stringify(priorPublication));
+        const result = await runTick({ ...world, ...changes }, { ...env, STUB_PROCESS_AGE_MS: age ? String(age) : '' }, undefined, { keepPlan: true, script });
+        compare(reference, result, `OP1083 ${mode} ${label}`);
+        const logs = planLog(result);
+        ok(logs.length === 1 && logs[0].includes(diagnostic)
+          && isDeepStrictEqual(published(), applied ? publication : priorPublication),
+        `OP1083 ${mode} ${label}: one diagnostic and the expected plan outcome`, logs.join(' | '));
+        if (age === 300_000) ok(!result.calls.some(c => planRead(c) || isPlanApply(c)), `OP1083 ${mode}: skip preview I/O at the process cutoff`);
+        if (changes?.planRead === 'hang') ok(result.calls.some(planRead), `OP1083 ${mode}: the hung read was attempted`);
+        if (changes?.planApply === 'hang') ok(result.calls.some(isPlanApply), `OP1083 ${mode}: the hung apply was attempted`);
+      }
+
+      writeFileSync(planFile, JSON.stringify({ ...publication, data: { plan: JSON.stringify({ entries: [{ ...first, first_seen: {} }], table: 'wrong shape' }) } }));
+      const rebuilt = await runTick(world, env, undefined, { keepPlan: true });
+      compare(reference, rebuilt, `OP1083 ${mode} wrong-shape plan`);
+      ok(planLog(rebuilt).join('\n') === 'orders plan: previous plan has wrong shape' && isDeepStrictEqual(published(), publication),
+        `OP1083 ${mode}: a wrong-shape previous plan is replaced with a fresh plan`);
+
+      const big = await runTick(world, env, undefined, { script: oversized });
+      compare(reference, big, `OP1083 ${mode} oversized plan`);
+      ok(published()?.data.plan === '{"error":"dropped: size"}' && published()?.data.updated === at,
+        `OP1083 ${mode}: an oversized UTF-8 manifest publishes the small size marker`);
+
+      const unreadableOrders = { ...world, configMapsListTimeout: true };
+      const readOrders = await runTick(unreadableOrders, env, undefined, { script: mainTick || tickScript });
+      const noOrders = await runTick(unreadableOrders, env);
+      compare(readOrders, noOrders, `OP1083 ${mode} unreadable order snapshot`);
+      ok(entry()?.reason === 'unreadable: upgrade-work-orders snapshot', `OP1083 ${mode}: the planner gets null on a failed work-orders snapshot read`, JSON.stringify(entry()));
+
+      // Replay review 11483 with the verifier's field counted alongside the
+      // tick's padded table and morning summary, as the API server counts them.
+      const before = await runTick(world, { ...env, FAKE_NOW: priorAt }, undefined, { script: mainTick || tickScript });
+      const seed = before.m;
+      seed.data = { ...seed.data, ...stateSummary(before), verify_table: '' };
+      const boundary = structuredClone(world);
+      boundary.k8s.configmaps.items.push(seed);
+      const withoutLimit = await runTick(boundary, env, undefined, { script: paddedMain || paddedTick });
+      const limit = 1024 * 1024;
+      const largest = Math.max(bytes(seed.data), bytes({ ...seed.data, ...withoutLimit.m.data }), bytes({ ...withoutLimit.m.data, ...stateSummary(withoutLimit) }));
+      seed.data.verify_table = 'v'.repeat(limit - largest);
+      boundary.stateSizeLimit = limit;
+      const nearLimit = await runTick(boundary, env, undefined, { script: paddedMain || paddedTick });
+      const result = await runTick(boundary, env, undefined, { script: paddedTick });
+      compare(nearLimit, result, `OP1083 ${mode} aggregate 1 MiB lane state`);
+      const stored = JSON.parse(readFileSync(stateFile, 'utf8'));
+      const stateApplyBytes = bytes({ ...result.m.data, morning: seed.data.morning, verify_table: stored.verify_table });
+      ok(Math.max(stateApplyBytes, bytes(stored)) === limit && stored.verify_table === seed.data.verify_table && Buffer.byteLength(JSON.stringify(result.m)) < 768 * 1024,
+        `OP1083 ${mode}: lane state reaches 1 MiB with the verifier-owned field outside the tick request`, `state apply ${stateApplyBytes}, after summary ${bytes(stored)}`);
+      const summaries = result.writes.filter(w => w.argv.includes('--field-manager=upgrade-night-summary'));
+      ok(result.status === 0 && summaries.length === 2 && JSON.parse(summaries[1].stdin).data.morning_last_tick === '05:45'
+        && stored.morning === stateSummary(result).morning && published()?.data.updated === at,
+        `OP1083 ${mode}: at the aggregate limit both morning applies advance and the separate plan lands`);
+    }
+  }
+
   const blk = (r, n) => (r.rec(n).gates?.blockers || []).join(' | ');
   // story 549: the only GitHub writes a tick may make, and never a merge
   const isPrWrite = c => c.cmd === 'gh' && c.argv[0] === 'api' && c.argv[1] === '--method' && c.argv[4] === '--input' && c.argv[5] === '-' && c.argv.length === 6
@@ -1442,6 +1677,7 @@ process.exit(0);
     // the state of every record the tick wrote carries retry, which the mapping covers
     ok(t1.recs.every(r => r.retry && typeof r.retry.state === 'string'), 'every record in upgrade-lane-state carries retry');
   }
+  if (mainTick) console.log(`OP1083 compared ${replays} existing fake tick scenarios with origin/main in dryrun and live`);
 } finally {
   server.close();
   rmSync(tmp, { recursive: true, force: true });

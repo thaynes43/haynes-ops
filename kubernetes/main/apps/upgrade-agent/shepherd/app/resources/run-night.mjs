@@ -897,7 +897,71 @@ async function tick() {
     try { writeLaneState(verifyManifest(ver.memory, ver.table), VERIFY_MANAGER); }
     catch (e) { log(`ERROR upgrade-night ${MODE}: the verifier's memory was not written: ${String(e.message).slice(0, 300)}`); }
   }
-  return ok ? 0 : 2;
+  const exitCode = ok ? 0 : 2;
+  if (exitCode === 0) {
+    try {
+      // Job deadline is 600s from Job start, which is earlier than Node's start.
+      // Reserve half for scheduling, init and exit. Share at most 15s of the
+      // remaining process budget, with a hard 5s cap on each child process.
+      const elapsed = () => process.uptime() * 1000;
+      const deadline = Math.min(300_000, elapsed() + 15_000);
+      const timeout = () => {
+        const left = Math.floor(deadline - elapsed());
+        if (left <= 0) throw new Error('process time budget exhausted');
+        return Math.min(5_000, left);
+      };
+      const metadata = { name: 'upgrade-order-plan', namespace: 'upgrade-agent' };
+      let previous, readFailure;
+      const readTimeout = timeout();
+      try {
+        const raw = run('kubectl', ['get', 'configmap', metadata.name, '-n', metadata.namespace, '--ignore-not-found', '-o', 'json'], { timeoutMs: readTimeout });
+        if (raw.trim()) {
+          const saved = JSON.parse(raw)?.data?.plan;
+          const plan = typeof saved === 'string' ? JSON.parse(saved) : null;
+          if (plan?.error !== 'dropped: size') {
+            const rows = [plan?.entries, plan?.retained === undefined ? [] : plan.retained];
+            const validTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+            const valid = typeof plan?.table === 'string' && rows.every(list => Array.isArray(list) && list.every(row =>
+              Number.isInteger(row?.pr) && (row.head === null || (typeof row.head === 'string' && /^[0-9a-f]{40}$/.test(row.head)))
+              && Number.isInteger(row.attempts) && row.attempts >= 0 && validTime(row.first_seen) && validTime(row.expires_at)
+              && (row.planned_at === null || validTime(row.planned_at))));
+            if (valid) previous = plan;
+            else readFailure = 'previous plan has wrong shape';
+          }
+        }
+      } catch {
+        readFailure = 'previous plan unreadable';
+      }
+
+      // Run the pure planner in a killable process so a stuck import or planner
+      // cannot consume the Job deadline. Its output is only this ConfigMap body.
+      const maxBytes = 512_000;
+      const planned = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+        import { readFileSync } from 'node:fs';
+        const { planOrders } = await import(process.argv[1]);
+        const { metadata, records, orderData, previous, now } = JSON.parse(readFileSync(0, 'utf8'));
+        const plan = planOrders(records, orderData, previous, now);
+        const updated = new Date(now).toISOString();
+        const manifest = data => JSON.stringify({ apiVersion: 'v1', kind: 'ConfigMap', metadata, data });
+        const body = manifest({ plan: JSON.stringify(plan), table: plan.table, updated });
+        process.stdout.write(Buffer.byteLength(body) <= ${maxBytes} ? body
+          : manifest({ plan: JSON.stringify({ error: 'dropped: size' }), table: 'Order plan dropped: size', updated }));
+      `, new URL('./lane-orders.mjs', import.meta.url).href], {
+        input: JSON.stringify({ metadata, records, orderData: cms ? (orders?.data ?? {}) : null, previous, now }),
+        env: {}, encoding: 'utf8', maxBuffer: maxBytes, timeout: timeout(), killSignal: 'SIGKILL',
+      });
+      if (planned.status !== 0) throw new Error(`planner failed (${planned.error?.code ?? planned.status ?? planned.signal})`);
+
+      const applied = spawnSync('kubectl', ['apply', '--server-side', '--field-manager=upgrade-night-orders', '-f', '-'], {
+        input: planned.stdout, env: childEnv, encoding: 'utf8', timeout: timeout(), killSignal: 'SIGKILL',
+      });
+      if (applied.status !== 0) throw new Error(`ConfigMap apply failed (${applied.error?.code ?? applied.status ?? applied.signal})`);
+      if (readFailure) log(`orders plan: ${readFailure}`);
+    } catch (e) {
+      log(`orders plan: ${e.message}`);
+    }
+  }
+  return exitCode;
 }
 
 const stateManifest = data => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, labels: { 'app.kubernetes.io/name': 'upgrade-shepherd', 'app.kubernetes.io/component': 'upgrade-night' } }, data });

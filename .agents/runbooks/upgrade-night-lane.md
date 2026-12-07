@@ -139,9 +139,19 @@ The selftest fails when a workflow's filter and the check map drift apart.
 
 ## Order plan (preview)
 
-The order planner and filing fence are in `lane-orders.mjs` and covered by offline
-selftests. The night tick does not call the module, and the scripts ConfigMap does not
-ship it yet. This slice publishes no preview, files no order and starts no session.
+After a successful state write and all other writes for the tick, the night Job publishes
+the order plan to ConfigMap `upgrade-agent/upgrade-order-plan`. The following command reads
+the short table.
+
+```sh
+kubectl get cm upgrade-order-plan -n upgrade-agent -o jsonpath='{.data.table}'
+```
+
+`data.plan` holds the compact JSON and `data.updated` is the tick timestamp. The preview
+has its own field manager and size limit. Its read, planning, and apply run under a shared
+time budget after the tick has determined its exit code. A preview failure leaves the
+tick's writes and exit code intact. A failed tick leaves the previous preview in place.
+Filing orders and starting sessions are separate steps.
 
 The planner returns a compact JSON plan and a short text table for open Renovate PRs
 outside lane A, plus expired keys. `wo-<PR>-<40-character head>` identifies one intent
