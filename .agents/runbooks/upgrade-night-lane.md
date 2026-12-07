@@ -2536,6 +2536,23 @@ node kubernetes/main/apps/upgrade-agent/shepherd/app/resources/run-night.mjs    
 
 For one PR, use the [hand run](#the-hand-run-rehearsal) with `--check-only`.
 
+## Reading the order plan (OP1083)
+
+The `upgrade-shepherd-order-plan` CronJob runs at minute 40 of every hour in
+America/New_York. It reads the records available in `upgrade-lane-state` and
+publishes the preview to ConfigMap `upgrade-agent/upgrade-order-plan`. The night
+tick neither calls nor waits for this Job.
+
+```bash
+kubectl get cm upgrade-order-plan -n upgrade-agent -o jsonpath='{.data.table}'
+```
+
+`data.plan` holds the full preview, `data.updated` gives its publication time, and
+`data.source_updated` gives the source tick's timestamp. Compare the timestamps
+to see which tick the plan reflects. If the records or previous plan are
+unreadable, the Job keeps the saved plan. If the serialized ConfigMap would
+exceed 128 KB, it publishes the row count and a size marker in place of the plan.
+
 ## Kill switch
 
 - Set `suspend: true` on the `upgrade-night` controller in git and let Flux reconcile it.
