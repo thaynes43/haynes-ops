@@ -873,31 +873,10 @@ async function tick() {
   process.stdout.write(`history: ${hLine}\n`);
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
-  // OP602: the preview consumes the snapshots already read by this tick in either mode.
-  let previousPlan, preview;
-  try {
-    let stored;
-    try { stored = JSON.parse(stateCm?.data?.orders_preview ?? 'null'); }
-    catch { /* Rebuild from the current order snapshot. */ }
-    previousPlan = (stored?.error ? stored.previous : stored) ?? undefined;
-    const { planOrders } = await import('./lane-orders.mjs');
-    preview = JSON.stringify(planOrders(records, cms ? orders?.data ?? {} : null, previousPlan, now));
-  } catch (e) {
-    const error = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 300);
-    log(`ERROR upgrade-night ${MODE}: orders preview: ${error}`);
-    try { preview = JSON.stringify({ error, previous: previousPlan }); }
-    catch { preview = JSON.stringify({ error }); }
-  }
   if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
   // the ledger first (its own field manager), then the tick's state
   if (ledger && JSON.stringify(ledger) !== ledgerBefore) summary.retry.ledger_written = persistLedger(ledger);
-  const stateData = { mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records), orders_preview: preview };
-  // Check the final manifest after the retry ledger result is in summary.
-  if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) {
-    stateData.orders_preview = '{"error":"dropped: size"}';
-    if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) delete stateData.orders_preview;
-  }
-  const ok = writeLaneState(stateManifest(stateData)).ok;
+  const ok = writeLaneState(stateManifest({ mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) })).ok;
   // story 554: the morning summary under its own field manager, then the delivery copy the
   // health gate's 06:30 CronJob reads (it cannot read upgrade-lane-state). Only after a state
   // write that landed: a tick whose state was refused did not complete. Guarded like the
@@ -983,19 +962,7 @@ if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
-    if (!WRITE_STATE) return process.exit(1);
-    const stateData = { mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) };
-    // Preserve the preview owned by this field manager when a fresh read succeeds and it fits.
-    try {
-      const stored = kget(['configmaps', '-n', STATE.namespace, '--field-selector', `metadata.name=${STATE.name}`]);
-      const preview = stored?.items[0]?.data?.orders_preview;
-      if (typeof preview === 'string') {
-        stateData.orders_preview = preview;
-        if (Buffer.byteLength(JSON.stringify(stateManifest(stateData))) > MAX_STATE_BYTES) delete stateData.orders_preview;
-      }
-    } catch {
-      delete stateData.orders_preview;
-    }
-    process.exit(writeLaneState(stateManifest(stateData)).ok ? 0 : 1);
+    const written = WRITE_STATE && writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })).ok;
+    process.exit(written ? 0 : 1);
   });
 }

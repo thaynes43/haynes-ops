@@ -139,11 +139,14 @@ The selftest fails when a workflow's filter and the check map drift apart.
 
 ## Order plan (preview)
 
-Each completed tick adds `orders_preview` to `upgrade-agent/upgrade-lane-state` when the
-manifest has room. The preview contains a compact JSON plan and a short text table for
-open Renovate PRs outside lane A, plus expired keys. `wo-<PR>-<40-character head>`
-identifies one intent for an exact PR head. When the head cannot be read, the preview
-defers and uses a null key if it has never seen a head for that PR.
+The order planner and filing fence are in `lane-orders.mjs` and covered by offline
+selftests. The night tick does not call the module, and the scripts ConfigMap does not
+ship it yet. This slice publishes no preview, files no order and starts no session.
+
+The planner returns a compact JSON plan and a short text table for open Renovate PRs
+outside lane A, plus expired keys. `wo-<PR>-<40-character head>` identifies one intent
+for a PR head. When the head cannot be read, the planner defers and uses a null key if
+it has never seen a head for that PR.
 
 | Action | Meaning |
 |---|---|
@@ -152,20 +155,25 @@ defers and uses a null key if it has never seen a head for that PR.
 | `track` | Held, owned elsewhere, unsupported or out of attempts. Owner and v1 windows stay with Tom, by approval. |
 | `expire` | The PR left the open queue, moved to a new head or the seven-day preview expired. A new head links to the replaced key in `supersedes`. |
 
-The preview carries forward first sighting and allows one observed filing per head.
+The plan carries forward first sighting and allows one observed filing per head.
 Routine waits are rechecked after 15 minutes. The merger's own paths, workflow files and
 Renovate config have a 07:00–22:00 America/New_York window. A pending or claimed order
 blocks a new `file` preview for any PR named in its key or payload. A done or failed
 headed order for a departed PR or replaced head is shown only until seven days after
-its own `updated` time. This slice publishes a preview for a future filing step.
+its own `updated` time.
 
-A `file` row shows that an order is eligible, so it can appear on successive ticks.
-`planned_at` records the first tick that planned the key, `intent` changes from `new`
-to `standing` on later ticks, and `attempts` counts filings observed in the order store.
+A `file` row is a standing level of eligibility. Filing is a separate event.
+`planned_at` records the first plan that marked the key eligible, `intent` changes
+from `new` to `standing` on later plans, and `attempts` counts filings observed in the
+order store.
 A future filer must read the durable receipts in the append-only `upgrade-ledger`
 (story 593) and skip keys already receipted or present in `upgrade-work-orders`.
 The filing step must append the receipt in the same pass as the order, receipt first,
 then replace the store using the `resourceVersion` from the same read and re-plan on conflict.
+
+The later publishing slice must write the preview to its own ConfigMap after every existing
+tick write and ignore publication failures so the preview cannot affect `upgrade-lane-state`,
+the tick's exit code or the morning summary.
 
 ## Gates the tick evaluates (lane-A candidates only)
 
