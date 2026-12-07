@@ -2199,6 +2199,8 @@ carry. The `short_name` fact shortens the package path before capping it.
    Unreadable verifier records make `failed verification` `?`.
 3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `PR CHECKS`, `HELD` and
    `WAITING` in that order. Verifier escalations and history review count under `NEED YOU`.
+   A final practice escalation counts only in the summary window that contains its
+   final verdict time (`verdict_at`). Records without that timestamp stay visible.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target

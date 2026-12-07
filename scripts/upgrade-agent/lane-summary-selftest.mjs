@@ -297,6 +297,30 @@ section('3c. failed checks, attribution and every ownership outcome');
   ok(t(failed(1, { failing: [{ fact: 'pods', class: 'crash-loop' }, { fact: 'jobs', class: 'job-failed' }] })).includes('job failed, pods crashing, by update'), 'multiple failure categories stay visible');
 }
 
+section('3d. final practice escalations and the digest window');
+{
+  const old = '2026-11-12T10:30:00.000Z';
+  const overdue = { verdict: 'cannot-tell', needs_person: true, nights: ['2026-11-12', '2026-11-13'], verdict_at: old, verdict_since: old };
+  const gaveUp = { ...overdue, gave_up: true };
+  const verify = {
+    oldPractice: vrec(1, 'old-practice', gaveUp),
+    recentPractice: vrec(2, 'recent-practice', { ...gaveUp, verdict_at: '2026-11-13T10:30:00.000Z' }),
+    openPractice: vrec(3, 'open-practice', { ...overdue, final: false }),
+    live: vrec(4, 'live', { ...overdue, practice: false }),
+  };
+  const records = [{ pr: 5, lane: 'LANE-B-OWNER', class: 'major', package: 'owner' }];
+  const { facts, text } = compose({ verify, records }).morning;
+  ok(facts.waits.needs_person.map(r => r.pr).join() === '2,3,4' && facts.waits.owner[0]?.pr === 5, 'stored waits keep recent practice, open practice, live and owner escalations');
+  ok(!text.includes('#1 ') && text.includes(`NEED YOU:
+- #2 recent-practice: open 2 nights; checks abandoned
+- #3 open-practice: open 2 nights
+- #4 live: open 2 nights
+- #5 owner: major`), 'NEED YOU drops only the practice escalation finalized before the window');
+
+  const legacy = compose({ verify: { oldPractice: { ...verify.oldPractice, verdict_at: undefined } } }).morning;
+  ok(legacy.facts.waits.needs_person[0]?.pr === 1 && legacy.text.includes('NEED YOU:\n- #1 old-practice:'), 'a final practice escalation without a finalization timestamp stays visible');
+}
+
 section('4. reverts and fixed section order');
 {
   const doc = { events: [ev('revert-merged', '2026-11-13T06:00:00Z', 'x', 4950), ev('recovery-verified', '2026-11-13T07:00:00Z', 'x', 4950), ev('revert-merged', '2026-11-13T06:30:00Z', 'y', 4951), ev('recovery-failed', '2026-11-13T07:30:00Z', 'y', 4951, { reason: 'traefik still crash-looping\nafter the revert' }), ev('revert-merged', '2026-11-13T10:00:00Z', 'z', 4952)], items: { x: { name: 'registry/seerr', to: 'v3.5.2' }, y: { name: 'registry/traefik', to: '42.5.0' }, z: { name: 'piper', to: '2.5.3' } } };
