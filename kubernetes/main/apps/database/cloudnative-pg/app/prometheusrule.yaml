@@ -82,6 +82,6 @@ spec:
               is stale.
           expr: |
             (time() - max by (job) (cnpg_collector_last_available_backup_timestamp{namespace="database"})) > 100800
-          for: 1h5m
+          for: 1h30m
           labels:
             severity: critical
