@@ -20,7 +20,7 @@
 # and Renovate only moves forward, so it cannot land there. If a future pin
 # lacks a cp314/abi3 wheel, pip falls back to an sdist build and the image
 # build fails loudly — drop back to python:3.13-slim rather than add a compiler.
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS runtime
+FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e AS runtime
 
 # renovate: datasource=github-releases depName=Comfy-Org/ComfyUI
 ARG COMFYUI_VERSION=v0.44.0
