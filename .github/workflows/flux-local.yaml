@@ -6,16 +6,26 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      candidate_digest:
+        description: "Agent digest in ghcr.io/thaynes43/dev-env (sha256:<64 lowercase hex digits>)"
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   filter:
+    if: ${{ github.event_name == 'pull_request' }}
     name: Flux Local - Filter
     runs-on: ubuntu-latest
     outputs:
@@ -170,6 +180,7 @@ jobs:
             ```
 
   annotation-guard:
+    if: ${{ github.event_name == 'pull_request' }}
     # external-dns >=0.22 reads ONLY `external-dns.kubernetes.io/` (the GA prefix, the
     # default — neither instance sets --annotation-prefix). An `external-dns.alpha…`
     # annotation is silently ignored: the /target override vanishes and, with
@@ -342,8 +353,136 @@ jobs:
             --only-binary=:all: --no-deps --disable-pip-version-check PyYAML==6.0.3
           "$RUNNER_TEMP/studio-matte-policy-venv/bin/python" -B scripts/tests/studio-release/test_matte_policy.py -v
 
+  codex-stop-installer:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    name: Flux Local - Codex stop installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOMAXPROCS: "2"
+    outputs:
+      installer-changed: ${{ steps.preflight.outputs.installer_changed }}
+      fixed-evidence-changed: ${{ steps.preflight.outputs.fixed_evidence_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A push can include more than one commit. For PRs keep both parents.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
+          persist-credentials: false
+      - name: Classify installer inputs offline with base policy
+        id: preflight
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$EVENT" == pull_request ]]; then
+            base=$(git rev-parse --verify HEAD^1)
+            head=$(git rev-parse --verify HEAD^2)
+          else
+            base=$(git rev-parse --verify "$PUSH_BEFORE^{commit}")
+            head=$(git rev-parse HEAD)
+          fi
+          merged=$(git rev-parse HEAD)
+          installer=scripts/tests/codex-stop-installer
+          # Bootstrap only while main has no J44 installer. Once installed, a PR
+          # cannot replace the policy that judges its own deployment change.
+          policy_revision=$base
+          if ! git cat-file -e "$base:$installer"; then
+            policy_revision=$merged
+          fi
+          mkdir -p "$RUNNER_TEMP/j44-policy" "$RUNNER_TEMP/j44-input"
+          git archive "$policy_revision" "$installer" | tar -x -C "$RUNNER_TEMP/j44-policy"
+          policy="$RUNNER_TEMP/j44-policy/$installer"
+          J44_PLAN="$RUNNER_TEMP/j44-input/plan.json" \
+            python3 -I -B "$policy/preflight.py" actions "$base" "$head" "$merged"
+          {
+            echo "base=$base"
+            echo "merged=$merged"
+            echo "policy=$policy"
+          } >> "$GITHUB_OUTPUT"
+      - name: Render the base and merge result with Flux Local
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
+        env:
+          BASE: ${{ steps.preflight.outputs.base }}
+          MERGED: ${{ steps.preflight.outputs.merged }}
+          POLICY: ${{ steps.preflight.outputs.policy }}
+        run: |
+          bash "$POLICY/render.sh" "$BASE" "$MERGED" "$RUNNER_TEMP/j44-input" \
+            > "$RUNNER_TEMP/j44-effective.json"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Require qualification for every selected digest
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
+        env:
+          POLICY: ${{ steps.preflight.outputs.policy }}
+        run: go -C "$POLICY" run -mod=readonly -p=2 . check "$RUNNER_TEMP/j44-effective.json"
+
+  codex-stop-installer-evidence:
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (needs.codex-stop-installer.result == 'success' && needs.codex-stop-installer.outputs.installer-changed == 'true')) }}
+    needs: codex-stop-installer
+    name: Flux Local - Codex stop installer dry evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: scripts/tests/codex-stop-installer
+    env:
+      GOMAXPROCS: "2"
+      J44_RENDERER: ghcr.io/allenporter/flux-local:v8.4.0@sha256:c0be852e30f299ce6a220cc992b0c21a2a0b0684cc17713b9d718e18d9c8beff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Test the offline Git policy and Diff Scope workflow
+        if: ${{ needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        run: |
+          # Exercise the Diff Scope step on its Ubuntu host with Bash.
+          python3 -m venv "$RUNNER_TEMP/j44-test-venv"
+          "$RUNNER_TEMP/j44-test-venv/bin/python" -I -m pip install \
+            --only-binary=:all: --no-deps --disable-pip-version-check PyYAML==6.0.3
+          "$RUNNER_TEMP/j44-test-venv/bin/python" -B -m unittest -v test_preflight
+      - name: Test rendered decisions and probe wiring without pulling agent images
+        if: ${{ needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        run: |
+          docker run --rm --network none --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
+            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
+            -v "$PWD:/tests:ro" -w /tests "$J44_RENDERER" -B -m unittest -v test_render
+          go test -mod=readonly -p=2 -v ./...
+      - name: Probe the requested agent digest against the configured minimum
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+        run: |
+          minimum=$(python3 -I -B preflight.py minimum HEAD)
+          go run -mod=readonly -p=2 . candidate "$CANDIDATE_DIGEST" "$minimum"
+      - name: Qualify the pinned 2.116.0 recovery release
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
+        run: |
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.116.0@sha256:90115b825a397a75a1b848b600d648ed962b84e123a4a5a2352d3d16cf4fd90a \
+            2.116.0 qualify 2.116.0
+      - name: Verify the pinned 2.114.0 release refuses
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
+        run: |
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \
+            2.116.0 refuse
+      - name: Qualify the pinned 2.116.1 recovery release
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
+        run: |
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab \
+            2.116.0 qualify 2.116.1
+
   success:
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     needs:
       - filter
       - test
@@ -352,13 +491,15 @@ jobs:
       - portal-identity-guard
       - studio-release-guard
       - studio-matte-policy-guard
+      - codex-stop-installer
+      - codex-stop-installer-evidence
     name: Flux Local - Success
     runs-on: ubuntu-latest
     steps:
       - name: Filter not successful, or any jobs failed or cancelled?
-        if: ${{ needs.filter.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        if: ${{ needs.filter.result != 'success' || needs.codex-stop-installer.result != 'success' || contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
 
       - name: All jobs passed or skipped?
-        if: ${{ needs.filter.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+        if: ${{ needs.filter.result == 'success' && needs.codex-stop-installer.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
         run: echo "All jobs passed or skipped" && echo "${{ toJSON(needs.*.result) }}"
