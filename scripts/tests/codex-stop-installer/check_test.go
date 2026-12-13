@@ -98,7 +98,8 @@ func installFakeDocker(t *testing.T) fakeDocker {
 set -eu
 printf '%s\n' "$*" >> "$INSTALLER_TEST_CALLS"
 case "$1" in
-	pull|rm) exit 0 ;;
+	pull) printf '%s\n' "$INSTALLER_TEST_PULL_ERROR" >&2; exit "$INSTALLER_TEST_PULL_EXIT" ;;
+	rm) exit 0 ;;
 	image) printf '%s\n' "$INSTALLER_TEST_VOLUMES" ;;
 	run)
 		if [ "$INSTALLER_TEST_TIMEOUT" = true ]; then
@@ -116,6 +117,8 @@ esac
 	fake := fakeDocker{calls: filepath.Join(root, "calls"), summary: filepath.Join(root, "summary")}
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("INSTALLER_TEST_CALLS", fake.calls)
+	t.Setenv("INSTALLER_TEST_PULL_ERROR", "")
+	t.Setenv("INSTALLER_TEST_PULL_EXIT", "0")
 	t.Setenv("INSTALLER_TEST_VOLUMES", "null")
 	t.Setenv("INSTALLER_TEST_TIMEOUT", "false")
 	t.Setenv("INSTALLER_TEST_ANSWER", goodAnswer)
@@ -219,7 +222,7 @@ func TestCodexStopInstallerQualifiesCommandAndBindsEvidenceToDigest(t *testing.T
 	summary := readFixture(t, fake.summary)
 	for _, want := range []string{
 		"Digest: `sha256:" + strings.Repeat("a", 64) + "`",
-		"Version: ` v2.116.0 `", "codexStopRecovery: `1`", "Result: QUALIFIED",
+		"Version: ` 2.116.0 `", "Reported version: ` v2.116.0 `", "codexStopRecovery: `1`", "Result: QUALIFIED",
 	} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("job summary missing %q: %s", want, summary)
@@ -243,8 +246,7 @@ func TestVersionSummaryUsesOneCodeSpan(t *testing.T) {
 func TestEvidenceEnforcesExpectedVerdicts(t *testing.T) {
 	installFakeDocker(t)
 	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "negative evidence image to refuse")
-	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "qualify", "2.116.0"}, probeTimeout, "expected evidence version")
-	t.Setenv("INSTALLER_TEST_ANSWER", strings.Replace(goodAnswer, "v2.116.0", "2.116.0", 1))
+	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "qualify", "2.117.0"}, probeTimeout, "expected evidence version")
 	if err := run([]string{"evidence", fixturePin, "2.116.0", "qualify", "2.116.0"}, probeTimeout); err != nil {
 		t.Fatal(err)
 	}
@@ -277,5 +279,15 @@ func TestCheckRefusesExistingMainAppsOverlayWhenNamingHosts(t *testing.T) {
 	expectFailure(t, []string{"check", base, head, head}, probeTimeout, "cannot resolve a Kustomize overlay on the main Flux or apps inventory")
 	if _, err := os.Stat(fake.calls); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected Docker calls: %v", err)
+	}
+}
+
+func TestEvidenceReportsPullFailureWithoutLeakingRegistryDetails(t *testing.T) {
+	fake := installFakeDocker(t)
+	t.Setenv("INSTALLER_TEST_PULL_ERROR", "Get https://example.invalid/blob?signature=fixture: unexpected EOF")
+	t.Setenv("INSTALLER_TEST_PULL_EXIT", "1")
+	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "registry connection closed early")
+	if summary := readFixture(t, fake.summary); strings.Contains(summary, "signature=fixture") {
+		t.Fatalf("unexpected registry detail in summary: %s", summary)
 	}
 }

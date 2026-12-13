@@ -37,7 +37,8 @@ A leading `v` is accepted. Prereleases and build metadata refuse.
 The **Flux Local** Actions summary records the digest, reported version,
 capability, minimum and verdict. Changes to the installer files and manual
 workflow dispatch run the dry evidence job. It requires the pinned 2.116.0
-image to report version `2.116.0` and qualify, and the pinned 2.114.0 image to
-refuse.
+image to report release version `2.116.0` and qualify, and the pinned 2.114.0
+image to refuse. The summary preserves the binary's reported token when it
+includes the optional `v`.
 
 [minimum]: ../../../../.github/codex-stop-installer-minimum.json

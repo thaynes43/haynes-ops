@@ -79,13 +79,53 @@ func (out *probeOutput) Write(data []byte) (int, error) {
 	return out.buf.Write(data)
 }
 
+// Drain Docker stderr without retaining progress or error details that can
+// include temporary registry URLs.
+type pullDiagnostic struct {
+	prefix bytes.Buffer
+}
+
+func (out *pullDiagnostic) Write(data []byte) (int, error) {
+	keep := min(len(data), maxVersionOutput-out.prefix.Len())
+	_, _ = out.prefix.Write(data[:keep])
+	return len(data), nil
+}
+
+func (out *pullDiagnostic) reason() string {
+	message := strings.ToLower(out.prefix.String())
+	for _, cause := range []struct{ text, reason string }{
+		{"denied", "registry access denied"},
+		{"unauthorized", "registry access denied"},
+		{"forbidden", "registry access denied"},
+		{"no space left on device", "runner disk is full"},
+		{"disk quota exceeded", "runner disk quota exceeded"},
+		{"manifest unknown", "registry did not find the pinned manifest"},
+		{"not found", "registry did not find the pinned manifest or a layer"},
+		{"too many requests", "registry rate limit"},
+		{"429", "registry rate limit"},
+		{"unexpected eof", "registry connection closed early"},
+		{"timeout", "registry connection timed out"},
+		{"connection reset", "registry connection was reset"},
+		{"502 bad gateway", "registry returned Bad Gateway"},
+		{"503 service unavailable", "registry service unavailable"},
+	} {
+		if strings.Contains(message, cause.text) {
+			return cause.reason
+		}
+	}
+	return "Docker pull failed"
+}
+
 // probe returns the decoded answer, a qualification refusal, or a runner error.
 // Runner failures cannot satisfy a dry evidence expectation.
 func probe(image reference.Canonical, timeout time.Duration) (answer versionAnswer, refusal, runnerError error) {
 	pullCtx, cancelPull := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancelPull()
-	if err := exec.CommandContext(pullCtx, "docker", "pull", image.String()).Run(); err != nil {
-		return answer, nil, fmt.Errorf("pull %s: %w", image, err)
+	var diagnostic pullDiagnostic
+	pull := exec.CommandContext(pullCtx, "docker", "pull", image.String())
+	pull.Stderr = &diagnostic
+	if err := pull.Run(); err != nil {
+		return answer, nil, fmt.Errorf("pull %s: %s: %w", image, diagnostic.reason(), err)
 	}
 	volumes, err := exec.CommandContext(pullCtx, "docker", "image", "inspect",
 		"--format", "{{json .Config.Volumes}}", image.String()).Output()
@@ -146,8 +186,15 @@ func versionCode(version string) string {
 
 func recordEvidence(image reference.Canonical, answer versionAnswer, minimum string, failure error) error {
 	version, capability := "unavailable", "unverified"
+	reported := ""
 	if answer.Version != "" {
 		version, capability = answer.Version, fmt.Sprint(answer.Recovery)
+		if stableSemver.MatchString(version) {
+			version = strings.TrimPrefix(version, "v")
+		}
+		if version != answer.Version {
+			reported = "- Reported version: " + versionCode(answer.Version) + "\n"
+		}
 	}
 	if minimum == "" {
 		minimum = "unset"
@@ -167,9 +214,9 @@ func recordEvidence(image reference.Canonical, answer versionAnswer, minimum str
 		return err
 	}
 	_, err = fmt.Fprintf(file, "## Codex stop installer evidence\n\n"+
-		"- Image: `%s`\n- Digest: `%s`\n- Version: %s\n"+
+		"- Image: `%s`\n- Digest: `%s`\n- Version: %s\n%s"+
 		"- codexStopRecovery: `%s`\n- Installer minimum: `%s`\n- Result: %s\n",
-		image, image.Digest(), versionCode(version), capability, minimum, verdict)
+		image, image.Digest(), versionCode(version), reported, capability, minimum, verdict)
 	return errors.Join(err, file.Close())
 }
 
@@ -177,7 +224,8 @@ func qualify(image reference.Canonical, minimum, expectedVersion string, timeout
 	answer, refusal, runnerError := probe(image, timeout)
 	if runnerError == nil && refusal == nil {
 		refusal = meetsMinimum(answer, minimum)
-		if refusal == nil && expectedVersion != "" && answer.Version != expectedVersion {
+		if refusal == nil && expectedVersion != "" &&
+			strings.TrimPrefix(answer.Version, "v") != strings.TrimPrefix(expectedVersion, "v") {
 			refusal = errors.New("agentd version does not match the expected evidence version")
 		}
 	}
