@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 )
@@ -88,7 +89,8 @@ func TestBoundedProbeOutput(t *testing.T) {
 	if n, err := out.Write(bytes.Repeat([]byte("a"), maxVersionOutput)); err != nil || n != maxVersionOutput {
 		t.Fatalf("exact limit: wrote %d bytes: %v", n, err)
 	}
-	if n, err := out.Write([]byte("a")); err == nil || n != 0 ||
+	// exec copies from a pipe. A promoted Buffer.ReadFrom could bypass Write.
+	if n, err := io.Copy(out, io.LimitReader(strings.NewReader("a"), 1)); err == nil || n != 0 ||
 		!out.overflow || ctx.Err() != context.Canceled || out.buf.Len() != maxVersionOutput {
 		t.Fatalf("overflow: wrote %d bytes: %v", n, err)
 	}

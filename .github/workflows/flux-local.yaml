@@ -360,8 +360,6 @@ jobs:
         working-directory: scripts/tests/codex-stop-installer
     env:
       GOMAXPROCS: "2"
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -375,7 +373,7 @@ jobs:
       - name: Test probe parsing and PR detection without Docker
         run: go test -mod=readonly -p=2 -v ./...
       - name: Qualify the PR template when applicable
-        run: go run -mod=readonly -p=2 . check "$BASE_SHA" "$HEAD_SHA" "$GITHUB_SHA"
+        run: go run -mod=readonly -p=2 . check HEAD^1 HEAD^2 HEAD
 
   codex-stop-installer-evidence:
     if: ${{ needs.filter.outputs.codex-stop-installer-files != '[]' }}
@@ -388,7 +386,6 @@ jobs:
         working-directory: scripts/tests/codex-stop-installer
     env:
       GOMAXPROCS: "2"
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -399,7 +396,7 @@ jobs:
           go-version: "1.27.5"
           cache: false
       - name: Probe the base template digest and record the verdict
-        run: go run -mod=readonly -p=2 . evidence "$BASE_SHA" "$GITHUB_SHA"
+        run: go run -mod=readonly -p=2 . evidence HEAD^1 HEAD
 
   success:
     if: ${{ always() }}
