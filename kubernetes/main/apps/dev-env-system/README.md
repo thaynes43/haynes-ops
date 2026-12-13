@@ -41,8 +41,8 @@ must match the PR head in the tested merge. A PR changing installer code or
 its workflow cannot also change stop hosts or candidate digests. Once the
 installer is on `main`, the gate runs the policy from the base commit and the
 fixtures exercise the proposed code. **Diff Scope - Success** independently
-runs the base policy when a PR changes both the Flux Local workflow and
-Kubernetes files. **Flux Local - Success** checks edits to the Diff Scope
+runs the base policy when a PR changes the Flux Local workflow together with
+Kubernetes files or the minimum. **Flux Local - Success** checks edits to the Diff Scope
 workflow in turn. Initial installation and PRs that edit both workflow
 definitions rely on maintainer review of those definitions. The required
 checks follow GitHub's branch-protection

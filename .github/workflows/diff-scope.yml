@@ -10,11 +10,10 @@
 # "Diff Scope - Success" context always reports. The `edge` base branch was dropped
 # 2026-09-22 with the edge cluster's retirement; the stale `edge` git branch and the
 # "Edge" repository ruleset (18431432) that still requires this context on it are
-# Tom's to delete (the bot can edit neither). AUTHOR-SCOPED: it only FAILS for PRs
-# authored by the shepherd App (haynes-ops-bot[bot]); it always passes for
-# renovate[bot] and the human (trusted / admin-bypass). The enforcement logic is
-# fetched from the BASE branch so a PR that edits the script can't neuter its own
-# check. This YAML is un-editable by the bot (no Workflows scope).
+# Tom's to delete (the bot can edit neither). The diff-scope policy applies to
+# the shepherd App (haynes-ops-bot[bot]). The independent J44 workflow guard
+# applies to every author. Both load their policy from the base commit. This
+# workflow is outside the bot's permissions because it lacks Workflows scope.
 name: Diff Scope
 
 on:
@@ -47,7 +46,7 @@ jobs:
           head=$(git rev-parse --verify HEAD^2)
           merged=$(git rev-parse HEAD)
           if git diff --quiet "$base" "$merged" -- .github/workflows/flux-local.yaml || \
-             git diff --quiet "$base" "$merged" -- kubernetes/; then
+             git diff --quiet "$base" "$merged" -- kubernetes/ .github/codex-stop-installer-minimum.json; then
             exit 0
           fi
           installer=scripts/tests/codex-stop-installer
@@ -60,6 +59,9 @@ jobs:
           git archive "$base" "$installer" | tar -x -C "$root/policy"
           policy="$root/policy/$installer"
           python3 -I -B "$policy/preflight.py" plan "$base" "$head" "$merged" > "$root/input/plan.json"
+          if git diff --quiet "$base" "$merged" -- kubernetes/; then
+            exit 0
+          fi
           bash "$policy/render.sh" "$base" "$merged" "$root/input" > "$root/result.json"
           jq -er '.verdict' "$root/result.json"
 
