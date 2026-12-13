@@ -84,7 +84,8 @@ class PreflightTests(unittest.TestCase):
     def test_diff_scope_executes_base_policy_when_flux_workflow_and_inputs_change(self):
         import yaml
 
-        workflow = Path(os.environ.get("J44_DIFF_SCOPE_WORKFLOW", PREFLIGHT.parents[3] / DIFF_SCOPE_WORKFLOW))
+        mounted_workflow = os.environ.get("J44_DIFF_SCOPE_WORKFLOW")
+        workflow = Path(mounted_workflow) if mounted_workflow else PREFLIGHT.parents[3] / DIFF_SCOPE_WORKFLOW
         steps = yaml.safe_load(workflow.read_text())["jobs"]["scope"]["steps"]
         guard = next(step["run"] for step in steps if step["name"].startswith("Check deployment impact of J44"))
         self.write(INSTALLER + "preflight.py", PREFLIGHT.read_text())
