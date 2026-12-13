@@ -39,6 +39,30 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check deployment impact of J44 workflow edits with base policy
+        shell: bash
+        timeout-minutes: 20
+        run: |
+          base=$(git rev-parse --verify HEAD^1)
+          head=$(git rev-parse --verify HEAD^2)
+          merged=$(git rev-parse HEAD)
+          if git diff --quiet "$base" "$merged" -- .github/workflows/flux-local.yaml || \
+             git diff --quiet "$base" "$merged" -- kubernetes/; then
+            exit 0
+          fi
+          installer=scripts/tests/codex-stop-installer
+          if ! git cat-file -e "$base:$installer/render.sh"; then
+            echo "J44 base policy is awaiting initial installation."
+            exit 0
+          fi
+          root=$(mktemp -d "$RUNNER_TEMP/j44-workflow.XXXXXX")
+          mkdir -p "$root/policy" "$root/input"
+          git archive "$base" "$installer" | tar -x -C "$root/policy"
+          policy="$root/policy/$installer"
+          python3 -I -B "$policy/preflight.py" plan "$base" "$head" "$merged" > "$root/input/plan.json"
+          bash "$policy/render.sh" "$base" "$merged" "$root/input" > "$root/result.json"
+          jq -er '.verdict' "$root/result.json"
+
       - name: Fetch base branch
         run: git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
 

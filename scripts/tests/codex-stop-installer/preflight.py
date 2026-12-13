@@ -12,6 +12,7 @@ MINIMUM = ".github/codex-stop-installer-minimum.json"
 INSTALLER = "scripts/tests/codex-stop-installer/"
 STABLE_VERSION = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 WORKFLOW = ".github/workflows/flux-local.yaml"
+DIFF_SCOPE_WORKFLOW = ".github/workflows/diff-scope.yml"
 
 
 def git(*args):
@@ -104,7 +105,7 @@ def classify(base, head, merged):
     if before_raw is not None and minimum_changed and changed != {MINIMUM}:
         raise ValueError("an installer minimum update must ship alone")
 
-    installer_code_changed = any(path == WORKFLOW or path.startswith(INSTALLER) for path in changed)
+    installer_code_changed = any(path in {WORKFLOW, DIFF_SCOPE_WORKFLOW} or path.startswith(INSTALLER) for path in changed)
     installer_changed = installer_code_changed or minimum_changed
     return {
         "applicable": installer_changed or any(path.startswith("kubernetes/") for path in changed),

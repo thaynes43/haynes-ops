@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from preflight import INSTALLER, MINIMUM, WORKFLOW
+from preflight import DIFF_SCOPE_WORKFLOW, INSTALLER, MINIMUM, WORKFLOW
 
 PREFLIGHT = Path(__file__).resolve().with_name("preflight.py")
 
@@ -68,6 +68,7 @@ class PreflightTests(unittest.TestCase):
             ("kubernetes/shared/components/common/repos/app-template/ocirepository.yaml", False),
             (INSTALLER + "render.py", True),
             (WORKFLOW, True),
+            (DIFF_SCOPE_WORKFLOW, True),
         ):
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
@@ -79,6 +80,34 @@ class PreflightTests(unittest.TestCase):
                 self.assertTrue(plan["applicable"])
                 self.assertEqual(plan["installer_code_changed"], installer_changed)
                 self.assertEqual(plan["installer_changed"], installer_changed)
+
+    def test_diff_scope_executes_base_policy_when_flux_workflow_and_kubernetes_change(self):
+        import yaml
+
+        workflow = Path(os.environ.get("J44_DIFF_SCOPE_WORKFLOW", PREFLIGHT.parents[3] / DIFF_SCOPE_WORKFLOW))
+        steps = yaml.safe_load(workflow.read_text())["jobs"]["scope"]["steps"]
+        guard = next(step["run"] for step in steps if step["name"].startswith("Check deployment impact of J44"))
+        self.write(INSTALLER + "preflight.py", PREFLIGHT.read_text())
+        self.write(INSTALLER + "render.sh", "echo 'base policy refused' >&2\nexit 19\n")
+        base = self.commit()
+        for change_kubernetes in (False, True):
+            with self.subTest(change_kubernetes=change_kubernetes):
+                self.git("reset", "--hard", base)
+                self.write(WORKFLOW, "# PR workflow omits its installer job\n")
+                self.write(INSTALLER + "render.sh", "echo 'PR policy passed'\nexit 0\n")
+                if change_kubernetes:
+                    self.write("kubernetes/main/fixture.yaml", "kind: Deployment\n")
+                head = self.commit()
+                merge = self.git("commit-tree", f"{head}^{{tree}}", "-p", base, "-p", head, "-m", "tested merge")
+                self.git("reset", "--hard", merge)
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", guard], cwd=self.repo,
+                    env={**os.environ, "RUNNER_TEMP": str(self.repo / ".git")}, text=True, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 19 if change_kubernetes else 0, result.stderr)
+                self.assertNotIn("PR policy passed", result.stdout)
+                if change_kubernetes:
+                    self.assertIn("base policy refused", result.stderr)
 
     def test_export_preserves_binary_patch_and_export_ignored_path(self):
         path = "kubernetes/fixture/patch.md"

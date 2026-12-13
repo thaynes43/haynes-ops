@@ -355,7 +355,6 @@ jobs:
     timeout-minutes: 20
     env:
       GOMAXPROCS: "2"
-      J44_RENDERER: ghcr.io/allenporter/flux-local:v8.4.0@sha256:c0be852e30f299ce6a220cc992b0c21a2a0b0684cc17713b9d718e18d9c8beff
     outputs:
       installer-changed: ${{ steps.preflight.outputs.installer_changed }}
     steps:
@@ -402,16 +401,7 @@ jobs:
           MERGED: ${{ steps.preflight.outputs.merged }}
           POLICY: ${{ steps.preflight.outputs.policy }}
         run: |
-          input="$RUNNER_TEMP/j44-input"
-          python3 -I -B "$POLICY/preflight.py" export "$BASE" "$input/base"
-          python3 -I -B "$POLICY/preflight.py" export "$MERGED" "$input/merge"
-          # The Flux Local image runs as UID 1001. Give Helm a writable OCI
-          # content cache independent of the container user directory.
-          docker run --rm --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
-            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null \
-            -e HELM_CONTENT_CACHE=/tmp/j44-helm-content --entrypoint python \
-            -v "$input:/input:ro" -v "$POLICY:/policy:ro" "$J44_RENDERER" \
-            -B /policy/render.py /input/base /input/merge /input/plan.json \
+          bash "$POLICY/render.sh" "$BASE" "$MERGED" "$RUNNER_TEMP/j44-input" \
             > "$RUNNER_TEMP/j44-effective.json"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ steps.preflight.outputs.applicable == 'true' }}
@@ -449,6 +439,8 @@ jobs:
         run: |
           docker run --rm --network none --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
             -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
+            -e J44_DIFF_SCOPE_WORKFLOW=/diff-scope.yml \
+            -v "$GITHUB_WORKSPACE/.github/workflows/diff-scope.yml:/diff-scope.yml:ro" \
             -v "$PWD:/tests:ro" -w /tests "$J44_RENDERER" -B -m unittest -v
           go test -mod=readonly -p=2 -v ./...
       - name: Qualify the pinned 2.116.0 recovery release

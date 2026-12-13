@@ -17,7 +17,12 @@ keeper. Their rendered invocation identifies them. Each operator's flags and
 namespace environment select its templates ConfigMap, which must resolve to
 exactly one object while a stop host is named. Duplicate owners, multiple
 operator workloads, indeterminate command or argument expansion, and
-unresolved renders cause the check to refuse. Removing only stop hosts can
+unresolved renders cause the check to refuse. A render that cannot establish
+whether a stop host exists also fails closed. The installer job identifies the
+failing phase or HelmRelease. For example, a Secret-backed Helm values reference,
+Helm values `targetPath`, chart `valuesFiles`, or a move away from the rendered
+Git artifact needs renderer support before it can pass. That applies to any
+app because its rendered workload or ConfigMap can affect J44. Removing only stop hosts can
 pass even when the base host flag is malformed. A Flux or shared-component
 edit passes when the rendered effective state is unchanged.
 
@@ -35,8 +40,12 @@ file is installed, floor changes ship alone, cannot decrease the floor, and
 must match the PR head in the tested merge. A PR changing installer code or
 its workflow cannot also change stop hosts or candidate digests. Once the
 installer is on `main`, the gate runs the policy from the base commit and the
-fixtures exercise the proposed code. Initial installation relies on review of
-the bootstrap workflow. The required check follows GitHub's branch-protection
+fixtures exercise the proposed code. **Diff Scope - Success** independently
+runs the base policy when a PR changes both the Flux Local workflow and
+Kubernetes files. **Flux Local - Success** checks edits to the Diff Scope
+workflow in turn. Initial installation and PRs that edit both workflow
+definitions rely on maintainer review of those definitions. The required
+checks follow GitHub's branch-protection
 freshness policy. The same installer runs on pushes to `main` and reports an
 unsafe combination if independent PRs combine after their checks. The gate
 covers GitOps inputs rendered in CI. Direct cluster edits and live values are

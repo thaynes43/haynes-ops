@@ -157,7 +157,8 @@ class Snapshot:
         namespace = metadata.get("namespace", default_namespace)
         key = (doc.get("kind"), namespace, metadata.get("name"), owner)
         if key[0] == "ConfigMap" and doc.get("apiVersion") == "v1":
-            self.config_maps.setdefault(key[1:3], []).append((doc.get("data") or {}).get("templates.yaml"))
+            templates = (doc.get("data") or {}).get("templates.yaml")
+            self.config_maps.setdefault(key[1:3], []).append(templates if isinstance(templates, str) else None)
         for location, container in operator_containers(doc):
             self.operators.append(Operator.read(key, location, container))
 
@@ -178,7 +179,7 @@ class Snapshot:
         # Use the original ConfigMap records to prove a pure rollback even if
         # the base could not parse a selected template. Count duplicate owners.
         return Counter(
-            (op.without_stop, op.selection, tuple(self.templates(op)) if op.runs_operator else ())
+            (op.without_stop, op.selection, tuple(sorted(self.templates(op), key=str)) if op.runs_operator else ())
             for op in self.operators
         )
 
