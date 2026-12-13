@@ -1,0 +1,31 @@
+---
+# Internal, notification-free Gatus checks for OP1108 (the internal-endpoint
+# mechanism frontend/outline uses, minus its alert). They go through the same
+# LAN path a display uses (internal DNS -> traefik-internal -> pod, wildcard
+# certificate) and assert each page's own <title>, so a swapped or missing page
+# fails. There is no alerts block, so Gatus sends nothing; results show only in
+# the Gatus UI and its metrics. Removing this app removes the ConfigMap and the
+# checks with it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: panel-trial-gatus-ep
+  labels:
+    gatus.io/enabled: "true"
+data:
+  config.yaml: |
+    endpoints:
+      - name: panel-trial
+        group: internal
+        url: "https://panel-trial.haynesops.com/"
+        interval: 5m
+        conditions:
+          - "[STATUS] == 200"
+          - "[BODY] == pat(*<title>OP1106 Panel MVP trial*)"
+      - name: panel-trial-probe
+        group: internal
+        url: "https://panel-trial.haynesops.com/probe.html"
+        interval: 5m
+        conditions:
+          - "[STATUS] == 200"
+          - "[BODY] == pat(*<title>Wall Panel E0 Diagnostic*)"

@@ -1,0 +1,33 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+# OP1108 (epic OP1097): temporary LAN-only static host for the approved Panel MVP
+# trial page and the E0 diagnostic page. See ../README.md for the source
+# provenance, the integrity check, the route and the removal steps.
+#
+# Deliberately NO spec.postBuild: the trial page carries 189 JavaScript
+# template literals (`${...}`) that Flux variable substitution would rewrite.
+# The site ConfigMap also carries kustomize.toolkit.fluxcd.io/substitute:
+# disabled in case a postBuild block is ever added here.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app panel-trial
+  namespace: &namespace frontend
+spec:
+  targetNamespace: *namespace
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  dependsOn:
+    - name: traefik-internal
+      namespace: network
+  path: ./kubernetes/main/apps/frontend/panel-trial/app
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  prune: true
+  wait: true
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m

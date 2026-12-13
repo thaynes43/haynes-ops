@@ -1,0 +1,26 @@
+---
+# The static trial host accepts only internal Traefik traffic and has no egress
+# at all: it needs no DNS, no API server, no Home Assistant and no external
+# service. Same shape as frontend/haynes-quest playtest.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: panel-trial
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: panel-trial
+      app.kubernetes.io/controller: main
+  # Explicit, because a direction with no rules would otherwise default to allow.
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: network
+            app.kubernetes.io/instance: traefik-internal-network
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
