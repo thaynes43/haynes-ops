@@ -40,13 +40,14 @@ kubernetes/main/apps/frontend/panel-trial/verify.sh --upstream  # also the publi
 
 ## Removal (rollback)
 
-Removing this app removes everything it created, Gatus checks included. Nothing
-else depends on it.
-
-1. Delete `kubernetes/main/apps/frontend/panel-trial/` and the
-   `./panel-trial/ks.yaml` line in `kubernetes/main/apps/frontend/kustomization.yaml`.
-2. Merge that through a PR. Flux prunes the `panel-trial` Kustomization and with it
-   the HelmRelease, Service, IngressRoute, CiliumNetworkPolicy and the three ConfigMaps.
-   external-dns then drops the internal record.
-3. Check: `flux get kustomization panel-trial -n frontend` reports not found, and the
-   two Gatus endpoints are gone from the Gatus UI.
+1. If a trial is active, restore the display’s previous Web Mode target and
+   verify that its original dashboard loads before removing the site.
+2. Revert the trial PR through GitOps. Remove only this directory and its
+   `./panel-trial/ks.yaml` registration in the frontend Kustomization.
+3. Verify that Flux has pruned the Kustomization and HelmRelease. Confirm
+   the Deployment, Service, IngressRoute, CiliumNetworkPolicy and all three
+   ConfigMaps are gone. Confirm that both Gatus checks have disappeared.
+4. Check the authoritative internal resolver for withdrawal of the trial
+   record. Bypass cached DNS at internal ingress and verify that the former
+   host returns HTTP 404 on `/`, `/index.html` and `/probe.html`. Record the
+   results without private addresses.
