@@ -365,7 +365,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Check the two parents of the PR merge commit, never the merged image.
+          # Keep both parents to verify that the head image matches the merge.
           fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -375,7 +375,7 @@ jobs:
       - name: Test probe parsing and PR detection without Docker
         run: go test -mod=readonly -p=2 -v ./...
       - name: Qualify the PR template when applicable
-        run: go run -mod=readonly -p=2 . check "$BASE_SHA" "$HEAD_SHA"
+        run: go run -mod=readonly -p=2 . check "$BASE_SHA" "$HEAD_SHA" "$GITHUB_SHA"
 
   codex-stop-installer-evidence:
     if: ${{ needs.filter.outputs.codex-stop-installer-files != '[]' }}
@@ -389,7 +389,6 @@ jobs:
     env:
       GOMAXPROCS: "2"
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -400,7 +399,7 @@ jobs:
           go-version: "1.27.5"
           cache: false
       - name: Probe the base template digest and record the verdict
-        run: go run -mod=readonly -p=2 . evidence "$BASE_SHA" "$HEAD_SHA"
+        run: go run -mod=readonly -p=2 . evidence "$BASE_SHA" "$GITHUB_SHA"
 
   success:
     if: ${{ always() }}

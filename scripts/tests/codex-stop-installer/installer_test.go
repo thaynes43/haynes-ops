@@ -144,7 +144,9 @@ func TestDetectInstallerChanges(t *testing.T) {
 		{"duplicate stop flags", noHosts, helmFixture("--codex-remote-stop-hosts=proof-1", "--codex-remote-stop-hosts="), oldPins, oldPins, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			candidate, err := detect(tc.baseHelm, tc.headHelm, tc.baseTpl, tc.headTpl)
+			base := deploymentFiles{tc.baseHelm, tc.baseTpl}
+			head := deploymentFiles{tc.headHelm, tc.headTpl}
+			candidate, err := detect(base, head, head)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("detect() error = %v, want error=%t", err, tc.wantError)
 			}
@@ -157,4 +159,41 @@ func TestDetectInstallerChanges(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDetectStalePR(t *testing.T) {
+	const repository = "ghcr.io/thaynes43/dev-env"
+	old := repository + "@sha256:" + strings.Repeat("a", 64)
+	next := repository + "@sha256:" + strings.Repeat("b", 64)
+	unnamed, named := helmFixture(), helmFixture("--codex-remote-stop-hosts=proof-1")
+	oldPins, newPins := templateFixture(old, ""), templateFixture(next, "")
+
+	t.Run("image PR inherits names from main", func(t *testing.T) {
+		candidate, err := detect(deploymentFiles{named, oldPins},
+			deploymentFiles{unnamed, newPins}, deploymentFiles{named, newPins})
+		if err != nil || candidate == nil || candidate.String() != next {
+			t.Fatalf("inherited names must qualify the PR digest: %v, %v", candidate, err)
+		}
+	})
+	t.Run("image PR still names hosts on its head", func(t *testing.T) {
+		candidate, err := detect(deploymentFiles{unnamed, oldPins},
+			deploymentFiles{named, newPins}, deploymentFiles{unnamed, newPins})
+		if err != nil || candidate == nil || candidate.String() != next {
+			t.Fatalf("head names must qualify the PR digest: %v, %v", candidate, err)
+		}
+	})
+	t.Run("naming PR head pins a different digest from the merge", func(t *testing.T) {
+		candidate, err := detect(deploymentFiles{unnamed, newPins},
+			deploymentFiles{named, oldPins}, deploymentFiles{named, newPins})
+		if candidate != nil || err == nil || !strings.Contains(err.Error(), "different agent image digest") {
+			t.Fatalf("cannot qualify a different digest: %v, %v", candidate, err)
+		}
+	})
+	t.Run("unrelated PR predates names on main", func(t *testing.T) {
+		base := deploymentFiles{named, oldPins}
+		candidate, err := detect(base, deploymentFiles{unnamed, oldPins}, base)
+		if candidate != nil || err != nil {
+			t.Fatalf("unrelated PR must be skipped: %v, %v", candidate, err)
+		}
+	})
 }

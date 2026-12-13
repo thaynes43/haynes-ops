@@ -7,7 +7,9 @@ Local - Success** check on every PR to `main`, including Renovate. It runs the
 agent image probe when the PR adds or changes a nonempty
 `--codex-remote-stop-hosts` list in the operator HelmRelease. It also runs
 when either template image digest changes with a nonempty list in the PR.
-Otherwise the check logs `not applicable`.
+The merge result also accounts for names added on main after the PR branched.
+If the merge would deploy a different digest from the PR head, update the
+branch from main. Unrelated changes log `not applicable`.
 
 Open the **Flux Local** Actions run summary for the probed digest, the
 `agentd` version, `codexStopRecovery`, and the qualification result. The

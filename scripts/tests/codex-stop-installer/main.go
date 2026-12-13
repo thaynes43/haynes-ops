@@ -30,24 +30,29 @@ func gitFile(rev, path string) ([]byte, error) {
 	return data, nil
 }
 
-func prCandidate(base, head string) (reference.Canonical, error) {
-	baseRelease, err := gitFile(base, helmPath)
+func deploymentAt(rev string) (deploymentFiles, error) {
+	release, err := gitFile(rev, helmPath)
+	if err != nil {
+		return deploymentFiles{}, err
+	}
+	templates, err := gitFile(rev, templatesPath)
+	return deploymentFiles{release: release, templates: templates}, err
+}
+
+func prCandidate(base, head, merged string) (reference.Canonical, error) {
+	before, err := deploymentAt(base)
 	if err != nil {
 		return nil, err
 	}
-	headRelease, err := gitFile(head, helmPath)
+	proposed, err := deploymentAt(head)
 	if err != nil {
 		return nil, err
 	}
-	baseTemplates, err := gitFile(base, templatesPath)
+	effective, err := deploymentAt(merged)
 	if err != nil {
 		return nil, err
 	}
-	headTemplates, err := gitFile(head, templatesPath)
-	if err != nil {
-		return nil, err
-	}
-	return detect(baseRelease, headRelease, baseTemplates, headTemplates)
+	return detect(before, proposed, effective)
 }
 
 func dryCandidate(base string) (reference.Canonical, error) {
@@ -55,11 +60,7 @@ func dryCandidate(base string) (reference.Canonical, error) {
 	if err != nil {
 		return nil, err
 	}
-	var templates templateImages
-	if err := readYAML(data, &templates); err != nil {
-		return nil, err
-	}
-	return candidateImage(templates)
+	return candidateFromYAML(data)
 }
 
 type probeOutput struct {
@@ -163,16 +164,18 @@ func recordEvidence(image reference.Canonical, answer versionAnswer, minimum str
 }
 
 func run(args []string) error {
-	if len(args) != 3 || (args[0] != "check" && args[0] != "evidence") {
-		return errors.New("usage: codex-stop-installer check|evidence BASE_SHA HEAD_SHA")
-	}
-	mode, base, head := args[0], args[1], args[2]
 	var image reference.Canonical
 	var err error
-	if mode == "check" {
-		image, err = prCandidate(base, head)
-	} else {
-		image, err = dryCandidate(base)
+	var minimumRev string
+	switch {
+	case len(args) == 4 && args[0] == "check":
+		image, err = prCandidate(args[1], args[2], args[3])
+		minimumRev = args[3]
+	case len(args) == 3 && args[0] == "evidence":
+		image, err = dryCandidate(args[1])
+		minimumRev = args[2]
+	default:
+		return errors.New("usage: codex-stop-installer check BASE_SHA HEAD_SHA MERGE_SHA or evidence BASE_SHA MERGE_SHA")
 	}
 	if err != nil {
 		return err
@@ -182,7 +185,7 @@ func run(args []string) error {
 		return nil
 	}
 
-	data, err := gitFile(head, minimumPath)
+	data, err := gitFile(minimumRev, minimumPath)
 	if err != nil {
 		return err
 	}
@@ -202,7 +205,7 @@ func run(args []string) error {
 	if err := recordEvidence(image, answer, config.Minimum, errors.Join(runnerError, refusal)); err != nil {
 		return err
 	}
-	if mode == "evidence" {
+	if args[0] == "evidence" {
 		return runnerError
 	}
 	return errors.Join(runnerError, refusal)

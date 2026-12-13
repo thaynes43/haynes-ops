@@ -122,34 +122,67 @@ func candidateImage(images templateImages) (reference.Canonical, error) {
 	return candidate, nil
 }
 
-func detect(baseRelease, headRelease, baseTemplates, headTemplates []byte) (reference.Canonical, error) {
-	if bytes.Equal(baseRelease, headRelease) && bytes.Equal(baseTemplates, headTemplates) {
+func candidateFromYAML(data []byte) (reference.Canonical, error) {
+	var templates templateImages
+	if err := readYAML(data, &templates); err != nil {
+		return nil, err
+	}
+	return candidateImage(templates)
+}
+
+type deploymentFiles struct {
+	release, templates []byte
+}
+
+func detect(base, head, merged deploymentFiles) (reference.Canonical, error) {
+	if bytes.Equal(base.release, merged.release) && bytes.Equal(base.templates, merged.templates) {
 		return nil, nil
 	}
 
-	headHosts, err := stopHosts(headRelease)
+	mergedHosts, err := stopHosts(merged.release)
 	if err != nil {
-		return nil, fmt.Errorf("PR operator HelmRelease: %w", err)
+		return nil, fmt.Errorf("merged operator HelmRelease: %w", err)
 	}
-	if headHosts == "" {
-		return nil, nil
-	}
-	baseHosts, err := stopHosts(baseRelease)
-	if err != nil {
-		return nil, fmt.Errorf("base operator HelmRelease: %w", err)
-	}
-	var head, base templateImages
-	if err := readYAML(headTemplates, &head); err != nil {
-		return nil, fmt.Errorf("PR agent templates: %w", err)
-	}
-	if headHosts == baseHosts {
-		if err := readYAML(baseTemplates, &base); err != nil {
-			return nil, fmt.Errorf("base agent templates: %w", err)
+	if mergedHosts == "" {
+		headHosts, err := stopHosts(head.release)
+		if err != nil {
+			return nil, fmt.Errorf("PR head operator HelmRelease: %w", err)
 		}
-		if comparableImage(head.Image) == comparableImage(base.Image) &&
-			comparableImage(head.rolloutImage()) == comparableImage(base.rolloutImage()) {
+		if headHosts == "" {
 			return nil, nil
 		}
 	}
-	return candidateImage(head)
+	baseHosts, err := stopHosts(base.release)
+	if err != nil {
+		return nil, fmt.Errorf("base operator HelmRelease: %w", err)
+	}
+	var after templateImages
+	if err := readYAML(merged.templates, &after); err != nil {
+		return nil, fmt.Errorf("merged agent templates: %w", err)
+	}
+	if mergedHosts == "" || mergedHosts == baseHosts {
+		var before templateImages
+		if err := readYAML(base.templates, &before); err != nil {
+			return nil, fmt.Errorf("base agent templates: %w", err)
+		}
+		if comparableImage(after.Image) == comparableImage(before.Image) &&
+			comparableImage(after.rolloutImage()) == comparableImage(before.rolloutImage()) {
+			return nil, nil
+		}
+	}
+
+	deployed, err := candidateImage(after)
+	if err != nil {
+		return nil, err
+	}
+	// An intervening main update must not substitute a different image from
+	// the exact PR head digest that J44 qualifies.
+	probed, err := candidateFromYAML(head.templates)
+	if err != nil {
+		return nil, fmt.Errorf("PR head agent templates: %w", err)
+	}
+	if probed.String() != deployed.String() {
+		return nil, errors.New("merge would deploy a different agent image digest from the PR head; update the PR from main")
+	}
+	return probed, nil
 }
