@@ -17,7 +17,7 @@ func TestParseVersion(t *testing.T) {
 		valid        bool
 	}{
 		{"good answer", goodAnswer + "\n", true},
-		{"unknown object is opaque", strings.TrimSuffix(goodAnswer, "}") + `,"extra":{"k":0,"k":1}}`, true},
+		{"duplicates in an unknown nested object are permitted", strings.TrimSuffix(goodAnswer, "}") + `,"extra":{"k":0,"k":1}}`, true},
 		{"old plain answer", "agentd 2.999.0 (commit abc, go, linux/amd64)\n", false},
 		{"missing capability", `{"binary":"agentd","version":"2.116.0"}`, false},
 		{"missing binary", `{"version":"2.116.0","codexStopRecovery":1}`, false},
@@ -61,7 +61,8 @@ func TestInstallerMinimum(t *testing.T) {
 	}{
 		{"equal", "v2.116.0", "2.116.0", true},
 		{"above", "2.117.0", "v2.116.0", true},
-		{"build metadata", "2.116.0+build.1", "2.116.0", true},
+		{"build metadata", "2.116.0+build.1", "2.116.0", false},
+		{"v-prefixed build metadata", "v2.116.0+build.1", "2.116.0", false},
 		{"below minimum", "2.99.0", "2.116.0", false},
 		{"prerelease", "2.117.0-rc.1", "2.116.0", false},
 		{"dev", "dev", "2.116.0", false},
@@ -98,7 +99,7 @@ func TestBoundedProbeOutput(t *testing.T) {
 
 func helmFixture(args ...string) []byte {
 	var out strings.Builder
-	out.WriteString("kind: HelmRelease\nspec:\n  values:\n    controllers:\n      dev-env-operator:\n        containers:\n          app:\n            args:\n              - --enable-reminders-api=true\n")
+	out.WriteString("kind: HelmRelease\nspec:\n  chartRef: {kind: OCIRepository, name: app-template}\n  values:\n    controllers:\n      dev-env-operator:\n        containers:\n          app:\n            args:\n              - --enable-reminders-api=true\n")
 	for _, arg := range args {
 		fmt.Fprintf(&out, "              - %q\n", arg)
 	}
@@ -148,7 +149,7 @@ func TestDetectInstallerChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			base := deploymentFiles{tc.baseHelm, tc.baseTpl}
 			head := deploymentFiles{tc.headHelm, tc.headTpl}
-			candidate, err := detect(base, head, head)
+			candidate, err := detect(base, head, head, checkPlan{})
 			if (err != nil) != tc.wantError {
 				t.Fatalf("detect() error = %v, want error=%t", err, tc.wantError)
 			}
@@ -172,30 +173,90 @@ func TestDetectStalePR(t *testing.T) {
 
 	t.Run("image PR inherits names from main", func(t *testing.T) {
 		candidate, err := detect(deploymentFiles{named, oldPins},
-			deploymentFiles{unnamed, newPins}, deploymentFiles{named, newPins})
+			deploymentFiles{unnamed, newPins}, deploymentFiles{named, newPins}, checkPlan{})
 		if err != nil || candidate == nil || candidate.String() != next {
 			t.Fatalf("inherited names must qualify the PR digest: %v, %v", candidate, err)
 		}
 	})
 	t.Run("image PR still names hosts on its head", func(t *testing.T) {
 		candidate, err := detect(deploymentFiles{unnamed, oldPins},
-			deploymentFiles{named, newPins}, deploymentFiles{unnamed, newPins})
+			deploymentFiles{named, newPins}, deploymentFiles{unnamed, newPins}, checkPlan{})
 		if err != nil || candidate == nil || candidate.String() != next {
 			t.Fatalf("head names must qualify the PR digest: %v, %v", candidate, err)
 		}
 	})
 	t.Run("naming PR head pins a different digest from the merge", func(t *testing.T) {
 		candidate, err := detect(deploymentFiles{unnamed, newPins},
-			deploymentFiles{named, oldPins}, deploymentFiles{named, newPins})
+			deploymentFiles{named, oldPins}, deploymentFiles{named, newPins}, checkPlan{})
 		if candidate != nil || err == nil || !strings.Contains(err.Error(), "different agent image digest") {
 			t.Fatalf("cannot qualify a different digest: %v, %v", candidate, err)
 		}
 	})
 	t.Run("unrelated PR predates names on main", func(t *testing.T) {
 		base := deploymentFiles{named, oldPins}
-		candidate, err := detect(base, deploymentFiles{unnamed, oldPins}, base)
+		candidate, err := detect(base, deploymentFiles{unnamed, oldPins}, base, checkPlan{})
 		if candidate != nil || err != nil {
 			t.Fatalf("unrelated PR must be skipped: %v, %v", candidate, err)
 		}
 	})
+}
+
+func TestDetectRefusesTemplateLookupChangesWithNamedHosts(t *testing.T) {
+	pins := templateFixture(fixturePin, fixturePin)
+	named := helmFixture("--codex-remote-stop-hosts=fixture")
+	base := deploymentFiles{named, pins}
+	for _, flag := range []string{"--templates-name=other", "--templates-namespace=elsewhere"} {
+		head := deploymentFiles{helmFixture("--codex-remote-stop-hosts=fixture", flag), pins}
+		image, err := detect(base, head, head, checkPlan{})
+		if image != nil || err == nil || !strings.Contains(err.Error(), "template lookup overrides") {
+			t.Fatalf("detect %s = %v, %v", flag, image, err)
+		}
+	}
+}
+
+func TestDetectRefusesCombinedMinimumChanges(t *testing.T) {
+	pins := templateFixture(fixturePin, fixturePin)
+	base := deploymentFiles{helmFixture(), pins}
+	named := helmFixture("--codex-remote-stop-hosts=fixture")
+	nextPin := agentRepository + "@sha256:" + strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name  string
+		files deploymentFiles
+	}{
+		{"names hosts with an unchanged digest", deploymentFiles{named, pins}},
+		{"changes the default digest with no names", deploymentFiles{base.release, templateFixture(nextPin, nextPin)}},
+		{"changes only the rollout digest with no names", deploymentFiles{base.release, templateFixture(fixturePin, nextPin)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image, err := detect(base, tc.files, tc.files, checkPlan{MinimumChanged: true})
+			if image != nil || err == nil || !strings.Contains(err.Error(), "change the installer minimum separately") {
+				t.Fatalf("detect() = %v, %v", image, err)
+			}
+		})
+	}
+}
+
+func TestDetectRefusesUnresolvedOperatorConfiguration(t *testing.T) {
+	pins := templateFixture(fixturePin, fixturePin)
+	base := deploymentFiles{helmFixture(), pins}
+	for _, tc := range []struct {
+		name, release string
+	}{
+		{"shell command", strings.Replace(string(helmFixture("operator --codex-remote-stop-hosts=fixture")), "args:", "command:", 1)},
+		{"escaped flag", strings.Replace(string(helmFixture("--codex-remote-stop-hosts=fixture")), "codex-remote-stop-hosts", `codex\x2dremote-stop-hosts`, 1)},
+		{"template override inside a wrapper", strings.Replace(
+			string(helmFixture("--codex-remote-stop-hosts=fixture")),
+			"            args:", "            command: [sh, -c, 'operator --templates-name=other $@']\n            args:", 1)},
+		{"substituted value", string(helmFixture("--codex-remote-stop-hosts=$(STOP_HOSTS)"))},
+		{"alternate chart", strings.Replace(string(helmFixture("--codex-remote-stop-hosts=fixture")), "name: app-template", "name: alternate", 1)},
+		{"valuesFrom", strings.Replace(string(helmFixture()), "spec:\n", "spec:\n  valuesFrom: [{kind: ConfigMap, name: alternate}]\n", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := deploymentFiles{[]byte(tc.release), pins}
+			image, err := detect(base, head, head, checkPlan{})
+			if image != nil || err == nil || !strings.Contains(err.Error(), "cannot resolve") {
+				t.Fatalf("detect() = %v, %v", image, err)
+			}
+		})
+	}
 }

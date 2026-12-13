@@ -8,18 +8,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/distribution/reference"
 )
 
 const (
-	helmPath      = "kubernetes/main/apps/dev-env-system/operator/app/helmrelease.yaml"
-	templatesPath = "kubernetes/main/apps/dev-env-system/templates/app/templates.yaml"
-	minimumPath   = ".github/codex-stop-installer-minimum.json"
+	helmPath      = devEnvPath + "operator/app/helmrelease.yaml"
+	templatesPath = devEnvPath + "templates/app/templates.yaml"
+	probeTimeout  = 15 * time.Second
 )
 
 func gitFile(rev, path string) ([]byte, error) {
@@ -39,7 +39,7 @@ func deploymentAt(rev string) (deploymentFiles, error) {
 	return deploymentFiles{release: release, templates: templates}, err
 }
 
-func prCandidate(base, head, merged string) (reference.Canonical, error) {
+func prCandidate(base, head, merged string, plan checkPlan) (reference.Canonical, error) {
 	before, err := deploymentAt(base)
 	if err != nil {
 		return nil, err
@@ -52,15 +52,16 @@ func prCandidate(base, head, merged string) (reference.Canonical, error) {
 	if err != nil {
 		return nil, err
 	}
-	return detect(before, proposed, effective)
-}
-
-func dryCandidate(base string) (reference.Canonical, error) {
-	data, err := gitFile(base, templatesPath)
-	if err != nil {
-		return nil, err
+	image, err := detect(before, proposed, effective, plan)
+	if err != nil || image == nil {
+		return image, err
 	}
-	return candidateFromYAML(data)
+	for _, rev := range []string{head, merged} {
+		if err := verifyWiring(rev); err != nil {
+			return nil, fmt.Errorf("resolve template inputs at %s: %w", rev, err)
+		}
+	}
+	return image, nil
 }
 
 type probeOutput struct {
@@ -79,8 +80,8 @@ func (out *probeOutput) Write(data []byte) (int, error) {
 }
 
 // probe returns the decoded answer, a qualification refusal, or a runner error.
-// Evidence-only mode tolerates a refusal from the actual probe.
-func probe(image reference.Canonical) (answer versionAnswer, refusal, runnerError error) {
+// Runner failures cannot satisfy a dry evidence expectation.
+func probe(image reference.Canonical, timeout time.Duration) (answer versionAnswer, refusal, runnerError error) {
 	pullCtx, cancelPull := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancelPull()
 	if err := exec.CommandContext(pullCtx, "docker", "pull", image.String()).Run(); err != nil {
@@ -108,11 +109,12 @@ func probe(image reference.Canonical) (answer versionAnswer, refusal, runnerErro
 		_ = exec.CommandContext(ctx, "docker", "rm", "--force", "--volumes", name).Run()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	out := &probeOutput{cancel: cancel}
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none", "--read-only",
 		"--name", name, "--pull", "never", "--log-driver", "none", "--cap-drop", "ALL",
+		"--memory", "256m", "--pids-limit", "64",
 		"--security-opt", "no-new-privileges", "--entrypoint", "/usr/local/bin/agentd",
 		image.String(), "version", "--format=json")
 	cmd.Stdout = out
@@ -121,7 +123,7 @@ func probe(image reference.Canonical) (answer versionAnswer, refusal, runnerErro
 	case out.overflow:
 		return answer, errors.New("agentd version stdout exceeds 4 KiB"), nil
 	case ctx.Err() == context.DeadlineExceeded:
-		return answer, errors.New("agentd version probe exceeded 15 seconds"), nil
+		return answer, fmt.Errorf("agentd version probe exceeded %s", timeout), nil
 	case err != nil:
 		var exit *exec.ExitError
 		// Docker reserves 125-127 for runner/start failures.
@@ -134,6 +136,14 @@ func probe(image reference.Canonical) (answer versionAnswer, refusal, runnerErro
 	return answer, refusal, nil
 }
 
+func versionCode(version string) string {
+	delimiter := "`"
+	for strings.Contains(version, delimiter) {
+		delimiter += "`"
+	}
+	return delimiter + " " + version + " " + delimiter
+}
+
 func recordEvidence(image reference.Canonical, answer versionAnswer, minimum string, failure error) error {
 	version, capability := "unavailable", "unverified"
 	if answer.Version != "" {
@@ -142,9 +152,9 @@ func recordEvidence(image reference.Canonical, answer versionAnswer, minimum str
 	if minimum == "" {
 		minimum = "unset"
 	}
-	verdict := "qualified"
+	verdict := "QUALIFIED"
 	if failure != nil {
-		verdict = "refused (" + failure.Error() + ")"
+		verdict = "REFUSED (" + failure.Error() + ")"
 	}
 
 	fmt.Printf("%s version=%s codexStopRecovery=%s minimum=%s: %s\n", image, version, capability, minimum, verdict)
@@ -157,26 +167,40 @@ func recordEvidence(image reference.Canonical, answer versionAnswer, minimum str
 		return err
 	}
 	_, err = fmt.Fprintf(file, "## Codex stop installer evidence\n\n"+
-		"- Image: `%s`\n- Digest: `%s`\n- Version: <code>%s</code>\n"+
+		"- Image: `%s`\n- Digest: `%s`\n- Version: %s\n"+
 		"- codexStopRecovery: `%s`\n- Installer minimum: `%s`\n- Result: %s\n",
-		image, image.Digest(), html.EscapeString(version), capability, minimum, verdict)
+		image, image.Digest(), versionCode(version), capability, minimum, verdict)
 	return errors.Join(err, file.Close())
 }
 
-func run(args []string) error {
-	var image reference.Canonical
-	var err error
-	var minimumRev string
-	switch {
-	case len(args) == 4 && args[0] == "check":
-		image, err = prCandidate(args[1], args[2], args[3])
-		minimumRev = args[3]
-	case len(args) == 3 && args[0] == "evidence":
-		image, err = dryCandidate(args[1])
-		minimumRev = args[2]
-	default:
-		return errors.New("usage: codex-stop-installer check BASE_SHA HEAD_SHA MERGE_SHA or evidence BASE_SHA MERGE_SHA")
+func qualify(image reference.Canonical, minimum, expectedVersion string, timeout time.Duration) (refusal, runnerError error) {
+	answer, refusal, runnerError := probe(image, timeout)
+	if runnerError == nil && refusal == nil {
+		refusal = meetsMinimum(answer, minimum)
+		if refusal == nil && expectedVersion != "" && answer.Version != expectedVersion {
+			refusal = errors.New("agentd version does not match the expected evidence version")
+		}
 	}
+	err := recordEvidence(image, answer, minimum, errors.Join(runnerError, refusal))
+	return refusal, errors.Join(runnerError, err)
+}
+
+func check(base, head, merged string, timeout time.Duration) error {
+	cmd := exec.Command("python3", "preflight.py", "plan", base, head, merged)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("classify installer inputs: %w", err)
+	}
+	var plan checkPlan
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return err
+	}
+	if !plan.Applicable {
+		fmt.Println("Codex stop installer: not applicable (fast path)")
+		return nil
+	}
+	image, err := prCandidate(base, head, merged, plan)
 	if err != nil {
 		return err
 	}
@@ -184,35 +208,46 @@ func run(args []string) error {
 		fmt.Println("Codex stop installer: not applicable")
 		return nil
 	}
-
-	data, err := gitFile(minimumRev, minimumPath)
-	if err != nil {
-		return err
-	}
-	var config struct {
-		Minimum string `json:"minimum"`
-	}
-	if err := json.Unmarshal(data, &config); err != nil {
-		return err
-	}
-	if config.Minimum != "" && !stableSemver.MatchString(config.Minimum) {
-		return errors.New("installer minimum must be a released semver")
-	}
-	answer, refusal, runnerError := probe(image)
-	if runnerError == nil && refusal == nil {
-		refusal = meetsMinimum(answer, config.Minimum)
-	}
-	if err := recordEvidence(image, answer, config.Minimum, errors.Join(runnerError, refusal)); err != nil {
-		return err
-	}
-	if args[0] == "evidence" {
-		return runnerError
-	}
+	refusal, runnerError := qualify(image, plan.Minimum, "", timeout)
 	return errors.Join(runnerError, refusal)
 }
 
+func evidence(pin, minimum, want, expectedVersion string, timeout time.Duration) error {
+	image, err := immutableImage(pin)
+	if err != nil {
+		return err
+	}
+	if !stableSemver.MatchString(minimum) {
+		return errors.New("evidence requires a released installer minimum")
+	}
+	refusal, runnerError := qualify(image, minimum, expectedVersion, timeout)
+	if runnerError != nil {
+		return runnerError
+	}
+	if want == "qualify" {
+		return refusal
+	}
+	if refusal == nil {
+		return errors.New("expected the negative evidence image to refuse")
+	}
+	return nil
+}
+
+func run(args []string, timeout time.Duration) error {
+	switch {
+	case len(args) == 4 && args[0] == "check":
+		return check(args[1], args[2], args[3], timeout)
+	case len(args) == 5 && args[0] == "evidence" && args[3] == "qualify" && stableSemver.MatchString(args[4]):
+		return evidence(args[1], args[2], args[3], args[4], timeout)
+	case len(args) == 4 && args[0] == "evidence" && args[3] == "refuse":
+		return evidence(args[1], args[2], args[3], "", timeout)
+	default:
+		return errors.New("usage: codex-stop-installer check BASE HEAD MERGE or evidence IMAGE MINIMUM qualify VERSION or evidence IMAGE MINIMUM refuse")
+	}
+}
+
 func main() {
-	if err := run(os.Args[1:]); err != nil {
+	if err := run(os.Args[1:], probeTimeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

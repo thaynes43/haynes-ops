@@ -15,7 +15,7 @@ const maxVersionOutput = 4 << 10
 
 var (
 	versionToken = regexp.MustCompile(`^[!-~]{1,64}$`)
-	stableSemver = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	stableSemver = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 	errAnswer    = errors.New("invalid agentd stop recovery version answer")
 )
 
@@ -26,8 +26,8 @@ type versionAnswer struct {
 }
 
 // Match dev-env internal/agentd/protocol.ParseCodexStopVersion (DESIGN-068 2.1).
-// Unknown values are opaque JSON, but every top-level key must be unique and
-// the required spelling and types must match the runtime parser.
+// Unknown values are opaque JSON. Duplicate keys inside them are accepted by
+// the runtime parser. Top-level keys must be unique with exact spelling and types.
 func parseVersion(stdout []byte) (versionAnswer, error) {
 	if len(stdout) > maxVersionOutput {
 		return versionAnswer{}, errAnswer

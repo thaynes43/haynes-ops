@@ -1,4 +1,4 @@
 {
-  "minimum": "",
-  "source": "https://github.com/thaynes43/dev-env/blob/main/internal/codexworkbench/remote_stop.go"
+  "minimum": "2.116.0",
+  "source": "https://github.com/thaynes43/dev-env/releases/tag/v2.116.0 (commit 48440101); https://github.com/thaynes43/dev-env/pull/1324 (floor PR, OP1095)"
 }

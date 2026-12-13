@@ -6,6 +6,10 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
@@ -16,6 +20,7 @@ permissions:
 
 jobs:
   filter:
+    if: ${{ github.event_name == 'pull_request' }}
     name: Flux Local - Filter
     runs-on: ubuntu-latest
     outputs:
@@ -23,7 +28,6 @@ jobs:
       portal-files: ${{ steps.portal-files.outputs.changed_files }}
       studio-files: ${{ steps.studio-files.outputs.changed_files }}
       studio-matte-policy-files: ${{ steps.studio-matte-policy-files.outputs.changed_files }}
-      codex-stop-installer-files: ${{ steps.codex-stop-installer-files.outputs.changed_files }}
     steps:
       - name: Get Changed Files
         id: changed-files
@@ -73,14 +77,6 @@ jobs:
             scripts/tests/studio-release/install-flux.sh
             scripts/tests/studio-release/test_matte_policy.py
             .github/workflows/flux-local.yaml
-
-      - name: Get Codex stop installer files
-        id: codex-stop-installer-files
-        uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
-        with:
-          patterns: |
-            .github/codex-stop-installer-minimum.json
-            scripts/tests/codex-stop-installer/**
 
   # The `cluster` matrix carries a single entry since the edge cluster was retired
   # (2026-09-22): `kubernetes/edge/` is gone, so there is nothing else to render. It
@@ -179,6 +175,7 @@ jobs:
             ```
 
   annotation-guard:
+    if: ${{ github.event_name == 'pull_request' }}
     # external-dns >=0.22 reads ONLY `external-dns.kubernetes.io/` (the GA prefix, the
     # default — neither instance sets --annotation-prefix). An `external-dns.alpha…`
     # annotation is silently ignored: the /target override vanishes and, with
@@ -352,6 +349,7 @@ jobs:
           "$RUNNER_TEMP/studio-matte-policy-venv/bin/python" -B scripts/tests/studio-release/test_matte_policy.py -v
 
   codex-stop-installer:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     name: Flux Local - Codex stop installer
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -360,27 +358,53 @@ jobs:
         working-directory: scripts/tests/codex-stop-installer
     env:
       GOMAXPROCS: "2"
+    outputs:
+      installer-changed: ${{ steps.preflight.outputs.installer_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Keep both parents to verify that the head image matches the merge.
-          fetch-depth: 2
+          # A push can include more than one commit. For PRs keep both parents.
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
+      - name: Classify installer inputs offline
+        id: preflight
+        env:
+          EVENT: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$EVENT" == pull_request ]]; then
+            base=$(git rev-parse --verify HEAD^1)
+            head=$(git rev-parse --verify HEAD^2)
+          else
+            base=$(git rev-parse --verify "$PUSH_BEFORE^{commit}")
+            head=$(git rev-parse HEAD)
+          fi
+          merged=$(git rev-parse HEAD)
+          python3 preflight.py actions "$base" "$head" "$merged"
+          {
+            echo "base=$base"
+            echo "head=$head"
+            echo "merged=$merged"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
         with:
           go-version: "1.27.5"
           cache: false
-      - name: Test probe parsing and PR detection without Docker
-        run: go test -mod=readonly -p=2 -v ./...
-      - name: Qualify the PR template when applicable
-        run: go run -mod=readonly -p=2 . check HEAD^1 HEAD^2 HEAD
+      - name: Qualify the agent template when applicable
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
+        env:
+          BASE: ${{ steps.preflight.outputs.base }}
+          HEAD: ${{ steps.preflight.outputs.head }}
+          MERGED: ${{ steps.preflight.outputs.merged }}
+        run: go run -mod=readonly -p=2 . check "$BASE" "$HEAD" "$MERGED"
 
   codex-stop-installer-evidence:
-    if: ${{ needs.filter.outputs.codex-stop-installer-files != '[]' }}
-    needs: filter
+    if: ${{ always() && (github.event_name == 'workflow_dispatch' || (needs.codex-stop-installer.result == 'success' && needs.codex-stop-installer.outputs.installer-changed == 'true')) }}
+    needs: codex-stop-installer
     name: Flux Local - Codex stop installer dry evidence
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: scripts/tests/codex-stop-installer
@@ -389,17 +413,32 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
           cache: false
-      - name: Probe the base template digest and record the verdict
-        run: go run -mod=readonly -p=2 . evidence HEAD^1 HEAD
+      - name: Test installer policy and probe wiring without Docker
+        if: ${{ needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        run: |
+          python3 -B -m unittest -v
+          go test -mod=readonly -p=2 -v ./...
+      - name: Qualify the pinned 2.116.0 recovery release
+        run: |
+          minimum=$(python3 preflight.py minimum HEAD)
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.116.0@sha256:90115b825a397a75a1b848b600d648ed962b84e123a4a5a2352d3d16cf4fd90a \
+            "$minimum" qualify 2.116.0
+      - name: Verify the pinned 2.114.0 release refuses
+        if: ${{ !cancelled() }}
+        run: |
+          minimum=$(python3 preflight.py minimum HEAD)
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \
+            "$minimum" refuse
 
   success:
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name == 'pull_request' }}
     needs:
       - filter
       - test
@@ -409,6 +448,7 @@ jobs:
       - studio-release-guard
       - studio-matte-policy-guard
       - codex-stop-installer
+      - codex-stop-installer-evidence
     name: Flux Local - Success
     runs-on: ubuntu-latest
     steps:

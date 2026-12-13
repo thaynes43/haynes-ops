@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -13,20 +14,41 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const stopFlag = "codex-remote-stop-hosts"
+const (
+	stopFlag        = "codex-remote-stop-hosts"
+	agentRepository = "ghcr.io/thaynes43/dev-env"
+)
 
 type container struct {
-	Args []string `yaml:"args"`
+	Command []string `yaml:"command"`
+	Args    []string `yaml:"args"`
 }
 
 type helmRelease struct {
 	Spec struct {
-		Values struct {
+		Chart    *yaml.Node `yaml:"chart"`
+		ChartRef struct {
+			Kind      string `yaml:"kind"`
+			Name      string `yaml:"name"`
+			Namespace string `yaml:"namespace"`
+		} `yaml:"chartRef"`
+		KubeConfig      *yaml.Node  `yaml:"kubeConfig"`
+		TargetNamespace string      `yaml:"targetNamespace"`
+		ValuesFrom      []yaml.Node `yaml:"valuesFrom"`
+		PostRenderers   []yaml.Node `yaml:"postRenderers"`
+		Values          struct {
 			Controllers map[string]struct {
 				Containers map[string]container `yaml:"containers"`
 			} `yaml:"controllers"`
 		} `yaml:"values"`
 	} `yaml:"spec"`
+}
+
+type operatorFlags struct {
+	hosts          string
+	templates      []string
+	indirectValues bool
+	otherChart     bool
 }
 
 type templateImages struct {
@@ -54,40 +76,83 @@ func readYAML(data []byte, target any) error {
 	return nil
 }
 
-func stopHosts(data []byte) (string, error) {
+// Count scalar mentions to catch flags under an unsupported field or embedded
+// in a shell command. yaml.Node excludes source comments.
+func countMentions(node *yaml.Node, flag string) int {
+	count := strings.Count(node.Value, flag)
+	for _, child := range node.Content {
+		count += countMentions(child, flag)
+	}
+	return count
+}
+
+func readOperatorFlags(data []byte) (operatorFlags, error) {
+	var doc yaml.Node
+	if err := readYAML(data, &doc); err != nil {
+		return operatorFlags{}, err
+	}
 	var release helmRelease
-	if err := readYAML(data, &release); err != nil {
-		return "", err
+	if err := doc.Decode(&release); err != nil {
+		return operatorFlags{}, err
 	}
 	app, ok := release.Spec.Values.Controllers["dev-env-operator"].Containers["app"]
 	if !ok {
-		return "", errors.New("missing operator app container")
+		return operatorFlags{}, errors.New("missing operator app container")
 	}
 
-	var hosts string
-	seen := false
-	for index, arg := range app.Args {
-		flag, ok := strings.CutPrefix(arg, "-")
-		if !ok {
-			continue
-		}
-		flag = strings.TrimPrefix(flag, "-")
-		name, value, joined := strings.Cut(flag, "=")
-		if name != stopFlag {
-			continue
-		}
-		if seen {
-			return "", errors.New("operator repeats the Codex remote stop host flag")
-		}
-		if !joined {
-			if index+1 == len(app.Args) {
-				return "", errors.New("Codex remote stop host flag is missing its value")
-			}
-			value = app.Args[index+1]
-		}
-		hosts, seen = value, true
+	spec := release.Spec
+	flags := operatorFlags{
+		indirectValues: len(spec.ValuesFrom)+len(spec.PostRenderers) != 0,
+		otherChart: spec.Chart != nil || spec.KubeConfig != nil || spec.ChartRef.Kind != "OCIRepository" ||
+			spec.ChartRef.Name != "app-template" || (spec.ChartRef.Namespace != "" && spec.ChartRef.Namespace != "dev-env-system") ||
+			(spec.TargetNamespace != "" && spec.TargetNamespace != "dev-env-system"),
 	}
-	return hosts, nil
+	var seenStop int
+	argv := slices.Concat(app.Command, app.Args)
+	for index, arg := range argv {
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, value, joined := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		switch name {
+		case stopFlag, "templates-name", "templates-namespace":
+			if !joined {
+				if index+1 == len(argv) || strings.HasPrefix(argv[index+1], "-") {
+					return operatorFlags{}, fmt.Errorf("operator flag --%s is missing its value", name)
+				}
+				value = argv[index+1]
+			}
+			if name == stopFlag {
+				seenStop++
+				flags.hosts = value
+			} else {
+				flags.templates = append(flags.templates, name+"="+value)
+			}
+		}
+	}
+	if seenStop > 1 {
+		return operatorFlags{}, errors.New("operator repeats the Codex remote stop host flag")
+	}
+	if seenStop != countMentions(&doc, stopFlag) {
+		return operatorFlags{}, errors.New("cannot resolve Codex remote stop host flag in operator HelmRelease")
+	}
+	// This prefix covers both --templates-name and --templates-namespace.
+	if countMentions(&doc, "-templates-name") != len(flags.templates) {
+		return operatorFlags{}, errors.New("cannot resolve template lookup flags in operator HelmRelease")
+	}
+	if seenStop != 0 && (!hasSourceFlag(data) || strings.Contains(flags.hosts, "$(")) {
+		return operatorFlags{}, errors.New("cannot resolve an encoded or substituted Codex remote stop host flag")
+	}
+	return flags, nil
+}
+
+func hasSourceFlag(data []byte) bool {
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if !bytes.HasPrefix(bytes.TrimSpace(line), []byte("#")) && bytes.Contains(line, []byte(stopFlag)) {
+			return true
+		}
+	}
+	return false
 }
 
 // immutableImage strips the display tag before Docker resolves the reference.
@@ -95,6 +160,9 @@ func immutableImage(pin string) (reference.Canonical, error) {
 	named, err := reference.ParseNormalizedNamed(pin)
 	if err != nil {
 		return nil, errors.New("agent image must be a valid digest-pinned reference")
+	}
+	if named.Name() != agentRepository {
+		return nil, fmt.Errorf("agent image must use %s", agentRepository)
 	}
 	pinned, ok := named.(reference.Digested)
 	if !ok || pinned.Digest().Algorithm() != digest.SHA256 {
@@ -122,62 +190,86 @@ func candidateImage(images templateImages) (reference.Canonical, error) {
 	return candidate, nil
 }
 
-func candidateFromYAML(data []byte) (reference.Canonical, error) {
-	var templates templateImages
-	if err := readYAML(data, &templates); err != nil {
-		return nil, err
-	}
-	return candidateImage(templates)
-}
-
 type deploymentFiles struct {
 	release, templates []byte
 }
 
-func detect(base, head, merged deploymentFiles) (reference.Canonical, error) {
-	if bytes.Equal(base.release, merged.release) && bytes.Equal(base.templates, merged.templates) {
+type deployment struct {
+	operatorFlags
+	templateImages
+}
+
+func readDeployment(files deploymentFiles) (deployment, error) {
+	flags, err := readOperatorFlags(files.release)
+	if err != nil {
+		return deployment{}, err
+	}
+	var images templateImages
+	if err := readYAML(files.templates, &images); err != nil {
+		return deployment{}, err
+	}
+	return deployment{flags, images}, nil
+}
+
+func (d deployment) pins() [2]string {
+	return [2]string{comparableImage(d.Image), comparableImage(d.rolloutImage())}
+}
+
+type checkPlan struct {
+	Applicable     bool     `json:"applicable"`
+	Minimum        string   `json:"minimum"`
+	MinimumChanged bool     `json:"minimum_changed"`
+	Wiring         []string `json:"wiring"`
+}
+
+func detect(base, head, merged deploymentFiles, plan checkPlan) (reference.Canonical, error) {
+	before, err := readDeployment(base)
+	if err != nil {
+		return nil, fmt.Errorf("base deployment: %w", err)
+	}
+	proposed, err := readDeployment(head)
+	if err != nil {
+		return nil, fmt.Errorf("PR head deployment: %w", err)
+	}
+	effective, err := readDeployment(merged)
+	if err != nil {
+		return nil, fmt.Errorf("merged deployment: %w", err)
+	}
+	newHosts := effective.hosts != "" && effective.hosts != before.hosts
+	pinChanged := effective.pins() != before.pins()
+	templateSelectionChanged := !slices.Equal(effective.templates, before.templates)
+	if plan.MinimumChanged && (newHosts || pinChanged || templateSelectionChanged) {
+		return nil, errors.New("change the installer minimum separately from naming hosts or changing the agent template image")
+	}
+
+	if effective.indirectValues || proposed.indirectValues {
+		return nil, errors.New("cannot resolve indirect operator Helm values or post renderers")
+	}
+	if before.hosts == "" && proposed.hosts == "" && effective.hosts == "" {
+		return nil, nil
+	}
+	if len(plan.Wiring) != 0 {
+		return nil, fmt.Errorf("cannot resolve Codex stop installer wiring change: %s", plan.Wiring[0])
+	}
+	for _, d := range []deployment{before, proposed, effective} {
+		if len(d.templates) != 0 || d.indirectValues || d.otherChart {
+			return nil, errors.New("cannot resolve Codex stop installer with template lookup overrides, indirect Helm values or an alternate chart")
+		}
+	}
+	if effective.hosts == "" && proposed.hosts == "" {
+		return nil, nil
+	}
+	if !newHosts && !pinChanged {
 		return nil, nil
 	}
 
-	mergedHosts, err := stopHosts(merged.release)
-	if err != nil {
-		return nil, fmt.Errorf("merged operator HelmRelease: %w", err)
-	}
-	if mergedHosts == "" {
-		headHosts, err := stopHosts(head.release)
-		if err != nil {
-			return nil, fmt.Errorf("PR head operator HelmRelease: %w", err)
-		}
-		if headHosts == "" {
-			return nil, nil
-		}
-	}
-	baseHosts, err := stopHosts(base.release)
-	if err != nil {
-		return nil, fmt.Errorf("base operator HelmRelease: %w", err)
-	}
-	var after templateImages
-	if err := readYAML(merged.templates, &after); err != nil {
-		return nil, fmt.Errorf("merged agent templates: %w", err)
-	}
-	if mergedHosts == "" || mergedHosts == baseHosts {
-		var before templateImages
-		if err := readYAML(base.templates, &before); err != nil {
-			return nil, fmt.Errorf("base agent templates: %w", err)
-		}
-		if comparableImage(after.Image) == comparableImage(before.Image) &&
-			comparableImage(after.rolloutImage()) == comparableImage(before.rolloutImage()) {
-			return nil, nil
-		}
-	}
-
-	deployed, err := candidateImage(after)
+	deployed, err := candidateImage(effective.templateImages)
 	if err != nil {
 		return nil, err
 	}
 	// An intervening main update must not substitute a different image from
 	// the exact PR head digest that J44 qualifies.
-	probed, err := candidateFromYAML(head.templates)
+	probed, err := candidateImage(proposed.templateImages)
 	if err != nil {
 		return nil, fmt.Errorf("PR head agent templates: %w", err)
 	}
