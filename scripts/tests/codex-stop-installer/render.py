@@ -65,6 +65,23 @@ def key(doc, default_namespace="default"):
     return doc["metadata"].get("namespace", default_namespace), doc["metadata"]["name"]
 
 
+def safe_reason(error):
+    if type(error) is ValueError:
+        return str(error)
+    # Flux Local exceptions can contain manifests or credential-bearing URLs.
+    message = str(error).lower()
+    for clue, explanation in (
+        ("failed to create cache directory", "cannot create Helm's content cache"),
+        ("401 unauthorized", "registry access denied (401)"),
+        ("403 forbidden", "registry access denied (403)"),
+        ("429 too many requests", "registry rate limit (429)"),
+        ("timeout", "renderer dependency timed out"),
+    ):
+        if clue in message:
+            return explanation
+    return type(error).__name__
+
+
 async def checked_output(argv):
     result = await asyncio.create_subprocess_exec(*map(str, argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stdout, _ = await result.communicate()
@@ -219,8 +236,7 @@ async def render(root, helm_cache, cache_root, artifacts):
         try:
             text = await post_render(await cmd.run(), spec)
         except Exception as err:
-            detail = str(err) if type(err) is ValueError else type(err).__name__
-            raise ValueError(f"HelmRelease {release.namespace}/{release.name}: {detail}") from None
+            raise ValueError(f"HelmRelease {release.namespace}/{release.name}: {safe_reason(err)}") from None
         for doc in documents(text):
             if doc.get("kind") in {"HelmRelease", "Kustomization"} and "/" in doc.get("apiVersion", ""):
                 api_version = doc["apiVersion"]
@@ -259,9 +275,7 @@ async def compare(base, merge, plan):
                 with chdir(root):
                     snapshots.append(await render(root, cache, cache, artifacts))
             except Exception as err:
-                # Flux errors can include a manifest or a credential-bearing URL.
-                detail = str(err) if type(err) is ValueError else type(err).__name__
-                raise ValueError(f"{label} render failed: {detail}") from None
+                raise ValueError(f"{label} render failed: {safe_reason(err)}") from None
         verdict, images = decide(*snapshots, plan, read_templates)
         return {"verdict": verdict, "images": images, "minimum": plan["minimum"]}
 

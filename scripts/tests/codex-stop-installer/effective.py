@@ -65,7 +65,9 @@ def arguments(argv):
         token = argv[index]
         name, equal, value = token.removeprefix("-").removeprefix("-").partition("=")
         if not token.startswith("-") or not name or name.startswith("-"):
-            raise ValueError("cannot resolve positional operator arguments")
+            index += 1
+            yield None, "", argv[start:index]
+            continue
         index += 1
         if not equal and index < len(argv) and not argv[index].startswith("-"):
             value = argv[index]
@@ -104,20 +106,21 @@ class Operator:
             op.problem = op.problem or "cannot resolve the rendered operator executable"
             return op
         flags, other, stop, names = {}, [], [], []
-        try:
-            for name, value, tokens in arguments(argv):
-                if name == STOP:
-                    stop.append(tokens)
-                    if value:
-                        names.extend(value.split(","))
-                else:
-                    other.extend(tokens)
-                if name in flags and (name in {"templates-name", "templates-namespace", RC_SESSION} or
-                                      name in image_flags({name: value}) or name in image_flags({name: flags[name]})):
-                    op.problem = op.problem or f"operator repeats --{name}"
-                flags[name] = value
-        except ValueError as err:
-            op.problem = op.problem or str(err)
+        for name, value, tokens in arguments(argv):
+            if name is None:
+                op.problem = op.problem or "cannot resolve positional operator arguments"
+                other.extend(tokens)
+                continue
+            if name == STOP:
+                stop.append(tokens)
+                if value:
+                    names.extend(value.split(","))
+            else:
+                other.extend(tokens)
+            if name in flags and (name in {"templates-name", "templates-namespace", RC_SESSION} or
+                                  name in image_flags({name: value}) or name in image_flags({name: flags[name]})):
+                op.problem = op.problem or f"operator repeats --{name}"
+            flags[name] = value
         op.flags, op.non_stop = flags, tuple(other)
         op.names = frozenset(names)
         if len(stop) > 1:
@@ -165,17 +168,19 @@ class Snapshot:
     def templates(self, operator):
         return self.config_maps.get(operator.selection, [])
 
-    def signature(self, read_yaml, without_stop=False):
+    def signature(self, read_yaml):
         return Counter(
-            (op.without_stop if without_stop else op.raw_identity, op.selection,
-             self.template_signature(op, read_yaml))
+            (op.raw_identity, op.selection, len(self.templates(op)), *map(digest_key, template_pins(self, op, read_yaml, required=False)))
+            for op in self.operators if op.runs_operator
+        ) + Counter(op.raw_identity for op in self.operators if not op.runs_operator)
+
+    def without_stop(self):
+        # Use the original ConfigMap records to prove a pure rollback even if
+        # the base could not parse a selected template. Count duplicate owners.
+        return Counter(
+            (op.without_stop, op.selection, tuple(self.templates(op)) if op.runs_operator else ())
             for op in self.operators
         )
-
-    def template_signature(self, op, read_yaml):
-        if not op.runs_operator:
-            return ()
-        return (len(self.templates(op)), *map(digest_key, template_pins(self, op, read_yaml, required=False)))
 
 
 def operator_containers(node, path=()):
@@ -264,25 +269,29 @@ def candidates(snapshot, read_yaml):
 
 
 def decide(base, merged, plan, read_yaml):
-    old_inputs = candidate_inputs(base, read_yaml)
-    new_inputs = candidate_inputs(merged, read_yaml)
     names_changed = base.names != merged.names
-    if plan["installer_code_changed"]:
-        if names_changed or candidate_inputs(base, read_yaml, digests_only=True) != candidate_inputs(merged, read_yaml, digests_only=True):
-            raise ValueError("change installer code or workflow separately from stop hosts or candidate digests")
-    if (names_changed or old_inputs != new_inputs) and plan["minimum_changed"]:
+    if names_changed and plan["installer_code_changed"]:
+        raise ValueError("change installer code or workflow separately from stop hosts or candidate digests")
+    if names_changed and plan["minimum_changed"]:
         raise ValueError("change the installer minimum separately from stop hosts or candidate images")
 
-    # Compare all non-stop inputs before tolerating an invalid base host list.
-    # A rollback can discard a duplicate/malformed stop flag while keeping all
-    # other argv, workloads and selected ConfigMaps identical.
+    # A rollback can discard a stray stop flag while preserving every other
+    # argument, workload and selected ConfigMap. Validate the result first.
     removes_names = merged.names <= base.names and (names_changed or any(op.stop_problem for op in base.operators))
-    only_removes = removes_names and base.signature(read_yaml, without_stop=True) == merged.signature(read_yaml, without_stop=True)
-    names_exist = bool(base.names or merged.names)
-    validate(merged, read_yaml, bool(merged.names) or (names_exist and not only_removes))
-    if only_removes:
+    if removes_names and base.without_stop() == merged.without_stop():
+        validate(merged, read_yaml, bool(merged.names))
         return "only removes stop hosts", []
+
+    names_exist = bool(base.names or merged.names)
+    validate(merged, read_yaml, names_exist)
     validate(base, read_yaml, names_exist)
+    old_inputs = candidate_inputs(base, read_yaml)
+    new_inputs = candidate_inputs(merged, read_yaml)
+    if plan["installer_code_changed"] and candidate_inputs(base, read_yaml, digests_only=True) != candidate_inputs(merged, read_yaml, digests_only=True):
+        raise ValueError("change installer code or workflow separately from stop hosts or candidate digests")
+    if old_inputs != new_inputs and plan["minimum_changed"]:
+        raise ValueError("change the installer minimum separately from stop hosts or candidate images")
+
     if base.signature(read_yaml) == merged.signature(read_yaml):
         return "unchanged effective state", []
     if merged.names and (merged.names - base.names or old_inputs != new_inputs):

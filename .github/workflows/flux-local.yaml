@@ -405,8 +405,11 @@ jobs:
           input="$RUNNER_TEMP/j44-input"
           python3 -I -B "$POLICY/preflight.py" export "$BASE" "$input/base"
           python3 -I -B "$POLICY/preflight.py" export "$MERGED" "$input/merge"
+          # The Flux Local image runs as UID 1001. Give Helm a writable OCI
+          # content cache independent of the container user directory.
           docker run --rm --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
-            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
+            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null \
+            -e HELM_CONTENT_CACHE=/tmp/j44-helm-content --entrypoint python \
             -v "$input:/input:ro" -v "$POLICY:/policy:ro" "$J44_RENDERER" \
             -B /policy/render.py /input/base /input/merge /input/plan.json \
             > "$RUNNER_TEMP/j44-effective.json"

@@ -253,6 +253,14 @@ class RenderTests(unittest.TestCase):
             self.check(self.base, malformed)
         self.assertEqual(self.check(self.named, self.base), ("only removes stop hosts", []))
 
+    def test_revert_can_clear_the_last_name_with_a_malformed_base_template(self):
+        before, after = self.fixture(NAMED), self.fixture()
+        for tree in (before, after):
+            malformed = configmap()
+            malformed["data"]["templates.yaml"] = "image: ["
+            tree.put(f"{APPS}/templates/config.yaml", malformed)
+        self.assertEqual(self.check(before.snapshot(), after.snapshot()), ("only removes stop hosts", []))
+
     def test_installer_or_workflow_change_cannot_change_hosts_or_candidate_digests(self):
         policy_changed = {**PLAN, "installer_code_changed": True}
         with self.assertRaisesRegex(ValueError, "change installer code or workflow separately"):
