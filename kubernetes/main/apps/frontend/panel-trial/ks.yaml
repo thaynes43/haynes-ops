@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
 # OP1108 (epic OP1097): temporary LAN-only static host for the approved Panel MVP
-# trial page and the E0 diagnostic page. See ../README.md for the source
+# trial page and the E0 diagnostic page. See ./README.md for the source
 # provenance, the integrity check, the route and the removal steps.
 #
 # Deliberately NO spec.postBuild: the trial page carries 370 JavaScript
