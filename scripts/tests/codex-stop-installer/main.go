@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
@@ -18,6 +19,11 @@ import (
 )
 
 const probeTimeout = 15 * time.Second
+
+var (
+	errPullFailed       = errors.New("pull failed")
+	registryServerError = regexp.MustCompile(`(?m)(?:\b(?:status(?: code)?[ :]+|http/[0-9.]+[ \t]+)5[0-9]{2}\b|(?:^|:[ \t]*)5[0-9]{2}(?:[ \t][^\r\n]*)?\r?$)`)
+)
 
 type probeOutput struct {
 	buf      bytes.Buffer
@@ -46,7 +52,7 @@ func (out *pullDiagnostic) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (out *pullDiagnostic) reason() string {
+func (out *pullDiagnostic) failure(deadline error) (reason string, transient bool) {
 	message := strings.ToLower(out.prefix.String())
 	for _, cause := range []struct{ text, reason string }{
 		{"denied", "registry access denied"},
@@ -57,31 +63,70 @@ func (out *pullDiagnostic) reason() string {
 		{"manifest unknown", "registry did not find the pinned manifest"},
 		{"not found", "registry did not find the pinned manifest or a layer"},
 		{"too many requests", "registry rate limit"},
-		{"429", "registry rate limit"},
-		{"unexpected eof", "registry connection closed early"},
-		{"timeout", "registry connection timed out"},
-		{"connection reset", "registry connection was reset"},
-		{"502 bad gateway", "registry returned Bad Gateway"},
-		{"503 service unavailable", "registry service unavailable"},
 	} {
 		if strings.Contains(message, cause.text) {
-			return cause.reason
+			return cause.reason, false
 		}
 	}
-	return "Docker pull failed"
+	if errors.Is(deadline, context.DeadlineExceeded) {
+		return "Docker pull timed out", true
+	}
+	for _, cause := range []struct{ text, reason string }{
+		{"unexpected eof", "registry connection closed early"},
+		{"timeout", "registry connection timed out"},
+		{"context deadline exceeded", "registry connection timed out"},
+		{"connection reset", "registry connection was reset"},
+	} {
+		if strings.Contains(message, cause.text) {
+			return cause.reason, true
+		}
+	}
+	if registryServerError.MatchString(message) {
+		return "registry returned HTTP 5xx", true
+	}
+	return "Docker pull failed", false
+}
+
+func pullImage(ctx context.Context, imageRef string, backoff time.Duration) error {
+	const maxRetries = 3
+	for attempt := 0; ; attempt++ {
+		// A hung pull must leave time for another attempt within the overall budget.
+		attemptCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		var diagnostic pullDiagnostic
+		pull := exec.CommandContext(attemptCtx, "docker", "pull", imageRef)
+		pull.Stderr = &diagnostic
+		err := pull.Run()
+		deadline := attemptCtx.Err()
+		cancel()
+		if err == nil {
+			return nil
+		}
+		reason, transient := diagnostic.failure(deadline)
+		failure := fmt.Errorf("%w for %s: %s: %w", errPullFailed, imageRef, reason, err)
+		if !transient || attempt == maxRetries || ctx.Err() != nil {
+			return failure
+		}
+		fmt.Printf("Pull %s: %s (retry %d/%d in %s)\n", imageRef, reason, attempt+1, maxRetries, backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return errors.Join(failure, ctx.Err())
+		case <-timer.C:
+			backoff *= 2
+		}
+	}
 }
 
 // probe returns the decoded answer, a qualification refusal, or a runner error.
 // Runner failures cannot satisfy a dry evidence expectation.
 func probe(image reference.Canonical, timeout time.Duration) (answer versionAnswer, refusal, runnerError error) {
-	pullCtx, cancelPull := context.WithTimeout(context.Background(), 8*time.Minute)
-	defer cancelPull()
 	imageRef := image.String()
-	var diagnostic pullDiagnostic
-	pull := exec.CommandContext(pullCtx, "docker", "pull", imageRef)
-	pull.Stderr = &diagnostic
-	if err := pull.Run(); err != nil {
-		return answer, nil, fmt.Errorf("pull %s: %s: %w", image, diagnostic.reason(), err)
+	pullCtx, cancelPull := context.WithTimeout(context.Background(), 8*time.Minute)
+	err := pullImage(pullCtx, imageRef, time.Second)
+	cancelPull()
+	if err != nil {
+		return answer, nil, err
 	}
 	// Remove the image after container cleanup, including on probe refusal.
 	defer func() {
@@ -91,7 +136,9 @@ func probe(image reference.Canonical, timeout time.Duration) (answer versionAnsw
 			runnerError = errors.Join(runnerError, fmt.Errorf("remove probed image %s: %w", imageRef, err))
 		}
 	}()
-	volumes, err := exec.CommandContext(pullCtx, "docker", "image", "inspect",
+	inspectCtx, cancelInspect := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelInspect()
+	volumes, err := exec.CommandContext(inspectCtx, "docker", "image", "inspect",
 		"--format", "{{json .Config.Volumes}}", imageRef).Output()
 	if err != nil {
 		return answer, nil, fmt.Errorf("inspect agent image volumes: %w", err)
@@ -148,7 +195,7 @@ func versionCode(version string) string {
 	return delimiter + " " + version + " " + delimiter
 }
 
-func recordEvidence(image reference.Canonical, answer versionAnswer, minimum string, failure error) error {
+func recordEvidence(image reference.Canonical, answer versionAnswer, minimum string, refusal, runnerError error) error {
 	version, capability := "unavailable", "unverified"
 	reported := ""
 	if answer.Version != "" {
@@ -164,8 +211,13 @@ func recordEvidence(image reference.Canonical, answer versionAnswer, minimum str
 		minimum = "unset"
 	}
 	verdict := "QUALIFIED"
-	if failure != nil {
-		verdict = "REFUSED (" + failure.Error() + ")"
+	switch {
+	case errors.Is(runnerError, errPullFailed):
+		verdict = "ERROR (pull failed)"
+	case runnerError != nil:
+		verdict = "ERROR (" + runnerError.Error() + ")"
+	case refusal != nil:
+		verdict = "REFUSED (" + refusal.Error() + ")"
 	}
 
 	fmt.Printf("%s version=%s codexStopRecovery=%s minimum=%s: %s\n", image, version, capability, minimum, verdict)
@@ -193,7 +245,7 @@ func qualify(image reference.Canonical, minimum, expectedVersion string, timeout
 			refusal = errors.New("agentd version does not match the expected evidence version")
 		}
 	}
-	err := recordEvidence(image, answer, minimum, errors.Join(runnerError, refusal))
+	err := recordEvidence(image, answer, minimum, refusal, runnerError)
 	return refusal, errors.Join(runnerError, err)
 }
 

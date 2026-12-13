@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "crypto/sha512" // Exercise the SHA-256 gate with a valid alternative digest.
 	"encoding/json"
 	"errors"
@@ -40,7 +41,13 @@ func installFakeDocker(t *testing.T) fakeDocker {
 set -eu
 printf '%s\n' "$*" >> "$INSTALLER_TEST_CALLS"
 case "$1" in
-	pull) printf '%s\n' "$INSTALLER_TEST_PULL_ERROR" >&2; exit "$INSTALLER_TEST_PULL_EXIT" ;;
+	pull)
+		attempt=$(awk '$1 == "pull" { count++ } END { print count }' "$INSTALLER_TEST_CALLS")
+		if [ "$attempt" -le "$INSTALLER_TEST_FAILED_PULLS" ]; then
+			printf '%s\n' "$INSTALLER_TEST_PULL_ERROR" >&2
+			exit 1
+		fi
+		;;
 	rm|rmi) exit 0 ;;
 	image) printf '%s\n' "$INSTALLER_TEST_VOLUMES" ;;
 	run)
@@ -60,7 +67,7 @@ esac
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("INSTALLER_TEST_CALLS", fake.calls)
 	t.Setenv("INSTALLER_TEST_PULL_ERROR", "")
-	t.Setenv("INSTALLER_TEST_PULL_EXIT", "0")
+	t.Setenv("INSTALLER_TEST_FAILED_PULLS", "0")
 	t.Setenv("INSTALLER_TEST_VOLUMES", "null")
 	t.Setenv("INSTALLER_TEST_TIMEOUT", "false")
 	t.Setenv("INSTALLER_TEST_ANSWER", goodAnswer)
@@ -199,11 +206,58 @@ func TestEvidenceEnforcesExpectedVerdicts(t *testing.T) {
 
 func TestEvidenceReportsPullFailureWithoutLeakingRegistryDetails(t *testing.T) {
 	fake := installFakeDocker(t)
-	t.Setenv("INSTALLER_TEST_PULL_ERROR", "Get https://example.invalid/blob?signature=fixture: unexpected EOF")
-	t.Setenv("INSTALLER_TEST_PULL_EXIT", "1")
-	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "registry connection closed early")
+	t.Setenv("INSTALLER_TEST_PULL_ERROR", "Get https://example.invalid/blob?signature=fixture: manifest unknown")
+	t.Setenv("INSTALLER_TEST_FAILED_PULLS", "1")
+	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "registry did not find the pinned manifest")
 	if summary := readFixture(t, fake.summary); strings.Contains(summary, "signature=fixture") {
 		t.Fatalf("unexpected registry detail in summary: %s", summary)
+	}
+}
+
+func TestRegistryPullRetriesTransientFailuresOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic, failures string
+		attempts                   int
+		wantError                  bool
+	}{
+		{"connection reset", "read: connection reset by peer", "3", 4, false},
+		{"registry 5xx", "received unexpected HTTP status: 500 Internal Server Error", "1", 2, false},
+		{"registry timeout", "Get https://example.invalid/token: net/http: TLS handshake timeout", "1", 2, false},
+		{"retries exhausted", "unexpected status from GET request: 504 Gateway Timeout", "4", 4, true},
+		{"access denied", "denied: timeout contacting registry", "1", 1, true},
+		{"disk full", "write layer: no space left on device", "1", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := installFakeDocker(t)
+			t.Setenv("INSTALLER_TEST_PULL_ERROR", tc.diagnostic)
+			t.Setenv("INSTALLER_TEST_FAILED_PULLS", tc.failures)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := pullImage(ctx, fixturePin, time.Millisecond)
+			if (err != nil) != tc.wantError || (err != nil && !errors.Is(err, errPullFailed)) {
+				t.Fatalf("pullImage returned %v, want pull error: %t", err, tc.wantError)
+			}
+			if calls := readFixture(t, fake.calls); calls != strings.Repeat("pull "+fixturePin+"\n", tc.attempts) {
+				t.Fatalf("wanted %d pulls of the exact image, got:\n%s", tc.attempts, calls)
+			}
+		})
+	}
+}
+
+func TestCandidateDispatchReturnsPullErrorAndRecordsItAsError(t *testing.T) {
+	fake := installFakeDocker(t)
+	digest := "sha256:" + strings.Repeat("c", 64)
+	t.Setenv("INSTALLER_TEST_PULL_ERROR", "manifest unknown")
+	t.Setenv("INSTALLER_TEST_FAILED_PULLS", "1")
+	err := run([]string{"candidate", digest, fixtureMinimum}, probeTimeout)
+	if !errors.Is(err, errPullFailed) {
+		t.Fatalf("candidate dispatch returned %v, want a pull error", err)
+	}
+	if summary := readFixture(t, fake.summary); !strings.Contains(summary, "Result: ERROR (pull failed)\n") {
+		t.Fatalf("candidate dispatch did not record the pull error: %s", summary)
+	}
+	if calls := readFixture(t, fake.calls); calls != "pull "+agentRepository+"@"+digest+"\n" {
+		t.Fatalf("candidate dispatch proceeded after its pull failed: %s", calls)
 	}
 }
 

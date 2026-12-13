@@ -9,6 +9,7 @@ import unittest
 from preflight import DIFF_SCOPE_WORKFLOW, INSTALLER, MINIMUM, WORKFLOW
 
 PREFLIGHT = Path(__file__).resolve().with_name("preflight.py")
+FLUX_WORKFLOW = PREFLIGHT.parents[3] / WORKFLOW
 
 
 class PreflightTests(unittest.TestCase):
@@ -59,16 +60,15 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("not applicable (fast path)", result.stdout)
         self.assertEqual((self.repo / ".git/step-output").read_text(),
-                         "applicable=false\ninstaller_changed=false\n")
+                         "applicable=false\ninstaller_changed=false\nfixed_evidence_changed=false\n")
 
     def test_every_kubernetes_or_installer_edit_renders(self):
-        for path, installer_changed in (
-            ("kubernetes/main/apps/other/patch.md", False),
-            ("kubernetes/main/flux/config/flux.yaml", False),
-            ("kubernetes/shared/components/common/repos/app-template/ocirepository.yaml", False),
-            (INSTALLER + "render.py", True),
-            (WORKFLOW, True),
-            (DIFF_SCOPE_WORKFLOW, True),
+        for path, installer_changed, fixed_evidence_changed in (
+            ("kubernetes/main/apps/other/patch.md", False, False),
+            ("kubernetes/main/flux/config/flux.yaml", False, False),
+            ("kubernetes/shared/components/common/repos/app-template/ocirepository.yaml", False, False),
+            (INSTALLER + "render.py", True, True),
+            (DIFF_SCOPE_WORKFLOW, True, False),
         ):
             with self.subTest(path=path):
                 self.git("reset", "--hard", self.base)
@@ -80,6 +80,76 @@ class PreflightTests(unittest.TestCase):
                 self.assertTrue(plan["applicable"])
                 self.assertEqual(plan["installer_code_changed"], installer_changed)
                 self.assertEqual(plan["installer_changed"], installer_changed)
+                self.assertEqual(plan["fixed_evidence_changed"], fixed_evidence_changed)
+
+    def test_flux_workflow_only_uses_fixed_evidence_for_installer_steps(self):
+        workflow = FLUX_WORKFLOW.read_text()
+        self.write(WORKFLOW, workflow)
+        base = self.commit()
+        for original, fixed_evidence in (
+            ("Get Studio Release Guard Files", False),
+            ("Flux Local - Codex stop installer\n", False),
+            ("Classify installer inputs offline with base policy", True),
+        ):
+            with self.subTest(edit=original):
+                self.git("reset", "--hard", base)
+                self.assertIn(original, workflow)
+                self.write(WORKFLOW, workflow.replace(original, "Updated " + original, 1))
+                head = self.commit()
+                result = self.run_preflight(base, head, head, actions=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                enabled = str(fixed_evidence).lower()
+                output = self.repo / ".git/step-output"
+                self.assertEqual(output.read_text(),
+                                 f"applicable={enabled}\ninstaller_changed=true\nfixed_evidence_changed={enabled}\n")
+                self.assertTrue(json.loads((self.repo / ".git/plan.json").read_text())["installer_code_changed"])
+                output.unlink()
+
+        self.git("reset", "--hard", base)
+        self.write(WORKFLOW, workflow.replace("Get Studio Release Guard Files", "Updated Studio guard", 1))
+        self.write("kubernetes/main/apps/dev-env-system/configmap.yaml", "# fixture image bump\n")
+        head = self.commit()
+        result = self.run_preflight(base, head, head, actions=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.repo / ".git/step-output").read_text(),
+                         "applicable=true\ninstaller_changed=true\nfixed_evidence_changed=false\n")
+
+    def test_flux_workflow_detects_changes_to_steps_referenced_by_yaml_alias(self):
+        workflow = """jobs:
+  other:
+    steps: &shared
+      - run: echo before
+  codex-stop-installer:
+    steps: *shared
+"""
+        self.write(WORKFLOW, workflow)
+        base = self.commit()
+        self.write(WORKFLOW, workflow.replace("echo before", "echo after"))
+        head = self.commit()
+        result = self.run_preflight(base, head, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["fixed_evidence_changed"])
+
+    def test_flux_workflow_wires_offline_tests_and_fixed_probes_to_different_outputs(self):
+        import yaml
+
+        jobs = yaml.safe_load(FLUX_WORKFLOW.read_text())["jobs"]
+        installer = jobs["codex-stop-installer"]
+        self.assertEqual(installer["outputs"]["fixed-evidence-changed"],
+                         "${{ steps.preflight.outputs.fixed_evidence_changed }}")
+        dry_evidence = jobs["codex-stop-installer-evidence"]
+        installer_changed = "needs.codex-stop-installer.outputs.installer-changed == 'true'"
+        fixed_evidence_changed = "needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true'"
+        self.assertIn(installer_changed, dry_evidence["if"])
+        for fixture in ("test_preflight", "test_render", "go test"):
+            with self.subTest(fixture=fixture):
+                steps = [step for step in dry_evidence["steps"] if fixture in step.get("run", "")]
+                self.assertEqual(len(steps), 1)
+                self.assertEqual(steps[0]["if"], "${{ " + installer_changed + " }}")
+        fixed_probes = [step for step in dry_evidence["steps"] if ". evidence " in step.get("run", "")]
+        self.assertEqual(len(fixed_probes), 3)
+        for step in fixed_probes:
+            self.assertEqual(step["if"], "${{ !cancelled() && " + fixed_evidence_changed + " }}")
 
     def diff_scope_guard(self):
         import yaml
@@ -177,7 +247,9 @@ class PreflightTests(unittest.TestCase):
                            "different installer minimum file from the PR head")
         result = self.run_preflight(self.base, merge, merge)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)["minimum"], "2.118.0")
+        plan = json.loads(result.stdout)
+        self.assertEqual(plan["minimum"], "2.118.0")
+        self.assertTrue(plan["fixed_evidence_changed"])
 
     def test_existing_minimum_update_ships_alone(self):
         self.write(MINIMUM, self.floor("2.117.0"))

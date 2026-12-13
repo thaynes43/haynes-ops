@@ -362,6 +362,7 @@ jobs:
       GOMAXPROCS: "2"
     outputs:
       installer-changed: ${{ steps.preflight.outputs.installer_changed }}
+      fixed-evidence-changed: ${{ steps.preflight.outputs.fixed_evidence_changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -424,7 +425,7 @@ jobs:
     needs: codex-stop-installer
     name: Flux Local - Codex stop installer dry evidence
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: scripts/tests/codex-stop-installer
@@ -462,19 +463,19 @@ jobs:
           minimum=$(python3 -I -B preflight.py minimum HEAD)
           go run -mod=readonly -p=2 . candidate "$CANDIDATE_DIGEST" "$minimum"
       - name: Qualify the pinned 2.116.0 recovery release
-        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
         run: |
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.116.0@sha256:90115b825a397a75a1b848b600d648ed962b84e123a4a5a2352d3d16cf4fd90a \
             2.116.0 qualify 2.116.0
       - name: Verify the pinned 2.114.0 release refuses
-        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
         run: |
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \
             2.116.0 refuse
       - name: Qualify the pinned 2.116.1 recovery release
-        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.fixed-evidence-changed == 'true' }}
         run: |
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab \

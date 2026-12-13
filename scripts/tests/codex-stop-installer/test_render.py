@@ -291,11 +291,21 @@ class RenderTests(unittest.TestCase):
             self.check(self.base, self.named, policy_changed)
         with self.assertRaisesRegex(ValueError, "change installer code or workflow separately"):
             self.check(self.named, self.base, policy_changed)
-        tree = self.fixture()
-        tree.put(f"{APPS}/templates/config.yaml", configmap(rollout=OVERRIDE))
-        with self.assertRaisesRegex(ValueError, "change installer code or workflow separately"):
-            self.check(self.base, tree.snapshot(), policy_changed)
         self.assertEqual(self.check(self.named, self.named, policy_changed), ("unchanged effective state", []))
+
+    def test_workflow_edit_with_template_digest_bump_requires_names_to_refuse(self):
+        workflow_changed = {**PLAN, "installer_code_changed": True}
+        for args, before in (((), self.base), ((NAMED,), self.named)):
+            with self.subTest(names=args):
+                tree = self.fixture(*args)
+                tree.put(f"{APPS}/templates/config.yaml", configmap(rollout=OVERRIDE))
+                after = tree.snapshot()
+                if args:
+                    with self.assertRaisesRegex(ValueError, "change installer code or workflow separately"):
+                        self.check(before, after, workflow_changed)
+                else:
+                    self.assertEqual(self.check(before, after, workflow_changed),
+                                     ("not applicable (no new stop hosts or candidate image change)", []))
 
     def test_helm_post_renderer_and_operator_command_are_effective(self):
         tree = self.fixture()

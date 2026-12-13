@@ -58,9 +58,26 @@ def export_tree(revision, destination):
 
 
 def minimum_file(revision):
-    if not git("ls-tree", "-z", revision, "--", MINIMUM):
+    return read_file(revision, MINIMUM)
+
+
+def read_file(revision, path):
+    if not git("ls-tree", "-z", revision, "--", path):
         return None
-    return git("show", f"{revision}:{MINIMUM}")
+    return git("show", f"{revision}:{path}")
+
+
+def installer_workflow_steps(revision):
+    workflow = read_file(revision, WORKFLOW)
+    if not workflow:
+        return None
+    # The Ubuntu runner ships yq. Compare the committed steps, including any
+    # YAML aliases, without installing dependencies or running workflow code.
+    output = subprocess.check_output(
+        ["yq", "-o=json", "-I=0", '.jobs."codex-stop-installer".steps', "-"],
+        input=workflow,
+    )
+    return json.loads(output)
 
 
 def unique_object(pairs):
@@ -105,14 +122,20 @@ def classify(base, head, merged):
     if before_raw is not None and minimum_changed and changed != {MINIMUM}:
         raise ValueError("an installer minimum update must ship alone")
 
-    installer_code_changed = any(path in {WORKFLOW, DIFF_SCOPE_WORKFLOW} or path.startswith(INSTALLER) for path in changed)
+    installer_sources_changed = any(path.startswith(INSTALLER) for path in changed)
+    workflow_changed = WORKFLOW in changed
+    diff_scope_changed = DIFF_SCOPE_WORKFLOW in changed
+    installer_steps_changed = workflow_changed and installer_workflow_steps(base) != installer_workflow_steps(merged)
+    fixed_evidence_changed = installer_sources_changed or minimum_changed or installer_steps_changed
+    installer_code_changed = installer_sources_changed or workflow_changed or diff_scope_changed
     installer_changed = installer_code_changed or minimum_changed
     return {
-        "applicable": installer_changed or any(path.startswith("kubernetes/") for path in changed),
+        "applicable": fixed_evidence_changed or diff_scope_changed or any(path.startswith("kubernetes/") for path in changed),
         "minimum": minimum,
         "minimum_changed": minimum_changed,
         "installer_changed": installer_changed,
         "installer_code_changed": installer_code_changed,
+        "fixed_evidence_changed": fixed_evidence_changed,
     }
 
 
@@ -142,7 +165,7 @@ def main():
         else:
             Path(os.environ["J44_PLAN"]).write_text(json.dumps(plan))
             with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-                for field in ("applicable", "installer_changed"):
+                for field in ("applicable", "installer_changed", "fixed_evidence_changed"):
                     print(f"{field}={str(plan[field]).lower()}", file=output)
             if not plan["applicable"]:
                 print("Codex stop installer: not applicable (fast path)")

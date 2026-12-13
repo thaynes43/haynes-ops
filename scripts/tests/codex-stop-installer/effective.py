@@ -338,7 +338,8 @@ def decide(base, merged, plan, read_yaml):
 
     old_inputs = candidate_inputs(base, read_yaml)
     new_inputs = candidate_inputs(merged, read_yaml)
-    if plan["installer_code_changed"] and candidate_inputs(base, read_yaml, digests_only=True) != candidate_inputs(merged, read_yaml, digests_only=True):
+    if (names_exist and plan["installer_code_changed"]
+            and candidate_inputs(base, read_yaml, digests_only=True) != candidate_inputs(merged, read_yaml, digests_only=True)):
         raise ValueError("change installer code or workflow separately from stop hosts or candidate digests")
     if old_inputs != new_inputs and plan["minimum_changed"]:
         raise ValueError("change the installer minimum separately from stop hosts or candidate images")
