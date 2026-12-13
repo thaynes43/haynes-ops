@@ -657,10 +657,17 @@ spec:
               # OP937 adds the opt-in Claude auth history show view. Keeper stays sha-1ae9c7c.
               # Rollback operator alone to sha-298841e@sha256:a1903731023f6c7277e68577ba6c4125a5320aea6e216c41d2661e7587060ba9
               # with all current args. The ledger and any reservations persist. That pin ignores them.
-              # Current pin: dev-env 2.114.0 (90aa1618, OP858 A1), with explicit gpt-6.3-astra admission (OP1088), Codex 0.177.3 in the agent image, the OP831 lead warning and OP1009 keeper fix code. Keeper stays on sha-b113a50. The two OP945 rollout and rollback notes below refer to the previous pin.
+              # Previous pin: dev-env 2.114.0 (90aa1618, OP858 A1), with explicit gpt-6.3-astra admission (OP1088), Codex 0.177.3 in the agent image, the OP831 lead warning and OP1009 keeper fix code. Keeper stays on sha-b113a50. The two OP945 rollout and rollback notes below refer to the previous pin.
               # Operator, broker and keeper move together to this image (OP945, Tom 2026-11-21). The older notes above describe earlier pins.
               # Rollback target for the operator alone: sha-c2908cb@sha256:aa9ca63ceb6295b930db041ed76e6b45f2323212843c9b23c0fc38c951c2bb9e, with all current args.
-              tag: sha-90aa161@sha256:be4ff3c49fcf4f2ab88d902e8704bb7c0fb72aaedcfdd13511724fea9d542eb9
+              # Current pin: dev-env 2.116.1 (bc83f456, OP858 Route B; publish.yml run 49143299218 signed and
+              # verified this digest). It adds OP877 DESIGN-068 slices A-E (refused-stop recovery), all inactive
+              # while --codex-remote-stop-hosts stays unset, the High coordinator pair (dev-env#1303) and the
+              # explicit Astra effort allowlist (#1314, #1316). The AgentSession CRD copy (#5250) was applied first.
+              # No flag changes here. Keeper and broker stay on sha-b113a50.
+              # Rollback target for the operator alone: sha-90aa161@sha256:be4ff3c49fcf4f2ab88d902e8704bb7c0fb72aaedcfdd13511724fea9d542eb9
+              # (2.114.0), with all current args, only while no Session carries a Codex stop record.
+              tag: sha-bc83f45@sha256:55b5647e7742e96022a79545c32d5e5be54d2c9391ef4d58d491a8fee300dac6
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
