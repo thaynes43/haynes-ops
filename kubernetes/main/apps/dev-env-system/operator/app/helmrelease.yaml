@@ -914,7 +914,15 @@ spec:
               # thread from being started on it. The other three are sessions no agent touches
               # (they are not Codex hosts; listed so the rule is in one place). Add a host here
               # before it is used for work that must not be shared.
-              - '--codex-host-hands-off=haynes-ops-1109-115326,dev-env-1027-111645,dev-env-1104-010332,dev-env-1027-010058'
+              # dev-env-codex-coordinator-2 (OP858 Route B, DESIGN-067 section 4) is listed so selection
+              # never offers Tom's named workbench coordinator host.
+              - '--codex-host-hands-off=haynes-ops-1109-115326,dev-env-1027-111645,dev-env-1104-010332,dev-env-1027-010058,dev-env-codex-coordinator-2'
+              # OP858 Route B (DESIGN-067 slice a, dev-env#1156; Tom approved "Launch now with recovery
+              # off", OP858 comment 12035, 2026-12-13): the one Codex remote host allowed on the
+              # workbench account. Its GitOps Session is ../../codex-coordinator-host. It is NOT in
+              # --codex-remote-stop-hosts (unset): OP877 recovery stays off for it until a separate
+              # decision. Rollback: suspend the host and remove its app first, then this line.
+              - '--codex-workbench-hosts=dev-env-codex-coordinator-2'
               # OP497: GET /v1/portal/question-audit, one page of question and reply metadata for
               # project dev-env and one live session. No question text. Requires the portal reader,
               # durable inbox and inbox questions above, and every project here must already be in
