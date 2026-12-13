@@ -19,5 +19,6 @@ resources:
   - ./sigoalumni/ks.yaml
   - ./outline/ks.yaml
   - ./haynes-quest/ks.yaml
+  - ./panel-trial/ks.yaml
   - ./openproject/pki/ks.yaml
   - ./openproject/ks.yaml

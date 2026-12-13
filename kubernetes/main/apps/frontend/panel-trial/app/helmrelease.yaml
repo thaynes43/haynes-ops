@@ -1,0 +1,120 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# OP1108: a stateless, unprivileged nginx serving two static pages from a
+# ConfigMap. No Secret, no ServiceAccount token, no backend, no egress.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app panel-trial
+spec:
+  interval: 30m
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  maxHistory: 2
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      strategy: rollback
+      retries: 3
+  uninstall:
+    keepHistory: false
+  values:
+    controllers:
+      main:
+        replicas: 1
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image:
+              # Same image and tag as frontend/haynesnetwork-mcp-hop, pinned to
+              # the multi-arch index digest. Runs as uid 101 on :8080.
+              repository: docker.io/nginxinc/nginx-unprivileged
+              tag: 1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+              pullPolicy: IfNotPresent
+            # Bypass the image entrypoint scripts (envsubst templates and the
+            # IPv6 default.conf rewrite): nothing is templated at runtime.
+            command: ["nginx", "-g", "daemon off;"]
+            probes:
+              # Probe a served page so no extra health path is exposed.
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /index.html
+                    port: 8080
+                  initialDelaySeconds: 2
+                  periodSeconds: 30
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /index.html
+                    port: 8080
+                  periodSeconds: 10
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+            resources:
+              requests:
+                cpu: 5m
+                memory: 16Mi
+              limits:
+                cpu: 100m
+                memory: 64Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 8080
+    persistence:
+      site:
+        type: configMap
+        name: panel-trial-site
+        globalMounts:
+          - path: /srv/panel-trial
+            readOnly: true
+      nginx-conf:
+        type: configMap
+        name: panel-trial-nginx
+        globalMounts:
+          - path: /etc/nginx/nginx.conf
+            subPath: nginx.conf
+            readOnly: true
+      # Scratch for the pid file and temp paths only; holds no state. The
+      # cache mount matches haynesnetwork-mcp-hop, though nginx.conf moves
+      # every temp path to /tmp.
+      nginx-cache:
+        type: emptyDir
+        medium: Memory
+        sizeLimit: 8Mi
+        globalMounts:
+          - path: /var/cache/nginx
+      tmp:
+        type: emptyDir
+        medium: Memory
+        sizeLimit: 8Mi
+        globalMounts:
+          - path: /tmp

@@ -1,0 +1,40 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+# OP1108: byte-exact copies of two files from the public synthetic source
+# thaynes43/hass-sandbox at commit dc5efc5457fa7460e971d9d8bf181c09da007990:
+#
+#   site/index.html  <- panel/trial/index.html
+#     sha256 d04a5f7850782c103501ff4a53f7f1b311eb2d3c2c59b63a9fb5b487b943ca91
+#   site/probe.html  <- panel/probe/index.html
+#     sha256 de993dfb8f5914c1eba027fa91f420ee6d7ca24c7f1eed0b2137bf4f9d78eba4
+#
+# Integrity check: ../verify.sh (in-repo bytes, the upstream raw files at that
+# commit, and the bytes decoded back out of the rendered ConfigMap).
+# Never edit or template these files. To change them, replace them with new
+# approved upstream bytes and update site/SHA256SUMS and the digests above.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./helmrelease.yaml
+  - ./ingressroute.yaml
+  - ./networkpolicy.yaml
+  - ./gatus.yaml
+generatorOptions:
+  # The HelmRelease mounts these by name; Reloader rolls the pod on a change.
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: panel-trial-site
+    files:
+      - index.html=./site/index.html
+      - probe.html=./site/probe.html
+    options:
+      annotations:
+        # The trial page's `${...}` JavaScript template literals must reach
+        # the browser unchanged.
+        kustomize.toolkit.fluxcd.io/substitute: disabled
+  - name: panel-trial-nginx
+    files:
+      - nginx.conf=./nginx.conf
+    options:
+      annotations:
+        kustomize.toolkit.fluxcd.io/substitute: disabled
