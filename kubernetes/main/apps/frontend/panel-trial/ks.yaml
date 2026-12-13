@@ -4,7 +4,7 @@
 # trial page and the E0 diagnostic page. See ../README.md for the source
 # provenance, the integrity check, the route and the removal steps.
 #
-# Deliberately NO spec.postBuild: the trial page carries 189 JavaScript
+# Deliberately NO spec.postBuild: the trial page carries 370 JavaScript
 # template literals (`${...}`) that Flux variable substitution would rewrite.
 # The site ConfigMap also carries kustomize.toolkit.fluxcd.io/substitute:
 # disabled in case a postBuild block is ever added here.
