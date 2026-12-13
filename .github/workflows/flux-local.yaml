@@ -10,6 +10,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      candidate_digest:
+        description: "Agent digest in ghcr.io/thaynes43/dev-env (sha256:<64 lowercase hex digits>)"
+        required: true
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
@@ -449,13 +454,21 @@ jobs:
             -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
             -v "$PWD:/tests:ro" -w /tests "$J44_RENDERER" -B -m unittest -v test_render
           go test -mod=readonly -p=2 -v ./...
+      - name: Probe the requested agent digest against the configured minimum
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+        run: |
+          minimum=$(python3 -I -B preflight.py minimum HEAD)
+          go run -mod=readonly -p=2 . candidate "$CANDIDATE_DIGEST" "$minimum"
       - name: Qualify the pinned 2.116.0 recovery release
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
         run: |
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.116.0@sha256:90115b825a397a75a1b848b600d648ed962b84e123a4a5a2352d3d16cf4fd90a \
             2.116.0 qualify 2.116.0
       - name: Verify the pinned 2.114.0 release refuses
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
         run: |
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \

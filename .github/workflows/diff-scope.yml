@@ -14,6 +14,8 @@
 # the shepherd App (haynes-ops-bot[bot]). The independent J44 workflow guard
 # applies to every author. Both load their policy from the base commit. This
 # workflow is outside the bot's permissions because it lacks Workflows scope.
+# A PR touching both flux-local.yaml and kubernetes/ can fail Diff Scope because
+# the base installer independently checks the deployment impact of a workflow edit.
 name: Diff Scope
 
 on:
@@ -63,7 +65,7 @@ jobs:
             exit 0
           fi
           bash "$policy/render.sh" "$base" "$merged" "$root/input" > "$root/result.json"
-          jq -er '.verdict' "$root/result.json"
+          jq -er '.verdict | strings | select(length > 0)' "$root/result.json"
 
       - name: Fetch base branch
         run: git fetch --no-tags origin "+refs/heads/${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"

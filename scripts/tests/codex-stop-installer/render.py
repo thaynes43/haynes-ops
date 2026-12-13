@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import chdir
+from contextlib import chdir, contextmanager
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -39,7 +39,10 @@ class UniqueKeys(SafeLoader):
 
 
 def read_templates(data):
-    return yaml.load(data, Loader=UniqueKeys)
+    try:
+        return yaml.load(data, Loader=UniqueKeys)
+    except yaml.YAMLError:
+        raise ValueError("invalid rendered templates.yaml") from None
 
 
 def document_objects(doc):
@@ -154,18 +157,38 @@ def validate_git_source(spec):
         raise ValueError("cannot resolve the local Flux Git artifact from the committed Kubernetes tree")
 
 
-async def render(root, helm_cache, cache_root, artifacts):
+@contextmanager
+def record_failure(snapshot, phase):
+    try:
+        yield
+    except Exception as err:
+        snapshot.issues.append(f"{phase}: {safe_reason(err)}")
+
+
+class PartialBuilder(git_repo.CachableBuilder):
+    """Keep discovering other Flux owners if one Kustomization fails to build."""
+
+    def __init__(self, snapshot):
+        super().__init__()
+        self.snapshot = snapshot
+
+    async def build(self, definition, path):
+        with record_failure(self.snapshot, f"Kustomization {definition.namespace}/{definition.name}"):
+            return await super().build(definition, path)
+        return kustomize.Kustomize([kustomize.Stash(b"")])
+
+
+async def render(root, helm_cache, cache_root, artifacts, snapshot):
     query = git_repo.ResourceSelector(path=git_repo.PathSelector(path=root / FLUX_PATH))
     query.kustomization.namespace = query.helm_release.namespace = None
     query.kustomization.skip_secrets = True
     query.kustomization.skip_crds = True
     helm_visitor = HelmVisitor()
-    snapshot = Snapshot()
     rendered_kustomizations = set()
     kustomizations, releases, sources, settings = {}, {}, {}, {}
 
     async def collect_kustomization(_path, ks, cmd):
-        owner = (ks.namespace, ks.name)
+        owner = ("Kustomization", ks.namespace, ks.name)
         rendered_kustomizations.add(owner)
         for doc in documents(await cmd.run()):
             kind = doc.get("kind")
@@ -175,14 +198,17 @@ async def render(root, helm_cache, cache_root, artifacts):
                 if identity in kustomizations:
                     raise ValueError("duplicate rendered Flux Kustomization")
                 kustomizations[identity] = doc
+                child = ("Kustomization", *identity)
+                snapshot.owners[child] = (None if child == owner else owner, doc["spec"].get("suspend", False))
             elif kind == "HelmRelease" and api_version.startswith("helm.toolkit.fluxcd.io/"):
                 identity = key(doc, ks.target_namespace or "default")
                 if identity in releases:
                     raise ValueError("duplicate rendered HelmRelease")
                 spec = doc["spec"]
                 if spec.get("kubeConfig"):
-                    raise ValueError("cannot render a remote HelmRelease")
+                    snapshot.issues.append(f"HelmRelease {identity[0]}/{identity[1]}: cannot render a remote HelmRelease")
                 releases[identity] = owner, spec
+                snapshot.owners[("HelmRelease", *identity)] = (owner, spec.get("suspend", False))
             elif kind in {"GitRepository", "OCIRepository"} and api_version.startswith("source.toolkit.fluxcd.io/"):
                 identity = (kind, *key(doc, ks.target_namespace or "default"))
                 if identity in sources and sources[identity] != doc["spec"]:
@@ -191,42 +217,50 @@ async def render(root, helm_cache, cache_root, artifacts):
             else:
                 if kind == "ConfigMap":
                     settings.setdefault(key(doc, ks.target_namespace or "default"), []).append((owner, doc.get("data") or {}))
-                snapshot.add(doc, owner)
+                snapshot.add(doc, owner, ks.target_namespace or "default")
 
     query.kustomization.visitor = git_repo.ResourceVisitor(func=collect_kustomization)
     query.helm_repo.visitor = query.oci_repo.visitor = helm_visitor.repo_visitor()
     query.helm_release.visitor = helm_visitor.release_visitor()
-    await git_repo.build_manifest(selector=query)
-    validate_git_source(sources.get(LOCAL_SOURCE, {}))
+    with record_failure(snapshot, "Flux discovery"):
+        await git_repo.build_manifest(selector=query, builder=PartialBuilder(snapshot))
+    with record_failure(snapshot, "Flux Git source"):
+        validate_git_source(sources.get(LOCAL_SOURCE, {}))
+
     for identity, doc in kustomizations.items():
-        spec = doc["spec"]
-        source = spec["sourceRef"]
-        ref = (source["kind"], source.get("namespace", identity[0]), source["name"])
-        if spec.get("kubeConfig"):
-            raise ValueError("cannot render a remote Flux Kustomization")
-        if ref == LOCAL_SOURCE and identity in rendered_kustomizations:
-            continue
-        if ref != BOOTSTRAP_SOURCE or ref not in sources:
-            raise ValueError(f"cannot resolve rendered Flux Kustomization {identity[0]}/{identity[1]}")
-        text = await bootstrap(doc, sources[ref], cache_root, artifacts)
-        for obj in documents(text):
-            if obj.get("kind") in {"Kustomization", "HelmRelease"}:
-                raise ValueError("nested Flux resource in bootstrap artifact")
-            snapshot.add(obj, identity)
+        owner = ("Kustomization", *identity)
+        with record_failure(snapshot, f"Kustomization {identity[0]}/{identity[1]}"):
+            spec = doc["spec"]
+            source = spec["sourceRef"]
+            ref = (source["kind"], source.get("namespace", identity[0]), source["name"])
+            if spec.get("kubeConfig"):
+                raise ValueError("cannot render a remote Flux Kustomization")
+            if ref == LOCAL_SOURCE and owner in rendered_kustomizations:
+                continue
+            if ref != BOOTSTRAP_SOURCE or ref not in sources:
+                raise ValueError("cannot resolve rendered Flux Kustomization")
+            text = await bootstrap(doc, sources[ref], cache_root, artifacts)
+            for obj in documents(text):
+                if obj.get("kind") in {"Kustomization", "HelmRelease"}:
+                    raise ValueError("nested Flux resource in bootstrap artifact")
+                snapshot.add(obj, owner)
 
     async def collect_release(release):
         identity = (release.namespace, release.name)
         expanded.add(identity)
         owner, spec = releases[identity]
-        for ref in spec.get("valuesFrom", []):
-            if ref.get("kind") != "ConfigMap" or ref.get("targetPath"):
-                raise ValueError("cannot resolve a Secret-backed or targetPath Helm values reference")
-            matches = settings.get((release.namespace, ref["name"]), [])
-            if not matches and ref.get("optional"):
-                continue
-            if (len(matches) != 1 or matches[0][0] != owner
-                    or ref.get("valuesKey", "values.yaml") not in matches[0][1]):
-                raise ValueError("cannot resolve a referenced Helm values ConfigMap in its Flux render")
+        # Record incomplete values, then attempt the chart anyway to discover
+        # names already explicit in its render. Never qualify a partial render.
+        with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]}"):
+            for ref in spec.get("valuesFrom", []):
+                if ref.get("kind") != "ConfigMap" or ref.get("targetPath"):
+                    raise ValueError("cannot resolve a Secret-backed or targetPath Helm values reference")
+                matches = settings.get((release.namespace, ref["name"]), [])
+                if not matches and ref.get("optional"):
+                    continue
+                if (len(matches) != 1 or matches[0][0] != owner
+                        or ref.get("valuesKey", "values.yaml") not in matches[0][1]):
+                    raise ValueError("cannot resolve a referenced Helm values ConfigMap in its Flux render")
         chart = release.chart
         if chart.repo_kind == "GitRepository" and (chart.repo_kind, chart.repo_namespace, chart.repo_name) != LOCAL_SOURCE:
             raise ValueError("cannot resolve a Helm chart from another Git artifact")
@@ -238,10 +272,11 @@ async def render(root, helm_cache, cache_root, artifacts):
         if len(actual_name) > 53:
             actual_name = f"{actual_name[:40]}-{sha256(actual_name.encode()).hexdigest()[:12]}"
         cmd = await charts.template(replace(release, name=actual_name), options)
-        try:
-            text = await post_render(await cmd.run(), spec)
-        except Exception as err:
-            raise ValueError(f"HelmRelease {release.namespace}/{release.name}: {safe_reason(err)}") from None
+        text = await cmd.run()
+        # Keep names from the chart if a post-renderer fails. The recorded
+        # failure prevents qualification whenever a name was discovered.
+        with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]} post-render"):
+            text = await post_render(text, spec)
         for doc in documents(text):
             if doc.get("kind") in {"HelmRelease", "Kustomization"} and "/" in doc.get("apiVersion", ""):
                 api_version = doc["apiVersion"]
@@ -254,14 +289,15 @@ async def render(root, helm_cache, cache_root, artifacts):
     with tempfile.TemporaryDirectory(prefix="j44-helm-") as directory, helm.empty_registry_config_file():
         charts = helm.Helm(Path(directory), helm_cache)
         charts.add_repos(helm_visitor.active_repos)
-        await charts.update()
+        with record_failure(snapshot, "Helm repository update"):
+            await charts.update()
         for release in helm_visitor.releases:
-            await collect_release(release)
+            with record_failure(snapshot, f"HelmRelease {release.namespace}/{release.name}"):
+                await collect_release(release)
     if expanded != set(releases):
-        raise ValueError("not every rendered HelmRelease was inflated")
+        snapshot.issues.append("not every rendered HelmRelease was inflated")
     if not rendered_kustomizations:
-        raise ValueError("Flux render produced no Kustomizations")
-    return snapshot
+        snapshot.issues.append("Flux render produced no Kustomizations")
 
 
 async def compare(base, merge, plan):
@@ -273,14 +309,15 @@ async def compare(base, merge, plan):
         snapshots = []
         for label, tree in (("base", base), ("merge", merge)):
             root = cache / label
-            shutil.copytree(tree, root, symlinks=True)
-            try:
+            snapshot = Snapshot()
+            snapshots.append(snapshot)
+            with record_failure(snapshot, "snapshot"):
+                shutil.copytree(tree, root, symlinks=True)
                 await checked_output(["git", "init", "-q", root])
                 # Flux Local resolves Git-sourced charts relative to cwd.
                 with chdir(root):
-                    snapshots.append(await render(root, cache, cache, artifacts))
-            except Exception as err:
-                raise ValueError(f"{label} render failed: {safe_reason(err)}") from None
+                    await render(root, cache, cache, artifacts, snapshot)
+            snapshot.issues = [f"{label} render failed: {issue}" for issue in snapshot.issues]
         verdict, images = decide(*snapshots, plan, read_templates)
         return {"verdict": verdict, "images": images, "minimum": plan["minimum"]}
 

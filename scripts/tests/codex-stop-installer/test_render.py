@@ -6,11 +6,12 @@ import subprocess
 import tempfile
 import unittest
 from contextlib import chdir
+from unittest.mock import patch
 
 import yaml
 from flux_local import command
 
-from effective import AGENT_IMAGE, OPERATOR, OPERATOR_IMAGE, decide
+from effective import AGENT_IMAGE, OPERATOR, OPERATOR_IMAGE, Snapshot, decide
 from render import BOOTSTRAP_URL, compare, documents, read_templates, render
 
 KUSTOMIZE = "kustomize.config.k8s.io/v1beta1"
@@ -44,12 +45,12 @@ def configmap(name="dev-env-templates", namespace=NAMESPACE, image=PRIMARY, roll
     })})
 
 
-def chart_release(*args, command=None, env=()):
+def chart_release(*args, command=None, env=(), image=OPERATOR_IMAGE + ":fixture"):
     spec = {
         "chart": {"spec": {"chart": "./kubernetes/chart", "sourceRef": {
             "kind": "GitRepository", "name": "haynes-ops", "namespace": "flux-system",
         }}},
-        "values": {"args": list(args), "command": command or [], "env": list(env)},
+        "values": {"args": list(args), "command": command or [], "env": list(env), "image": image},
     }
     return obj(RELEASE, "HelmRelease", "dev-env-operator", spec=spec)
 
@@ -113,7 +114,7 @@ spec:
     spec:
       containers:
         - name: operator
-          image: ghcr.io/thaynes43/dev-env-operator:fixture
+          image: {{ .Values.image | quote }}
           command: {{ .Values.command | toJson }}
           args: {{ .Values.args | toJson }}
           env: {{ .Values.env | toJson }}
@@ -142,7 +143,9 @@ spec:
         command._SEM = asyncio.Semaphore(2)
         with tempfile.TemporaryDirectory() as dirname, chdir(self.root):
             cache = Path(dirname)
-            return asyncio.run(render(self.root, cache, cache, self.artifacts))
+            snapshot = Snapshot()
+            asyncio.run(render(self.root, cache, cache, self.artifacts, snapshot))
+            return snapshot
 
 
 class RenderTests(unittest.TestCase):
@@ -167,13 +170,18 @@ class RenderTests(unittest.TestCase):
             ("$(A)$(B)", {"A": "--codex-remote-", "B": "stop-hosts=fixture-host"}),
             ("--codex-remote-$(X)", {"X": "stop-hosts=fixture-host"}),
             ("--templates-$(X)=other", {"X": "name"}),
+            ("--templates-name=${TEMPLATES}", {}),
             (f"{STOP}=$(HOST)", {"HOST": "fixture-host"}),
         ):
             with self.subTest(value=value):
                 env = [{"name": name, "value": payload} for name, payload in variables.items()]
                 rendered = self.fixture(value, env=env).snapshot()
                 with self.assertRaisesRegex(ValueError, "environment expansion"):
-                    self.check(self.base, rendered)
+                    self.check(self.named, rendered)
+                if not rendered.names:
+                    verdict, images = self.check(self.base, rendered)
+                    self.assertIn("warning:", verdict)
+                    self.assertEqual(images, [])
 
     def test_patches_render_from_escaped_lines_markdown_and_utf16(self):
         target = {"kind": "HelmRelease", "name": "dev-env-operator"}
@@ -206,19 +214,28 @@ class RenderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     self.check(self.named, tree.snapshot())
 
-    def test_each_agent_image_flag_probes_all_distinct_resulting_digests(self):
-        for flag in ("codex-rc-agent-image", "remote-pilot-agent-image", "pilot-agent-image",
-                     "coordinator-instruction-agent-image", "future-image-flag"):
+    def test_codex_override_without_provably_unnamed_target_is_qualified(self):
+        merged = self.fixture(NAMED, "--codex-rc-agent-image", OVERRIDE).snapshot()
+        self.assertEqual(self.check(self.named, merged), ("qualify candidate digests", [PRIMARY, ROLLOUT, OVERRIDE]))
+        self.assertEqual(self.check(self.base, merged)[1], [PRIMARY, ROLLOUT, OVERRIDE])
+
+    def test_excluded_agent_image_flags_do_not_trigger_probes_or_require_pins(self):
+        for flag in ("pilot-agent-image", "task-pilot-agent-image", "remote-pilot-agent-image",
+                     "coordinator-instruction-agent-image", "task-budget-worker-image", "future-image-flag"):
             with self.subTest(flag=flag):
-                merged = self.fixture(NAMED, f"--{flag}", OVERRIDE).snapshot()
-                self.assertEqual(self.check(self.named, merged), ("qualify candidate digests", [PRIMARY, ROLLOUT, OVERRIDE]))
+                created = self.fixture(NAMED, f"--{flag}", OVERRIDE).snapshot()
+                self.assertEqual(self.check(self.base, created)[1], [PRIMARY, ROLLOUT])
+                self.assertEqual(self.check(self.named, created)[1], [])
+        unpinned = self.fixture(NAMED, "--pilot-agent-image=registry.example.com/agent:latest").snapshot()
+        self.assertEqual(self.check(self.base, unpinned)[1], [PRIMARY, ROLLOUT])
 
     def test_exact_other_codex_rc_target_is_excluded_and_retargeting_qualifies(self):
         pin = f"--codex-rc-agent-image={OVERRIDE}"
         uid = "11111111-2222-3333-4444-555555555555"
         other = self.fixture(NAMED, pin, f"--codex-rc-agent-session=somewhere-else/{uid}").snapshot()
         named = self.fixture(NAMED, pin, f"--codex-rc-agent-session=fixture-host/{uid}").snapshot()
-        self.assertEqual(self.check(self.named, other)[1], [PRIMARY, ROLLOUT])
+        self.assertEqual(self.check(self.base, other)[1], [PRIMARY, ROLLOUT])
+        self.assertEqual(self.check(self.named, other)[1], [])
         self.assertEqual(self.check(other, named)[1], [PRIMARY, ROLLOUT, OVERRIDE])
 
     def test_duplicate_templates_configmap_from_a_second_flux_owner_refuses(self):
@@ -253,6 +270,13 @@ class RenderTests(unittest.TestCase):
             self.check(self.base, malformed)
         self.assertEqual(self.check(self.named, self.base), ("only removes stop hosts", []))
 
+    def test_rollback_must_validate_malformed_remaining_hosts(self):
+        before = self.fixture(f"{NAMED},other-host").snapshot()
+        after = self.fixture(NAMED, NAMED).snapshot()
+        self.assertEqual(before.without_stop(), after.without_stop())
+        with self.assertRaisesRegex(ValueError, "repeats the Codex remote stop host flag"):
+            self.check(before, after)
+
     def test_revert_can_clear_the_last_name_with_a_malformed_base_template(self):
         before, after = self.fixture(NAMED), self.fixture()
         for tree in (before, after):
@@ -284,21 +308,106 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(self.check(self.base, tree.snapshot())[1], [PRIMARY, ROLLOUT])
         direct = self.fixture(command=[OPERATOR, NAMED]).snapshot()
         self.assertEqual(self.check(self.base, direct)[1], [PRIMARY, ROLLOUT])
-        with self.assertRaisesRegex(ValueError, "cannot resolve the rendered operator executable"):
-            self.check(self.base, self.fixture(command=["/bin/sh", "-c", f"operator {NAMED}"]).snapshot())
 
-    def test_unresolved_helm_values_refuses_instead_of_using_partial_argv(self):
+    def test_unresolved_helm_values_refuse_only_with_names(self):
         for ref, reason in (
             ({"kind": "ConfigMap", "name": "missing"}, "referenced Helm values ConfigMap"),
             ({"kind": "ConfigMap", "name": "other", "targetPath": "args"}, "targetPath"),
+            ({"kind": "Secret", "name": "fixture-credentials"}, "Secret-backed"),
         ):
             with self.subTest(ref=ref):
                 tree = self.fixture()
-                release = chart_release()
+                release = chart_release(image="ghcr.io/example/unrelated:1")
+                release["metadata"]["name"] = "unrelated"
                 release["spec"]["valuesFrom"] = [ref]
-                tree.put(f"{APPS}/operator/release.yaml", release)
+                tree.extra_owner(release)
+                rendered = tree.snapshot()
+                verdict, images = self.check(self.base, rendered)
+                self.assertIn("warning:", verdict)
+                self.assertIn(reason, verdict)
+                self.assertEqual(images, [])
                 with self.assertRaisesRegex(ValueError, reason):
-                    tree.snapshot()
+                    self.check(self.named, rendered)
+
+    def test_secret_values_on_named_operator_refuse_even_if_other_side_has_no_names(self):
+        tree = self.fixture()
+        release = chart_release(NAMED)
+        release["spec"]["valuesFrom"] = [{"kind": "Secret", "name": "fixture-credentials", "optional": True}]
+        tree.put(f"{APPS}/operator/release.yaml", release)
+        with self.assertRaisesRegex(ValueError, "Secret-backed"):
+            self.check(self.base, tree.snapshot())
+
+    def test_helm_post_render_failure_preserves_names_discovered_in_chart(self):
+        for args in ((), (NAMED,)):
+            with self.subTest(args=args):
+                tree = self.fixture()
+                release = chart_release(*args)
+                release["spec"]["postRenderers"] = [{"unsupported": {}}]
+                tree.put(f"{APPS}/operator/release.yaml", release)
+                rendered = tree.snapshot()
+                if args:
+                    with self.assertRaisesRegex(ValueError, "unsupported HelmRelease postRenderer"):
+                        self.check(self.base, rendered)
+                else:
+                    self.assertIn("warning:", self.check(self.base, rendered)[0])
+
+    def test_keeper_broker_and_agent_run_cronjob_do_not_count_as_operators(self):
+        keeper = deployment("keeper", "$(POD_NAME)", NAMED, command=["/usr/local/bin/dev-env-keeper"])
+        broker = deployment("broker", "broker", "$(POD_NAME)", NAMED)
+        worker = deployment("worker", "$(POD_NAME)", NAMED, command=["/usr/local/bin/agent-run"])
+        cron = obj("batch/v1", "CronJob", "agent-run", spec={
+            "schedule": "0 0 * * *", "jobTemplate": {"spec": worker["spec"]},
+        })
+        for args, before in (((), self.base), ((NAMED,), self.named)):
+            for doc in (keeper, broker, cron):
+                with self.subTest(args=args, kind=doc["kind"], name=doc["metadata"]["name"]):
+                    tree = self.fixture(*args)
+                    tree.extra_owner(doc)
+                    self.assertEqual(self.check(before, tree.snapshot()), ("unchanged effective state", []))
+
+    def test_operator_repository_normalizes_registry_and_refuses_forks(self):
+        for repository, supported in (
+            ("GHCR.IO/thaynes43/dev-env-operator", True),
+            ("GHCR.IO:443/thaynes43/dev-env-operator", True),
+            ("ghcr.io/other/dev-env-operator", False),
+            ("REGISTRY.EXAMPLE:8443/thaynes43/dev-env-operator", False),
+        ):
+            with self.subTest(repository=repository):
+                merged = self.fixture(NAMED, image=f"{repository}:fixture").snapshot()
+                self.assertEqual(merged.names, {"fixture-host"})
+                if supported:
+                    self.assertEqual(self.check(self.base, merged)[1], [PRIMARY, ROLLOUT])
+                else:
+                    with self.assertRaisesRegex(ValueError, "operator-mode container must use"):
+                        self.check(self.base, merged)
+
+    def test_suspend_toggles_on_operator_and_templates_ownership_chain(self):
+        for path in (f"{ROOT}/cluster.yaml", f"{ROOT}/apps.yaml", f"{APPS}/operator.yaml",
+                     f"{APPS}/templates.yaml", f"{APPS}/operator/release.yaml"):
+            with self.subTest(path=path):
+                tree = self.fixture(NAMED)
+                doc = yaml.safe_load((tree.root / path).read_text())
+                doc["spec"]["suspend"] = True
+                tree.put(path, doc)
+                suspended = tree.snapshot()
+                for before, after in ((self.named, suspended), (suspended, self.named)):
+                    with self.assertRaisesRegex(ValueError, "changes spec.suspend"):
+                        self.check(before, after)
+
+    def test_suspend_toggles_pass_without_names_or_outside_the_ownership_chain(self):
+        tree = self.fixture()
+        path = f"{APPS}/operator/release.yaml"
+        release = chart_release()
+        release["spec"]["suspend"] = True
+        tree.put(path, release)
+        self.assertEqual(self.check(self.base, tree.snapshot()), ("unchanged effective state", []))
+        tree = self.fixture(NAMED)
+        tree.extra_owner(deployment("keeper", command=["/usr/local/bin/dev-env-keeper"]))
+        path = f"{APPS}/another.yaml"
+        other = yaml.safe_load((tree.root / path).read_text())
+        other["spec"]["suspend"] = True
+        tree.put(path, other)
+        self.assertEqual(self.check(self.named, tree.snapshot()), ("unchanged effective state", []))
 
     def test_nested_manifest_lists_preserve_every_configmap(self):
         wrapped = {"apiVersion": "v1", "kind": "List", "items": [
@@ -321,7 +430,7 @@ class RenderTests(unittest.TestCase):
             "ignore": "/*\n!/kubernetes\n",
         }))
         with self.assertRaisesRegex(ValueError, "cannot resolve the local Flux Git artifact"):
-            tree.snapshot()
+            self.check(self.named, tree.snapshot())
 
     def test_unpinned_candidate_refuses(self):
         merged = self.fixture(NAMED, f"--codex-rc-agent-image={AGENT_IMAGE}:mutable").snapshot()
@@ -333,13 +442,25 @@ class RenderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "change the installer minimum separately"):
             self.check(self.base, merged, {**PLAN, "minimum_changed": True})
 
-    def test_render_failure_refuses_when_names_exist(self):
-        broken = self.fixture(NAMED)
+    def test_broken_render_warns_without_names_and_refuses_with_names_on_either_side(self):
+        broken = self.fixture()
         broken.kustomization(ROOT, ["missing.yaml"])
-        base = self.fixture(NAMED)
-        base.kustomization(ROOT, ["cluster.yaml", "source.yaml", "apps.yaml"])
-        with self.assertRaisesRegex(ValueError, "merge render failed"):
-            asyncio.run(compare(base.root, broken.root, PLAN))
+        empty = self.fixture()
+        named = self.fixture(NAMED)
+        with patch("render.bootstrap", return_value=""):
+            result = asyncio.run(compare(empty.root, broken.root, PLAN))
+            self.assertIn("warning: merge render failed", result["verdict"])
+            self.assertEqual(result["images"], [])
+            for base, merge in ((named, broken), (broken, named)):
+                with self.subTest(base=base.root), self.assertRaisesRegex(ValueError, "render failed"):
+                    asyncio.run(compare(base.root, merge.root, PLAN))
+
+    def test_unrelated_kustomization_failure_does_not_hide_names_in_same_tree(self):
+        broken = self.fixture(NAMED)
+        broken.extra_owner(configmap(name="unrelated"))
+        broken.kustomization(f"{APPS}/elsewhere", ["missing.yaml"])
+        with self.assertRaisesRegex(ValueError, "Kustomization flux-system/other-owner"):
+            self.check(self.base, broken.snapshot())
 
 
 if __name__ == "__main__":

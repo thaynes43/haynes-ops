@@ -41,7 +41,7 @@ set -eu
 printf '%s\n' "$*" >> "$INSTALLER_TEST_CALLS"
 case "$1" in
 	pull) printf '%s\n' "$INSTALLER_TEST_PULL_ERROR" >&2; exit "$INSTALLER_TEST_PULL_EXIT" ;;
-	rm) exit 0 ;;
+	rm|rmi) exit 0 ;;
 	image) printf '%s\n' "$INSTALLER_TEST_VOLUMES" ;;
 	run)
 		if [ "$INSTALLER_TEST_TIMEOUT" = true ]; then
@@ -204,5 +204,44 @@ func TestEvidenceReportsPullFailureWithoutLeakingRegistryDetails(t *testing.T) {
 	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "registry connection closed early")
 	if summary := readFixture(t, fake.summary); strings.Contains(summary, "signature=fixture") {
 		t.Fatalf("unexpected registry detail in summary: %s", summary)
+	}
+}
+
+func TestCandidateDispatchProbesExactlyOneDigestAndRecordsEitherVerdict(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("c", 64)
+	image := agentRepository + "@" + digest
+	for _, tc := range []struct{ answer, verdict string }{
+		{goodAnswer, "QUALIFIED"},
+		{strings.Replace(goodAnswer, "2.116.0", "2.114.0", 1), "REFUSED"},
+	} {
+		t.Run(tc.verdict, func(t *testing.T) {
+			fake := installFakeDocker(t)
+			t.Setenv("INSTALLER_TEST_ANSWER", tc.answer)
+			if err := run([]string{"candidate", digest, fixtureMinimum}, time.Second); err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(strings.TrimSpace(readFixture(t, fake.calls)), "\n")
+			if len(calls) != 5 || calls[0] != "pull "+image ||
+				!strings.HasPrefix(calls[3], "rm --force --volumes ") || calls[4] != "rmi "+image {
+				t.Fatalf("unexpected Docker calls: %q", calls)
+			}
+			summary := readFixture(t, fake.summary)
+			if !strings.Contains(summary, "- Result: "+tc.verdict) ||
+				!strings.Contains(summary, "- Digest: `"+digest+"`") {
+				t.Fatalf("digest and verdict missing from summary: %s", summary)
+			}
+		})
+	}
+}
+
+func TestCandidateDispatchRejectsRepositoryTagAndBadDigestsBeforePull(t *testing.T) {
+	fake := installFakeDocker(t)
+	for _, raw := range []string{fixturePin, "2.116.0", strings.Repeat("a", 64),
+		"sha256:" + strings.Repeat("A", 64), "sha256:" + strings.Repeat("a", 63),
+		"sha512:" + strings.Repeat("a", 128)} {
+		expectFailure(t, []string{"candidate", raw, fixtureMinimum}, time.Second, "candidate_digest requires sha256")
+	}
+	if _, err := os.Stat(fake.calls); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Docker was called with invalid digest input: %v", err)
 	}
 }

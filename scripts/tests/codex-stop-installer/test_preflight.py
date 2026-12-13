@@ -81,13 +81,25 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(plan["installer_code_changed"], installer_changed)
                 self.assertEqual(plan["installer_changed"], installer_changed)
 
-    def test_diff_scope_executes_base_policy_when_flux_workflow_and_inputs_change(self):
+    def diff_scope_guard(self):
         import yaml
 
         mounted_workflow = os.environ.get("J44_DIFF_SCOPE_WORKFLOW")
         workflow = Path(mounted_workflow) if mounted_workflow else PREFLIGHT.parents[3] / DIFF_SCOPE_WORKFLOW
         steps = yaml.safe_load(workflow.read_text())["jobs"]["scope"]["steps"]
-        guard = next(step["run"] for step in steps if step["name"].startswith("Check deployment impact of J44"))
+        return next(step["run"] for step in steps if step["name"].startswith("Check deployment impact of J44"))
+
+    def run_diff_scope_guard(self, guard, base):
+        head = self.commit()
+        merge = self.git("commit-tree", f"{head}^{{tree}}", "-p", base, "-p", head, "-m", "tested merge")
+        self.git("reset", "--hard", merge)
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", guard], cwd=self.repo,
+            env={**os.environ, "RUNNER_TEMP": str(self.repo / ".git")}, text=True, capture_output=True,
+        )
+
+    def test_diff_scope_executes_base_policy_when_flux_workflow_and_inputs_change(self):
+        guard = self.diff_scope_guard()
         self.write(INSTALLER + "preflight.py", PREFLIGHT.read_text())
         self.write(INSTALLER + "render.sh", "echo 'base policy refused' >&2\nexit 19\n")
         base = self.commit()
@@ -105,16 +117,28 @@ class PreflightTests(unittest.TestCase):
                     self.write("kubernetes/main/fixture.yaml", "kind: Deployment\n")
                 if minimum is not None:
                     self.write(MINIMUM, self.floor(minimum))
-                head = self.commit()
-                merge = self.git("commit-tree", f"{head}^{{tree}}", "-p", base, "-p", head, "-m", "tested merge")
-                self.git("reset", "--hard", merge)
-                result = subprocess.run(
-                    ["bash", "-eo", "pipefail", "-c", guard], cwd=self.repo,
-                    env={**os.environ, "RUNNER_TEMP": str(self.repo / ".git")}, text=True, capture_output=True,
-                )
+                result = self.run_diff_scope_guard(guard, base)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertNotIn("PR policy passed", result.stdout)
                 self.assertIn(message, result.stderr)
+
+    def test_diff_scope_requires_a_nonempty_string_verdict_from_base_render(self):
+        guard = self.diff_scope_guard()
+        for result_json in ({}, {"verdict": None}, {"verdict": ""}, {"verdict": 123},
+                            {"verdict": "unchanged effective state"}):
+            with self.subTest(result=result_json):
+                self.git("reset", "--hard", self.base)
+                self.write(INSTALLER + "preflight.py", PREFLIGHT.read_text())
+                self.write(INSTALLER + "render.sh", f"cat <<'RESULT'\n{json.dumps(result_json)}\nRESULT\n")
+                base = self.commit()
+                self.write(WORKFLOW, "# fixture workflow edit\n")
+                self.write("kubernetes/main/fixture.yaml", "kind: Deployment\n")
+                result = self.run_diff_scope_guard(guard, base)
+                if isinstance(verdict := result_json.get("verdict"), str) and verdict:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), verdict)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
 
     def test_export_preserves_binary_patch_and_export_ignored_path(self):
         path = "kubernetes/fixture/patch.md"

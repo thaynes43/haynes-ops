@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
+	"github.com/opencontainers/go-digest"
 )
 
 const probeTimeout = 15 * time.Second
@@ -75,14 +76,23 @@ func (out *pullDiagnostic) reason() string {
 func probe(image reference.Canonical, timeout time.Duration) (answer versionAnswer, refusal, runnerError error) {
 	pullCtx, cancelPull := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancelPull()
+	imageRef := image.String()
 	var diagnostic pullDiagnostic
-	pull := exec.CommandContext(pullCtx, "docker", "pull", image.String())
+	pull := exec.CommandContext(pullCtx, "docker", "pull", imageRef)
 	pull.Stderr = &diagnostic
 	if err := pull.Run(); err != nil {
 		return answer, nil, fmt.Errorf("pull %s: %s: %w", image, diagnostic.reason(), err)
 	}
+	// Remove the image after container cleanup, including on probe refusal.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(ctx, "docker", "rmi", imageRef).Run(); err != nil {
+			runnerError = errors.Join(runnerError, fmt.Errorf("remove probed image %s: %w", imageRef, err))
+		}
+	}()
 	volumes, err := exec.CommandContext(pullCtx, "docker", "image", "inspect",
-		"--format", "{{json .Config.Volumes}}", image.String()).Output()
+		"--format", "{{json .Config.Volumes}}", imageRef).Output()
 	if err != nil {
 		return answer, nil, fmt.Errorf("inspect agent image volumes: %w", err)
 	}
@@ -110,7 +120,7 @@ func probe(image reference.Canonical, timeout time.Duration) (answer versionAnsw
 		"--name", name, "--pull", "never", "--log-driver", "none", "--cap-drop", "ALL",
 		"--memory", "256m", "--pids-limit", "64",
 		"--security-opt", "no-new-privileges", "--entrypoint", "/usr/local/bin/agentd",
-		image.String(), "version", "--format=json")
+		imageRef, "version", "--format=json")
 	cmd.Stdout = out
 	err = cmd.Run()
 	switch {
@@ -242,16 +252,34 @@ func evidence(pin, minimum, want, expectedVersion string, timeout time.Duration)
 	return nil
 }
 
+func candidate(rawDigest, minimum string, timeout time.Duration) error {
+	pin, err := digest.Parse(rawDigest)
+	if err != nil || pin.Algorithm() != digest.SHA256 {
+		return errors.New("candidate_digest requires sha256 followed by 64 lowercase hexadecimal digits")
+	}
+	if !stableSemver.MatchString(minimum) {
+		return errors.New("evidence requires a released installer minimum")
+	}
+	image, err := immutableImage(agentRepository + "@" + pin.String())
+	if err != nil {
+		return err
+	}
+	_, runnerError := qualify(image, minimum, "", timeout)
+	return runnerError
+}
+
 func run(args []string, timeout time.Duration) error {
 	switch {
 	case len(args) == 2 && args[0] == "check":
 		return check(args[1], timeout)
+	case len(args) == 3 && args[0] == "candidate":
+		return candidate(args[1], args[2], timeout)
 	case len(args) == 5 && args[0] == "evidence" && args[3] == "qualify" && stableSemver.MatchString(args[4]):
 		return evidence(args[1], args[2], args[3], args[4], timeout)
 	case len(args) == 4 && args[0] == "evidence" && args[3] == "refuse":
 		return evidence(args[1], args[2], args[3], "", timeout)
 	default:
-		return errors.New("usage: codex-stop-installer check EFFECTIVE_PLAN or evidence IMAGE MINIMUM qualify VERSION or evidence IMAGE MINIMUM refuse")
+		return errors.New("usage: codex-stop-installer check EFFECTIVE_PLAN or evidence IMAGE MINIMUM qualify VERSION or evidence IMAGE MINIMUM refuse or candidate DIGEST MINIMUM")
 	}
 }
 

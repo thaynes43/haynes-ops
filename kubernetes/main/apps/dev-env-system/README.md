@@ -4,66 +4,93 @@
 
 **Flux Local - Codex stop installer** feeds **Flux Local - Success** on pull
 requests to `main`. PRs that touch neither `kubernetes/` nor the installer,
-minimum file, or workflow use an offline Git and Python fast path. All other
-PRs render the main cluster at the base commit and at GitHub's tested merge
-commit. The job uses the pinned Flux Local toolchain, inflates Helm releases,
+minimum file, or workflows use an offline Git and Python fast path. Other PRs
+render the main cluster at the base commit and at GitHub's tested merge
+commit. The check uses the pinned Flux Local toolchain, inflates Helm releases,
 applies their Kustomize post-renderers, and includes the Flux bootstrap OCI
-bundle. It uses committed Kubernetes files and public chart or artifact
-sources wherever a download is required.
+bundle. Its inputs are committed Kubernetes files and public chart or artifact
+sources.
 
-The check records the image, command and arguments of every container using
-`ghcr.io/thaynes43/dev-env-operator`. The image also ships the broker and
-keeper. Their rendered invocation identifies them. Each operator's flags and
-namespace environment select its templates ConfigMap, which must resolve to
-exactly one object while a stop host is named. Duplicate owners, multiple
-operator workloads, indeterminate command or argument expansion, and
-unresolved renders cause the check to refuse. A render that cannot establish
-whether a stop host exists also fails closed. The installer job identifies the
-failing phase or HelmRelease. For example, a Secret-backed Helm values reference,
-Helm values `targetPath`, chart `valuesFiles`, or a move away from the rendered
-Git artifact needs renderer support before it can pass. That applies to any
-app because its rendered workload or ConfigMap can affect J44. Removing only stop hosts can
-pass even when the base host flag is malformed. A Flux or shared-component
-edit passes when the rendered effective state is unchanged.
+The check identifies operator mode by the rendered invocation of an image whose
+repository ends in `/dev-env-operator`. It normalizes the registry host's case
+and strips the default HTTPS port. The default image entrypoint runs the
+operator. Broker and version invocations and explicit keeper or `agent-run`
+commands are outside operator mode. Operator flags and namespace environment
+select the templates ConfigMap.
 
-**DESIGN-068 §7.2 extension.** When a PR adds or changes a stop host, changes a
-template digest, or adds or changes an agent-image flag with names present,
-the job qualifies every distinct resulting digest that could serve a named
-host. This includes the template's `image` and `rollout.newSessionsOnlyImage`,
-the known agent-image flags, and other flags whose value uses the agent image
-repository. An exact Codex RC session name and UID can prove that its override
-targets a different session. A parent and idempotency key alone do not prove
-that exclusion.
+With a host named on either side, the installer refuses render failures,
+unsupported features such as Secret-backed Helm `valuesFrom`, unresolved
+operator argument expansion (`${...}` or `$(...)`), multiple operator workloads,
+an operator image outside `ghcr.io/thaynes43/dev-env-operator`, or a missing or
+ambiguous selected templates ConfigMap. Changing `spec.suspend` on a Flux
+Kustomization or HelmRelease in the operator's or selected templates'
+ownership chain also refuses. The renderer continues through independent
+owners where possible so a failure in one app leaves the other apps available
+for host discovery. When neither side reveals a named host, a render failure or
+unresolved input emits a warning and passes. A verified removal of stop hosts
+can pass when the base host flag is malformed and the resulting state
+validates. A Flux or shared-component edit passes when the effective state is
+unchanged.
 
-The [minimum file][minimum] requires exactly `minimum` and `source`. Once the
-file is installed, floor changes ship alone, cannot decrease the floor, and
-must match the PR head in the tested merge. A PR changing installer code or
-its workflow cannot also change stop hosts or candidate digests. Once the
-installer is on `main`, the gate runs the policy from the base commit and the
-fixtures exercise the proposed code. **Diff Scope - Success** independently
-runs the base policy when a PR changes the Flux Local workflow together with
-Kubernetes files or the minimum. **Flux Local - Success** checks edits to the
-Diff Scope workflow in turn. Maintainers review the bootstrap and changes to
-the workflow definitions, including a standalone edit that would disable a gate
-for later PRs. The required checks follow GitHub's branch-protection freshness
-policy. The same installer runs on pushes to `main` and reports an
-unsafe combination if independent PRs combine after their checks. The gate
-covers GitOps inputs rendered in CI. Direct cluster edits and live values are
-outside that input.
+**DESIGN-068 §7.2 extension.** When a PR adds or changes a stop host or changes
+a candidate image with names present, the installer qualifies every distinct
+resulting digest that could serve a named host. The candidate set comprises
+the templates `image`, `rollout.newSessionsOnlyImage`, and
+`--codex-rc-agent-image`. An exact session name and UID can prove that the Codex
+RC override targets an unnamed session and exclude it. The coordinator's
+DESIGN-067 §3.1 ruling limits named hosts to Codex remote workbench sessions
+without a caller, project canary, private pilot, shared workspace or
+scheduled-work origin. Pilot, task-pilot, remote-pilot, coordinator-instruction
+and task-budget-worker image flags therefore fall outside the candidate set.
 
-In Actions, qualification pulls the exact SHA-256 reference from
+The [minimum file][minimum] requires exactly `minimum` and `source`. Once
+installed, floor changes ship alone, cannot decrease the floor, and must match
+the PR head in the tested merge. A PR changing installer code or its workflow
+cannot also change stop hosts or candidate digests. Once the installer is on
+`main`, the gate runs the policy from the base commit and the fixtures exercise
+the proposed code. **Diff Scope - Success** independently runs the base policy
+when a PR changes the Flux Local workflow together with Kubernetes files or
+the minimum. **Flux Local - Success** checks edits to the Diff Scope workflow
+in turn. The same installer runs on pushes to `main` to report unsafe
+combinations that reach the default branch.
+
+### Threat model
+
+The installer guards against accidental misconfiguration, including Renovate
+image bumps, mistaken edits, stale branches and naming a host on an image that
+cannot perform the safe stop. A deliberate actor with merge rights is outside
+this threat model. Under DESIGN-068 §7.2, bypassing the required check at merge
+or editing the live cluster directly bypasses this fence. The coordinator
+reviews every workflow edit by hand.
+
+Residual risks include deliberate Flux suspension that lets the live state
+diverge from Git, values supplied at runtime from Secrets, arbitrary images
+from unrelated operator forks or registries, and editing both
+`flux-local.yaml` and `diff-scope.yml` in the same PR. The installer can
+identify operator invocations from a matching repository name, while an
+arbitrary image can have different entrypoint behavior. Flux's
+`kustomize.toolkit.fluxcd.io/ssa: IfNotPresent` and
+`kustomize.toolkit.fluxcd.io/prune: disabled` annotations can also cause live
+objects to outlast or differ from the rendered inputs.
+
+### Image evidence in Actions
+
+Qualification pulls the exact SHA-256 reference from
 `ghcr.io/thaynes43/dev-env` and runs `/usr/local/bin/agentd version --format=json`
 with a read-only filesystem, no network, no mounts or injected secrets, and
 memory and process limits. The probe has a 15-second deadline and 4 KiB stdout
 cap. It requires one JSON object with unique top-level keys, `binary` equal to
 `agentd`, a released version at or above the minimum, and integer
 `codexStopRecovery` equal to `1`. A leading `v` is accepted. Prereleases and
-build metadata refuse.
+build metadata refuse. After each probe, Actions removes the pulled image.
 
-The Actions summary records the exact digest, version, capability, minimum
-and verdict. Installer changes and manual workflow dispatch run the dry
-evidence job. Its historical fixtures use the 2.116.0 floor and require
-**QUALIFIED** for the pinned 2.116.0 image and **REFUSED** for the pinned 2.114.0
-image. The summary preserves the reported token when it includes `v`.
+The Actions summary records the digest, version, capability, minimum and
+verdict. Installer changes run the historical evidence against the 2.116.0
+floor. The pinned 2.116.0 image must **QUALIFY** and the pinned 2.114.0 image
+must **REFUSE**. To check a release on demand, dispatch **Flux Local** with
+`candidate_digest` set to `sha256:` followed by 64 lowercase hex digits. The
+dry evidence job probes that single digest in the agent repository against the
+dispatched revision's minimum and writes **QUALIFIED** or **REFUSED** beside
+the digest in the job summary.
 
 [minimum]: ../../../../.github/codex-stop-installer-minimum.json

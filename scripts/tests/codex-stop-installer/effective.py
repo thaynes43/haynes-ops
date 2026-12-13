@@ -3,26 +3,34 @@
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 OPERATOR_IMAGE = "ghcr.io/thaynes43/dev-env-operator"
 AGENT_IMAGE = "ghcr.io/thaynes43/dev-env"
 STOP = "codex-remote-stop-hosts"
 RC_IMAGE = "codex-rc-agent-image"
 RC_SESSION = "codex-rc-agent-session"
-IMAGE_FLAGS = {
-    RC_IMAGE, "remote-pilot-agent-image", "pilot-agent-image", "coordinator-instruction-agent-image",
-    "task-pilot-agent-image", "task-budget-worker-image",
-}
 PIN = re.compile(rf"{re.escape(AGENT_IMAGE)}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{{0,127}})?@(sha256:[0-9a-f]{{64}})")
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 UID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 CONTAINER_LISTS = {"containers", "initContainers", "ephemeralContainers"}
 OPERATOR = "/usr/local/bin/dev-env-operator"
-KEEPER = "/usr/local/bin/dev-env-keeper"
+EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)")
 
 
-def repository(image, name):
-    return isinstance(image, str) and (image == name or image.startswith((name + ":", name + "@")))
+def image_repository(image):
+    if not isinstance(image, str):
+        return ""
+    name = image.partition("@")[0]
+    prefix, _, last = name.rpartition("/")
+    path = last.partition(":")[0]
+    if not prefix:
+        return f"docker.io/library/{path}"
+    host, slash, rest = prefix.partition("/")
+    if not ("." in host or ":" in host or host.lower() == "localhost"):
+        return f"docker.io/{prefix}/{path}"
+    host = host.lower().removesuffix(":443")
+    return f"{host}/{rest + slash if rest else ''}{path}"
 
 
 def digest_key(image):
@@ -30,8 +38,18 @@ def digest_key(image):
     return match[1] if match else image
 
 
-def image_flags(flags):
-    return {key: value for key, value in flags.items() if key in IMAGE_FLAGS or repository(value, AGENT_IMAGE)}
+def operator_argv(container):
+    command = argv_values(container, "command")
+    executable = command[0] if command else OPERATOR
+    if executable not in {OPERATOR, PurePosixPath(OPERATOR).name}:
+        return None
+    args = argv_values(container, "args")
+    argv = command[1:] + args
+    # The image defaults to the operator entrypoint. Its main() selects broker
+    # by the first argument and version by a single argument.
+    if argv[:1] == ("broker",) or argv in {("version",), ("--version",)}:
+        return None
+    return command, args, argv
 
 
 def argv_values(container, key):
@@ -88,23 +106,13 @@ class Operator:
     non_stop: tuple = ()
     problem: str = ""
     stop_problem: str = ""
-    runs_operator: bool = True
 
     @classmethod
-    def read(cls, workload, location, container):
-        command = argv_values(container, "command")
-        args = argv_values(container, "args")
+    def read(cls, workload, location, container, invocation):
+        command, args, argv = invocation
         op = cls(workload, container["image"], command, args, pod_namespace(container, workload[1]), location)
-        executable = command[0] if command else OPERATOR
-        argv = command[1:] + args
-        if any("$(" in token or "${" in token for token in command + args):
-            op.problem = "operator command or args contain environment expansion"
-        if executable == KEEPER or (executable == OPERATOR and argv[:1] == ("broker",)):
-            op.runs_operator = False
-            return op
-        if executable != OPERATOR:
-            op.problem = op.problem or "cannot resolve the rendered operator executable"
-            return op
+        if any(EXPANSION.search(token) for token in argv):
+            op.problem = "operator args contain unresolved environment expansion"
         flags, other, stop, names = {}, [], [], []
         for name, value, tokens in arguments(argv):
             if name is None:
@@ -117,8 +125,7 @@ class Operator:
                     names.extend(value.split(","))
             else:
                 other.extend(tokens)
-            if name in flags and (name in {"templates-name", "templates-namespace", RC_SESSION} or
-                                  name in image_flags({name: value}) or name in image_flags({name: flags[name]})):
+            if name in flags and name in {"templates-name", "templates-namespace", RC_IMAGE, RC_SESSION}:
                 op.problem = op.problem or f"operator repeats --{name}"
             flags[name] = value
         op.flags, op.non_stop = flags, tuple(other)
@@ -142,8 +149,6 @@ class Operator:
 
     @property
     def without_stop(self):
-        if not self.runs_operator:
-            return self.raw_identity
         return self.workload, self.location, self.image, self.command[:1], self.non_stop, self.namespace_env
 
 
@@ -151,6 +156,8 @@ class Operator:
 class Snapshot:
     operators: list = field(default_factory=list)
     config_maps: dict = field(default_factory=dict)
+    owners: dict = field(default_factory=dict)
+    issues: list = field(default_factory=list)
 
     def add(self, doc, owner, default_namespace="default"):
         metadata = doc.get("metadata", {})
@@ -158,28 +165,43 @@ class Snapshot:
         key = (doc.get("kind"), namespace, metadata.get("name"), owner)
         if key[0] == "ConfigMap" and doc.get("apiVersion") == "v1":
             templates = (doc.get("data") or {}).get("templates.yaml")
-            self.config_maps.setdefault(key[1:3], []).append(templates if isinstance(templates, str) else None)
-        for location, container in operator_containers(doc):
-            self.operators.append(Operator.read(key, location, container))
+            self.config_maps.setdefault(key[1:3], []).append((owner, templates if isinstance(templates, str) else None))
+        for location, container, invocation in operator_containers(doc):
+            self.operators.append(Operator.read(key, location, container, invocation))
 
     @property
     def names(self):
         return frozenset(name for op in self.operators for name in op.names)
 
     def templates(self, operator):
-        return self.config_maps.get(operator.selection, [])
+        return [data for _, data in self.config_maps.get(operator.selection, [])]
+
+    def ownership_chain(self):
+        pending = {op.workload[3] for op in self.operators}
+        pending.update(owner for op in self.operators for owner, _ in self.config_maps.get(op.selection, []))
+        seen = set()
+        while pending:
+            owner = pending.pop()
+            if owner is not None and owner not in seen:
+                seen.add(owner)
+                parent, _ = self.owners.get(owner, (None, False))
+                pending.add(parent)
+        return seen
+
+    def suspended(self, owner):
+        return self.owners.get(owner, (None, False))[1]
 
     def signature(self, read_yaml):
         return Counter(
             (op.raw_identity, op.selection, len(self.templates(op)), *map(digest_key, template_pins(self, op, read_yaml, required=False)))
-            for op in self.operators if op.runs_operator
-        ) + Counter(op.raw_identity for op in self.operators if not op.runs_operator)
+            for op in self.operators
+        )
 
     def without_stop(self):
         # Use the original ConfigMap records to prove a pure rollback even if
         # the base could not parse a selected template. Count duplicate owners.
         return Counter(
-            (op.without_stop, op.selection, tuple(sorted(self.templates(op), key=str)) if op.runs_operator else ())
+            (op.without_stop, op.selection, tuple(sorted(self.templates(op), key=str)))
             for op in self.operators
         )
 
@@ -191,8 +213,10 @@ def operator_containers(node, path=()):
         for key, value in node.items():
             if key in CONTAINER_LISTS and isinstance(value, list):
                 for index, item in enumerate(value):
-                    if isinstance(item, dict) and repository(item.get("image"), OPERATOR_IMAGE):
-                        yield path + (key, index), item
+                    if isinstance(item, dict) and image_repository(item.get("image")).endswith("/dev-env-operator"):
+                        invocation = operator_argv(item)
+                        if invocation is not None:
+                            yield path + (key, index), item, invocation
             elif isinstance(value, (dict, list)):
                 yield from operator_containers(value, path + (key,))
     elif isinstance(node, list):
@@ -221,55 +245,73 @@ def template_pins(snapshot, op, read_yaml, required):
     return data["image"], rollout["newSessionsOnlyImage"]
 
 
+def rc_override(snapshot, op):
+    image = op.flags.get(RC_IMAGE)
+    if not image:
+        return "", ""
+    scope = op.flags.get(RC_SESSION, "")
+    target, _, uid = scope.partition("/")
+    if HOST.fullmatch(target) and UID.fullmatch(uid) and target not in snapshot.names:
+        return "", ""
+    return image, scope
+
+
 def candidate_inputs(snapshot, read_yaml, digests_only=False):
     inputs = []
     for op in snapshot.operators:
-        if not op.runs_operator:
-            continue
-        flags = image_flags(op.flags)
-        pins = template_pins(snapshot, op, read_yaml, required=False)
-        if digests_only:
-            flags = {name: digest_key(value) for name, value in flags.items()}
-        rc_scope = op.flags.get(RC_SESSION, "") if flags.get(RC_IMAGE) else ""
-        inputs.append((tuple(map(digest_key, pins)), tuple(sorted(flags.items())), rc_scope))
+        override, scope = rc_override(snapshot, op)
+        pins = tuple(map(digest_key, template_pins(snapshot, op, read_yaml, required=False)))
+        inputs.append((pins, digest_key(override) if digests_only else override, scope))
     return Counter(inputs)
+
+
+def candidate_pins(snapshot, op, read_yaml):
+    pins = template_pins(snapshot, op, read_yaml, required=True)
+    override, _ = rc_override(snapshot, op)
+    return (*pins, override) if override else pins
 
 
 def validate(snapshot, read_yaml, names_exist):
     for op in snapshot.operators:
-        if op.problem or op.stop_problem:
-            raise ValueError(op.problem or op.stop_problem)
+        if op.stop_problem:
+            raise ValueError(op.stop_problem)
     if not names_exist:
         return
-    operator_workloads = {op.workload for op in snapshot.operators if op.runs_operator}
+    operator_workloads = {op.workload for op in snapshot.operators}
     if len(operator_workloads) > 1:
         raise ValueError("more than one rendered operator workload while a stop host is named")
     for op in snapshot.operators:
-        if op.runs_operator:
-            pins = template_pins(snapshot, op, read_yaml, required=True)
-            for pin in (*pins, *filter(None, image_flags(op.flags).values())):
-                if not PIN.fullmatch(pin):
-                    raise ValueError("candidate agent image must use the agent repository and a sha256 digest")
+        for pin in candidate_pins(snapshot, op, read_yaml):
+            if not PIN.fullmatch(pin):
+                raise ValueError("candidate agent image must use the agent repository and a sha256 digest")
 
 
 def candidates(snapshot, read_yaml):
-    pins = set()
-    for op in snapshot.operators:
-        if not op.runs_operator:
-            continue
-        pins.update(template_pins(snapshot, op, read_yaml, required=True))
-        for name, image in image_flags(op.flags).items():
-            if not image:
-                continue
-            if name == RC_IMAGE:
-                target, _, uid = op.flags.get(RC_SESSION, "").partition("/")
-                if HOST.fullmatch(target) and UID.fullmatch(uid) and target not in snapshot.names:
-                    continue
-            pins.add(image)
-    return sorted({f"{AGENT_IMAGE}@{digest_key(pin)}" for pin in pins})
+    return sorted({f"{AGENT_IMAGE}@{digest_key(pin)}"
+                   for op in snapshot.operators for pin in candidate_pins(snapshot, op, read_yaml)})
 
 
 def decide(base, merged, plan, read_yaml):
+    names_exist = bool(base.names or merged.names)
+    issues = [*base.issues, *merged.issues]
+    for op in (*base.operators, *merged.operators):
+        if op.problem:
+            issues.append(op.problem)
+        if names_exist and image_repository(op.image) != OPERATOR_IMAGE:
+            issues.append(f"operator-mode container must use {OPERATOR_IMAGE} while a stop host is named")
+        if not names_exist and op.stop_problem:
+            issues.append(op.stop_problem)
+    if issues:
+        if names_exist:
+            raise ValueError(issues[0])
+        return f"warning: {issues[0]}. No stop hosts found in base or merge", []
+
+    if names_exist:
+        for owner in sorted(base.ownership_chain() | merged.ownership_chain()):
+            if base.suspended(owner) != merged.suspended(owner):
+                kind, namespace, name = owner
+                raise ValueError(f"{kind} {namespace}/{name} changes spec.suspend in an operator or templates ownership chain")
+
     names_changed = base.names != merged.names
     if names_changed and plan["installer_code_changed"]:
         raise ValueError("change installer code or workflow separately from stop hosts or candidate digests")
@@ -283,9 +325,16 @@ def decide(base, merged, plan, read_yaml):
         validate(merged, read_yaml, bool(merged.names))
         return "only removes stop hosts", []
 
-    names_exist = bool(base.names or merged.names)
     validate(merged, read_yaml, names_exist)
     validate(base, read_yaml, names_exist)
+    if not names_exist:
+        try:
+            for snapshot in (base, merged):
+                for op in snapshot.operators:
+                    template_pins(snapshot, op, read_yaml, required=True)
+        except ValueError as err:
+            return f"warning: {err}. No stop hosts found in base or merge", []
+
     old_inputs = candidate_inputs(base, read_yaml)
     new_inputs = candidate_inputs(merged, read_yaml)
     if plan["installer_code_changed"] and candidate_inputs(base, read_yaml, digests_only=True) != candidate_inputs(merged, read_yaml, digests_only=True):
