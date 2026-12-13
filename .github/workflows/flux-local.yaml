@@ -352,12 +352,10 @@ jobs:
     if: ${{ github.event_name != 'workflow_dispatch' }}
     name: Flux Local - Codex stop installer
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: scripts/tests/codex-stop-installer
+    timeout-minutes: 20
     env:
       GOMAXPROCS: "2"
+      J44_RENDERER: ghcr.io/allenporter/flux-local:v8.4.0@sha256:c0be852e30f299ce6a220cc992b0c21a2a0b0684cc17713b9d718e18d9c8beff
     outputs:
       installer-changed: ${{ steps.preflight.outputs.installer_changed }}
     steps:
@@ -366,7 +364,7 @@ jobs:
           # A push can include more than one commit. For PRs keep both parents.
           fetch-depth: ${{ github.event_name == 'push' && '0' || '2' }}
           persist-credentials: false
-      - name: Classify installer inputs offline
+      - name: Classify installer inputs offline with base policy
         id: preflight
         env:
           EVENT: ${{ github.event_name }}
@@ -380,24 +378,48 @@ jobs:
             head=$(git rev-parse HEAD)
           fi
           merged=$(git rev-parse HEAD)
-          python3 preflight.py actions "$base" "$head" "$merged"
+          installer=scripts/tests/codex-stop-installer
+          # Bootstrap only while main has no J44 installer. Once installed, a PR
+          # cannot replace the policy that judges its own deployment change.
+          policy_revision=$base
+          if ! git cat-file -e "$base:$installer"; then
+            policy_revision=$merged
+          fi
+          mkdir -p "$RUNNER_TEMP/j44-policy" "$RUNNER_TEMP/j44-input"
+          git archive "$policy_revision" "$installer" | tar -x -C "$RUNNER_TEMP/j44-policy"
+          policy="$RUNNER_TEMP/j44-policy/$installer"
+          J44_PLAN="$RUNNER_TEMP/j44-input/plan.json" \
+            python3 -I -B "$policy/preflight.py" actions "$base" "$head" "$merged"
           {
             echo "base=$base"
-            echo "head=$head"
             echo "merged=$merged"
+            echo "policy=$policy"
           } >> "$GITHUB_OUTPUT"
+      - name: Render the base and merge result with Flux Local
+        if: ${{ steps.preflight.outputs.applicable == 'true' }}
+        env:
+          BASE: ${{ steps.preflight.outputs.base }}
+          MERGED: ${{ steps.preflight.outputs.merged }}
+          POLICY: ${{ steps.preflight.outputs.policy }}
+        run: |
+          input="$RUNNER_TEMP/j44-input"
+          python3 -I -B "$POLICY/preflight.py" export "$BASE" "$input/base"
+          python3 -I -B "$POLICY/preflight.py" export "$MERGED" "$input/merge"
+          docker run --rm --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
+            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
+            -v "$input:/input:ro" -v "$POLICY:/policy:ro" "$J44_RENDERER" \
+            -B /policy/render.py /input/base /input/merge /input/plan.json \
+            > "$RUNNER_TEMP/j44-effective.json"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ steps.preflight.outputs.applicable == 'true' }}
         with:
           go-version: "1.27.5"
           cache: false
-      - name: Qualify the agent template when applicable
+      - name: Require qualification for every selected digest
         if: ${{ steps.preflight.outputs.applicable == 'true' }}
         env:
-          BASE: ${{ steps.preflight.outputs.base }}
-          HEAD: ${{ steps.preflight.outputs.head }}
-          MERGED: ${{ steps.preflight.outputs.merged }}
-        run: go run -mod=readonly -p=2 . check "$BASE" "$HEAD" "$MERGED"
+          POLICY: ${{ steps.preflight.outputs.policy }}
+        run: go -C "$POLICY" run -mod=readonly -p=2 . check "$RUNNER_TEMP/j44-effective.json"
 
   codex-stop-installer-evidence:
     if: ${{ always() && (github.event_name == 'workflow_dispatch' || (needs.codex-stop-installer.result == 'success' && needs.codex-stop-installer.outputs.installer-changed == 'true')) }}
@@ -410,6 +432,7 @@ jobs:
         working-directory: scripts/tests/codex-stop-installer
     env:
       GOMAXPROCS: "2"
+      J44_RENDERER: ghcr.io/allenporter/flux-local:v8.4.0@sha256:c0be852e30f299ce6a220cc992b0c21a2a0b0684cc17713b9d718e18d9c8beff
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -418,24 +441,24 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: false
-      - name: Test installer policy and probe wiring without Docker
+      - name: Test installer decisions and probe wiring without pulling agent images
         if: ${{ needs.codex-stop-installer.outputs.installer-changed == 'true' }}
         run: |
-          python3 -B -m unittest -v
+          docker run --rm --network none --cpus 2 --cap-drop ALL --security-opt no-new-privileges \
+            -e GOMAXPROCS=2 -e KUBECONFIG=/dev/null --entrypoint python \
+            -v "$PWD:/tests:ro" -w /tests "$J44_RENDERER" -B -m unittest -v
           go test -mod=readonly -p=2 -v ./...
       - name: Qualify the pinned 2.116.0 recovery release
         run: |
-          minimum=$(python3 preflight.py minimum HEAD)
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.116.0@sha256:90115b825a397a75a1b848b600d648ed962b84e123a4a5a2352d3d16cf4fd90a \
-            "$minimum" qualify 2.116.0
+            2.116.0 qualify 2.116.0
       - name: Verify the pinned 2.114.0 release refuses
         if: ${{ !cancelled() }}
         run: |
-          minimum=$(python3 preflight.py minimum HEAD)
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \
-            "$minimum" refuse
+            2.116.0 refuse
 
   success:
     if: ${{ always() && github.event_name == 'pull_request' }}

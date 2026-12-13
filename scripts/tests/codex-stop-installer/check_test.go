@@ -2,89 +2,31 @@ package main
 
 import (
 	_ "crypto/sha512" // Exercise the SHA-256 gate with a valid alternative digest.
+	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-const fixtureMinimum = `{"minimum":"2.116.0","source":"fixture release"}`
+const fixtureMinimum = "2.116.0"
 
 var fixturePin = agentRepository + ":2.116.0@sha256:" + strings.Repeat("a", 64)
 
-func gitFixture(t *testing.T, root string, args ...string) string {
+func checkFixture(t *testing.T, images ...string) []string {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = root
-	data, err := cmd.CombinedOutput()
+	plan := checkPlan{Verdict: "qualify candidate digests", Minimum: fixtureMinimum, Images: images}
+	data, err := json.Marshal(plan)
 	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, data)
-	}
-	return strings.TrimSpace(string(data))
-}
-
-func writeFixture(t *testing.T, root, name, text string) {
-	t.Helper()
-	path := filepath.Join(root, name)
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+	path := filepath.Join(t.TempDir(), "effective.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func commitFixture(t *testing.T, root string) string {
-	t.Helper()
-	gitFixture(t, root, "add", ".")
-	gitFixture(t, root, "commit", "-qm", "installer fixture")
-	return gitFixture(t, root, "rev-parse", "HEAD")
-}
-
-func deployFixture(t *testing.T) (string, string) {
-	t.Helper()
-	root := t.TempDir()
-	// Use the repository's supported wiring with synthetic operator args and
-	// image pins. These objects are never installed.
-	for _, path := range []string{
-		devEnvPath + "kustomization.yaml",
-		devEnvPath + "operator/ks.yaml",
-		devEnvPath + "operator/app/kustomization.yaml",
-		devEnvPath + "templates/ks.yaml",
-		devEnvPath + "templates/app/kustomization.yaml",
-		chartPath + "kustomization.yaml",
-		chartPath + "ocirepository.yaml",
-		"kubernetes/main/flux/apps.yaml",
-		"kubernetes/main/flux/config/kustomization.yaml",
-		"kubernetes/main/flux/config/cluster.yaml",
-	} {
-		data, err := gitFile("HEAD", path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeFixture(t, root, path, string(data))
-	}
-	writeFixture(t, root, helmPath, string(helmFixture()))
-	writeFixture(t, root, templatesPath, string(templateFixture(fixturePin, fixturePin)))
-	writeFixture(t, root, ".github/codex-stop-installer-minimum.json", fixtureMinimum)
-	gitFixture(t, root, "init", "-q")
-	gitFixture(t, root, "config", "user.name", "Installer fixture")
-	gitFixture(t, root, "config", "user.email", "fixture@example.invalid")
-	base := commitFixture(t, root)
-	t.Setenv("GIT_DIR", filepath.Join(root, ".git"))
-	t.Setenv("GIT_WORK_TREE", root)
-	return root, base
-}
-
-func checkFixture(t *testing.T, release string) []string {
-	t.Helper()
-	root, base := deployFixture(t)
-	writeFixture(t, root, helmPath, release)
-	head := commitFixture(t, root)
-	return []string{"check", base, head, head}
+	return []string{"check", path}
 }
 
 type fakeDocker struct {
@@ -153,7 +95,7 @@ func TestCodexStopInstallerRejectsUnqualifiedNamedTemplate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := installFakeDocker(t)
 			t.Setenv("INSTALLER_TEST_ANSWER", tc.answer)
-			args := checkFixture(t, string(helmFixture("--codex-remote-stop-hosts=fixture")))
+			args := checkFixture(t, fixturePin)
 			expectFailure(t, args, probeTimeout, tc.reason)
 			if summary := readFixture(t, fake.summary); !strings.Contains(summary, "Result: REFUSED") {
 				t.Fatalf("missing refusal evidence: %s", summary)
@@ -165,14 +107,14 @@ func TestCodexStopInstallerRejectsUnqualifiedNamedTemplate(t *testing.T) {
 func TestProbeRefusesNonzeroAgentExitDespiteValidAnswer(t *testing.T) {
 	installFakeDocker(t)
 	t.Setenv("INSTALLER_TEST_EXIT", "2")
-	args := checkFixture(t, string(helmFixture("--codex-remote-stop-hosts=fixture")))
+	args := checkFixture(t, fixturePin)
 	expectFailure(t, args, probeTimeout, "exited 2")
 }
 
 func TestProbeRefusesImageDeclaredVolumesBeforeRun(t *testing.T) {
 	fake := installFakeDocker(t)
 	t.Setenv("INSTALLER_TEST_VOLUMES", `{"/home/dev":{}}`)
-	args := checkFixture(t, string(helmFixture("--codex-remote-stop-hosts=fixture")))
+	args := checkFixture(t, fixturePin)
 	expectFailure(t, args, probeTimeout, "without declared volumes")
 	if calls := readFixture(t, fake.calls); strings.Contains(calls, "\nrun ") {
 		t.Fatalf("Docker ran an image declaring volumes: %s", calls)
@@ -182,7 +124,7 @@ func TestProbeRefusesImageDeclaredVolumesBeforeRun(t *testing.T) {
 func TestProbeClassifiesTimeoutAndCleansUp(t *testing.T) {
 	fake := installFakeDocker(t)
 	t.Setenv("INSTALLER_TEST_TIMEOUT", "true")
-	args := checkFixture(t, string(helmFixture("--codex-remote-stop-hosts=fixture")))
+	args := checkFixture(t, fixturePin)
 	expectFailure(t, args, 500*time.Millisecond, "agentd version probe exceeded 500ms")
 	if calls := readFixture(t, fake.calls); !strings.Contains(calls, "\nrm --force --volumes codex-stop-version-") {
 		t.Fatalf("missing cleanup after timeout: %s", calls)
@@ -204,14 +146,15 @@ func TestProbeRefusesUnapprovedDigestOrRepositoryBeforePull(t *testing.T) {
 
 func TestCodexStopInstallerQualifiesCommandAndBindsEvidenceToDigest(t *testing.T) {
 	fake := installFakeDocker(t)
-	release := strings.Replace(string(helmFixture("--codex-remote-stop-hosts=fixture")), "args:", "command:", 1)
-	args := checkFixture(t, release)
+	second := agentRepository + "@sha256:" + strings.Repeat("b", 64)
+	args := checkFixture(t, fixturePin, second)
 	if err := run(args, probeTimeout); err != nil {
 		t.Fatal(err)
 	}
 	calls := readFixture(t, fake.calls)
 	for _, want := range []string{
 		"pull " + agentRepository + "@sha256:" + strings.Repeat("a", 64),
+		"pull " + second,
 		"--network none --read-only", "--memory 256m --pids-limit 64", "/usr/local/bin/agentd",
 		"version --format=json",
 	} {
@@ -252,34 +195,6 @@ func TestEvidenceEnforcesExpectedVerdicts(t *testing.T) {
 	}
 	t.Setenv("INSTALLER_TEST_EXIT", "125")
 	expectFailure(t, []string{"evidence", fixturePin, "2.116.0", "refuse"}, probeTimeout, "run agentd version probe")
-}
-
-func TestCheckRefusesExistingAlternateGeneratorWhenNamingHosts(t *testing.T) {
-	fake := installFakeDocker(t)
-	root, _ := deployFixture(t)
-	path := devEnvPath + "templates/app/kustomization.yaml"
-	data := readFixture(t, filepath.Join(root, path))
-	writeFixture(t, root, path, strings.Replace(data, "- templates.yaml", "- templates.yaml=alternate.yaml", 1))
-	base := commitFixture(t, root)
-	writeFixture(t, root, helmPath, string(helmFixture("--codex-remote-stop-hosts=fixture")))
-	head := commitFixture(t, root)
-	expectFailure(t, []string{"check", base, head, head}, probeTimeout, "cannot resolve the dev-env-templates configMapGenerator")
-	if _, err := os.Stat(fake.calls); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected Docker calls: %v", err)
-	}
-}
-
-func TestCheckRefusesExistingMainAppsOverlayWhenNamingHosts(t *testing.T) {
-	fake := installFakeDocker(t)
-	root, _ := deployFixture(t)
-	writeFixture(t, root, "kubernetes/main/apps/kustomization.yaml", "patches:\n- patch: alternate template ConfigMap\n")
-	base := commitFixture(t, root)
-	writeFixture(t, root, helmPath, string(helmFixture("--codex-remote-stop-hosts=fixture")))
-	head := commitFixture(t, root)
-	expectFailure(t, []string{"check", base, head, head}, probeTimeout, "cannot resolve a Kustomize overlay on the main Flux or apps inventory")
-	if _, err := os.Stat(fake.calls); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unexpected Docker calls: %v", err)
-	}
 }
 
 func TestEvidenceReportsPullFailureWithoutLeakingRegistryDetails(t *testing.T) {

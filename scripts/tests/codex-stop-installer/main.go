@@ -16,53 +16,7 @@ import (
 	"github.com/distribution/reference"
 )
 
-const (
-	helmPath      = devEnvPath + "operator/app/helmrelease.yaml"
-	templatesPath = devEnvPath + "templates/app/templates.yaml"
-	probeTimeout  = 15 * time.Second
-)
-
-func gitFile(rev, path string) ([]byte, error) {
-	data, err := exec.Command("git", "show", "--end-of-options", rev+":"+path).Output()
-	if err != nil {
-		return nil, fmt.Errorf("read %s at %s: %w", path, rev, err)
-	}
-	return data, nil
-}
-
-func deploymentAt(rev string) (deploymentFiles, error) {
-	release, err := gitFile(rev, helmPath)
-	if err != nil {
-		return deploymentFiles{}, err
-	}
-	templates, err := gitFile(rev, templatesPath)
-	return deploymentFiles{release: release, templates: templates}, err
-}
-
-func prCandidate(base, head, merged string, plan checkPlan) (reference.Canonical, error) {
-	before, err := deploymentAt(base)
-	if err != nil {
-		return nil, err
-	}
-	proposed, err := deploymentAt(head)
-	if err != nil {
-		return nil, err
-	}
-	effective, err := deploymentAt(merged)
-	if err != nil {
-		return nil, err
-	}
-	image, err := detect(before, proposed, effective, plan)
-	if err != nil || image == nil {
-		return image, err
-	}
-	for _, rev := range []string{head, merged} {
-		if err := verifyWiring(rev); err != nil {
-			return nil, fmt.Errorf("resolve template inputs at %s: %w", rev, err)
-		}
-	}
-	return image, nil
-}
+const probeTimeout = 15 * time.Second
 
 type probeOutput struct {
 	buf      bytes.Buffer
@@ -233,31 +187,38 @@ func qualify(image reference.Canonical, minimum, expectedVersion string, timeout
 	return refusal, errors.Join(runnerError, err)
 }
 
-func check(base, head, merged string, timeout time.Duration) error {
-	cmd := exec.Command("python3", "preflight.py", "plan", base, head, merged)
-	cmd.Stderr = os.Stderr
-	data, err := cmd.Output()
+type checkPlan struct {
+	Verdict string   `json:"verdict"`
+	Images  []string `json:"images"`
+	Minimum string   `json:"minimum"`
+}
+
+func check(path string, timeout time.Duration) error {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("classify installer inputs: %w", err)
+		return err
 	}
 	var plan checkPlan
 	if err := json.Unmarshal(data, &plan); err != nil {
 		return err
 	}
-	if !plan.Applicable {
-		fmt.Println("Codex stop installer: not applicable (fast path)")
-		return nil
+	if plan.Verdict == "" || (len(plan.Images) != 0 && !stableSemver.MatchString(plan.Minimum)) {
+		return errors.New("effective state requires a verdict and a released installer minimum for qualification")
 	}
-	image, err := prCandidate(base, head, merged, plan)
-	if err != nil {
-		return err
+	fmt.Println("Codex stop installer: " + plan.Verdict)
+	var refusals error
+	for _, pin := range plan.Images {
+		image, err := immutableImage(pin)
+		if err != nil {
+			return errors.Join(refusals, err)
+		}
+		refusal, runnerError := qualify(image, plan.Minimum, "", timeout)
+		if runnerError != nil {
+			return errors.Join(refusals, runnerError)
+		}
+		refusals = errors.Join(refusals, refusal)
 	}
-	if image == nil {
-		fmt.Println("Codex stop installer: not applicable")
-		return nil
-	}
-	refusal, runnerError := qualify(image, plan.Minimum, "", timeout)
-	return errors.Join(runnerError, refusal)
+	return refusals
 }
 
 func evidence(pin, minimum, want, expectedVersion string, timeout time.Duration) error {
@@ -283,14 +244,14 @@ func evidence(pin, minimum, want, expectedVersion string, timeout time.Duration)
 
 func run(args []string, timeout time.Duration) error {
 	switch {
-	case len(args) == 4 && args[0] == "check":
-		return check(args[1], args[2], args[3], timeout)
+	case len(args) == 2 && args[0] == "check":
+		return check(args[1], timeout)
 	case len(args) == 5 && args[0] == "evidence" && args[3] == "qualify" && stableSemver.MatchString(args[4]):
 		return evidence(args[1], args[2], args[3], args[4], timeout)
 	case len(args) == 4 && args[0] == "evidence" && args[3] == "refuse":
 		return evidence(args[1], args[2], args[3], "", timeout)
 	default:
-		return errors.New("usage: codex-stop-installer check BASE HEAD MERGE or evidence IMAGE MINIMUM qualify VERSION or evidence IMAGE MINIMUM refuse")
+		return errors.New("usage: codex-stop-installer check EFFECTIVE_PLAN or evidence IMAGE MINIMUM qualify VERSION or evidence IMAGE MINIMUM refuse")
 	}
 }
 
