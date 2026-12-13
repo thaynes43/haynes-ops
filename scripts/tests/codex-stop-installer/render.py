@@ -14,8 +14,8 @@ import sys
 import tempfile
 
 import yaml
-from flux_local import command, git_repo, helm, kustomize
-from flux_local.manifest import HelmChartSource, HelmRelease, HelmRepository, Kustomization, OCIRepository
+from flux_local import command, git_repo, helm, kustomize, values
+from flux_local.manifest import ConfigMap, HelmChartSource, HelmRelease, HelmRepository, Kustomization, OCIRepository
 from flux_local.visitor import HelmVisitor
 
 from effective import STOP, Snapshot, arguments, decide, image_repository, operator_argv
@@ -248,7 +248,9 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
                 sources[identity] = doc["spec"]
             else:
                 if kind == "ConfigMap":
-                    settings.setdefault(key(doc, ks.target_namespace or "default"), []).append((owner, doc.get("data") or {}))
+                    identity = key(doc, ks.target_namespace or "default")
+                    normalized = {**doc, "metadata": {**doc["metadata"], "namespace": identity[0]}}
+                    settings.setdefault(identity, []).append((owner, normalized))
                 snapshot.add(doc, owner, ks.target_namespace or "default")
 
     query.kustomization.visitor = git_repo.ResourceVisitor(func=collect_kustomization)
@@ -279,12 +281,21 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
             with record_failure(snapshot, f"HelmChart {identity[0]}/{identity[1]}"):
                 source = HelmChartSource.parse_doc(doc)
                 chart_refs[source.resource_full_name] = source
+        config_maps = {}
+        for identity, records in settings.items():
+            for owner, doc in records:
+                with record_failure(snapshot, f"ConfigMap {identity[0]}/{identity[1]}"):
+                    config_maps.setdefault(owner, []).append(ConfigMap.parse_doc(doc))
         known_releases = {(release.namespace, release.name) for release in helm_visitor.releases}
-        for identity, (_, doc) in releases.items():
+        for identity, (owner, doc) in releases.items():
             if identity not in known_releases:
                 with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]}"):
                     release = HelmRelease.parse_doc(doc)
                     release.resolve_chart_ref(chart_refs)
+                    with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]} values"):
+                        definition, _ = builder.successful[owner[1:]]
+                        ks = replace(definition, config_maps=config_maps.get(owner, []), secrets=[])
+                        release = values.expand_value_references(release, ks)
                     helm_visitor.releases.append(release)
     with record_failure(snapshot, "Flux Git source"):
         validate_git_source(sources.get(LOCAL_SOURCE, {}))
@@ -322,7 +333,7 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
                 if not matches and ref.get("optional"):
                     continue
                 if (len(matches) != 1 or matches[0][0] != owner
-                        or ref.get("valuesKey", "values.yaml") not in matches[0][1]):
+                        or ref.get("valuesKey", "values.yaml") not in (matches[0][1].get("data") or {})):
                     raise ValueError("cannot resolve a referenced Helm values ConfigMap in its Flux render")
         chart = release.chart
         if chart.repo_kind == "GitRepository" and (chart.repo_kind, chart.repo_namespace, chart.repo_name) != LOCAL_SOURCE:

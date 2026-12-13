@@ -485,6 +485,25 @@ class RenderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Flux discovery"):
             self.check(self.base, rendered)
 
+    def test_discovery_recovery_keeps_names_from_supported_helm_configmap_values(self):
+        tree = self.fixture()
+        release = chart_release()
+        del release["spec"]["values"]["args"]
+        release["spec"]["valuesFrom"] = [{"kind": "ConfigMap", "name": "operator-settings"}]
+        tree.put(f"{APPS}/operator/release.yaml", release)
+        tree.put(f"{APPS}/operator/names.yaml", obj("v1", "ConfigMap", "operator-settings", data={
+            "values.yaml": yaml.safe_dump({"args": [NAMED]}),
+        }))
+        tree.kustomization(f"{APPS}/operator", ["release.yaml", "names.yaml"])
+        self.assertEqual(tree.snapshot().names, {"fixture-host"})
+
+        tree.extra_owner(configmap(name="unrelated"))
+        unrelated = ks("other-owner", f"./{APPS}/elsewhere")
+        unrelated["spec"]["dependsOn"] = [{"name": "other-owner"}]
+        tree.put(f"{APPS}/another.yaml", unrelated)
+        with self.assertRaisesRegex(ValueError, "Flux discovery"):
+            self.check(self.base, tree.snapshot())
+
     def test_unresolved_helm_chart_reference_does_not_hide_names_in_same_tree(self):
         broken = self.fixture(NAMED)
         release = chart_release(image="ghcr.io/example/unrelated:1")
