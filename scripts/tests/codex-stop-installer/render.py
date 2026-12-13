@@ -15,10 +15,10 @@ import tempfile
 
 import yaml
 from flux_local import command, git_repo, helm, kustomize
-from flux_local.manifest import Kustomization
+from flux_local.manifest import HelmChartSource, HelmRelease, HelmRepository, Kustomization, OCIRepository
 from flux_local.visitor import HelmVisitor
 
-from effective import Snapshot, decide
+from effective import STOP, Snapshot, arguments, decide, image_repository, operator_argv
 
 FLUX_PATH = "kubernetes/main/flux"
 LOCAL_SOURCE = ("GitRepository", "flux-system", "haynes-ops")
@@ -171,11 +171,33 @@ class PartialBuilder(git_repo.CachableBuilder):
     def __init__(self, snapshot):
         super().__init__()
         self.snapshot = snapshot
+        self.successful = {}
 
     async def build(self, definition, path):
         with record_failure(self.snapshot, f"Kustomization {definition.namespace}/{definition.name}"):
-            return await super().build(definition, path)
+            cmd = await super().build(definition, path)
+            self.successful[(definition.namespace, definition.name)] = definition, cmd
+            return cmd
         return kustomize.Kustomize([kustomize.Stash(b"")])
+
+
+def declared_app_template_names(release):
+    # A failed app-template render can still expose names explicitly declared
+    # on its operator container. Use these only to refuse incomplete evidence.
+    if release.chart.name != "app-template":
+        return
+    for controller in (release.values or {}).get("controllers", {}).values():
+        if not controller.get("enabled", True):
+            continue
+        for container in controller.get("containers", {}).values():
+            image = (container.get("image") or {}).get("repository")
+            if not container.get("enabled", True) or not image_repository(image).endswith("/dev-env-operator"):
+                continue
+            invocation = operator_argv(container)
+            if invocation is not None:
+                for name, value, _ in arguments(invocation[2]):
+                    if name == STOP and value:
+                        yield from value.split(",")
 
 
 async def render(root, helm_cache, cache_root, artifacts, snapshot):
@@ -186,6 +208,9 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
     helm_visitor = HelmVisitor()
     rendered_kustomizations = set()
     kustomizations, releases, sources, settings = {}, {}, {}, {}
+    helm_sources = {}
+    helm_charts = {}
+    helm_source_types = {"HelmRepository": HelmRepository, "OCIRepository": OCIRepository}
 
     async def collect_kustomization(_path, ks, cmd):
         owner = ("Kustomization", ks.namespace, ks.name)
@@ -193,6 +218,13 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
         for doc in documents(await cmd.run()):
             kind = doc.get("kind")
             api_version = doc.get("apiVersion", "")
+            if api_version.startswith("source.toolkit.fluxcd.io/") and kind in (*helm_source_types, "HelmChart"):
+                identity = key(doc, ks.target_namespace or "default")
+                normalized = {**doc, "metadata": {**doc["metadata"], "namespace": identity[0]}}
+                if kind == "HelmChart":
+                    helm_charts[identity] = normalized
+                else:
+                    helm_sources[(kind, *identity)] = normalized
             if kind == "Kustomization" and api_version.startswith("kustomize.toolkit.fluxcd.io/"):
                 identity = key(doc)
                 if identity in kustomizations:
@@ -207,7 +239,7 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
                 spec = doc["spec"]
                 if spec.get("kubeConfig"):
                     snapshot.issues.append(f"HelmRelease {identity[0]}/{identity[1]}: cannot render a remote HelmRelease")
-                releases[identity] = owner, spec
+                releases[identity] = owner, {**doc, "metadata": {**doc["metadata"], "namespace": identity[0]}}
                 snapshot.owners[("HelmRelease", *identity)] = (owner, spec.get("suspend", False))
             elif kind in {"GitRepository", "OCIRepository"} and api_version.startswith("source.toolkit.fluxcd.io/"):
                 identity = (kind, *key(doc, ks.target_namespace or "default"))
@@ -222,8 +254,38 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
     query.kustomization.visitor = git_repo.ResourceVisitor(func=collect_kustomization)
     query.helm_repo.visitor = query.oci_repo.visitor = helm_visitor.repo_visitor()
     query.helm_release.visitor = helm_visitor.release_visitor()
-    with record_failure(snapshot, "Flux discovery"):
-        await git_repo.build_manifest(selector=query, builder=PartialBuilder(snapshot))
+    # Let discovery reach healthy owners even if a sibling path is missing.
+    # The source validation below records unreachable local Kustomizations.
+    options = git_repo.Options(skip_kustomize_path_validation=True)
+    builder = PartialBuilder(snapshot)
+    try:
+        await git_repo.build_manifest(selector=query, builder=builder, options=options)
+    except Exception as err:
+        snapshot.issues.append(f"Flux discovery: {safe_reason(err)}")
+        # Flux Local validates dependencies and chart references for the entire
+        # graph before calling Helm visitors. Reuse successful Kustomize builds
+        # to discover names from independently renderable workloads.
+        for identity, (definition, cmd) in tuple(builder.successful.items()):
+            if ("Kustomization", *identity) not in rendered_kustomizations:
+                with record_failure(snapshot, f"Kustomization {identity[0]}/{identity[1]}"):
+                    await collect_kustomization(None, definition, cmd)
+        known_repos = {(repo.kind, repo.namespace, repo.name) for repo in helm_visitor.repos}
+        for identity, doc in helm_sources.items():
+            if identity not in known_repos:
+                with record_failure(snapshot, f"{identity[0]} {identity[1]}/{identity[2]}"):
+                    helm_visitor.repos.append(helm_source_types[identity[0]].parse_doc(doc))
+        chart_refs = {}
+        for identity, doc in helm_charts.items():
+            with record_failure(snapshot, f"HelmChart {identity[0]}/{identity[1]}"):
+                source = HelmChartSource.parse_doc(doc)
+                chart_refs[source.resource_full_name] = source
+        known_releases = {(release.namespace, release.name) for release in helm_visitor.releases}
+        for identity, (_, doc) in releases.items():
+            if identity not in known_releases:
+                with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]}"):
+                    release = HelmRelease.parse_doc(doc)
+                    release.resolve_chart_ref(chart_refs)
+                    helm_visitor.releases.append(release)
     with record_failure(snapshot, "Flux Git source"):
         validate_git_source(sources.get(LOCAL_SOURCE, {}))
 
@@ -248,7 +310,8 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
     async def collect_release(release):
         identity = (release.namespace, release.name)
         expanded.add(identity)
-        owner, spec = releases[identity]
+        owner, doc = releases[identity]
+        spec = doc["spec"]
         # Record incomplete values, then attempt the chart anyway to discover
         # names already explicit in its render. Never qualify a partial render.
         with record_failure(snapshot, f"HelmRelease {identity[0]}/{identity[1]}"):
@@ -292,8 +355,14 @@ async def render(root, helm_cache, cache_root, artifacts, snapshot):
         with record_failure(snapshot, "Helm repository update"):
             await charts.update()
         for release in helm_visitor.releases:
-            with record_failure(snapshot, f"HelmRelease {release.namespace}/{release.name}"):
+            identity = (release.namespace, release.name)
+            phase = f"HelmRelease {identity[0]}/{identity[1]}"
+            try:
                 await collect_release(release)
+            except Exception as err:
+                snapshot.issues.append(f"{phase}: {safe_reason(err)}")
+                with record_failure(snapshot, phase):
+                    snapshot.declared_names.update(declared_app_template_names(release))
     if expanded != set(releases):
         snapshot.issues.append("not every rendered HelmRelease was inflated")
     if not rendered_kustomizations:

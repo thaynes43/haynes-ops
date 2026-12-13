@@ -158,6 +158,7 @@ class Snapshot:
     config_maps: dict = field(default_factory=dict)
     owners: dict = field(default_factory=dict)
     issues: list = field(default_factory=list)
+    declared_names: set = field(default_factory=set)
 
     def add(self, doc, owner, default_namespace="default"):
         metadata = doc.get("metadata", {})
@@ -171,7 +172,7 @@ class Snapshot:
 
     @property
     def names(self):
-        return frozenset(name for op in self.operators for name in op.names)
+        return self.declared_names.union(name for op in self.operators for name in op.names)
 
     def templates(self, operator):
         return [data for _, data in self.config_maps.get(operator.selection, [])]

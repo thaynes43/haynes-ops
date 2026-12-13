@@ -26,7 +26,9 @@ ambiguous selected templates ConfigMap. Changing `spec.suspend` on a Flux
 Kustomization or HelmRelease in the operator's or selected templates'
 ownership chain also refuses. The renderer continues through independent
 owners where possible so a failure in one app leaves the other apps available
-for host discovery. When neither side reveals a named host, a render failure or
+for host discovery. If app-template fails to inflate, explicit stop hosts in
+its operator container values still count. When neither side reveals a named
+host, a render failure or
 unresolved input emits a warning and passes. A verified removal of stop hosts
 can pass when the base host flag is malformed and the resulting state
 validates. A Flux or shared-component edit passes when the effective state is

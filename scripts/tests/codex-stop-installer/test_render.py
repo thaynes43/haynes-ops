@@ -337,6 +337,25 @@ class RenderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Secret-backed"):
             self.check(self.base, tree.snapshot())
 
+    def test_app_template_chart_failure_retains_explicit_operator_names(self):
+        for args in ([], [NAMED]):
+            with self.subTest(args=args):
+                tree = self.fixture()
+                release = chart_release()
+                del release["spec"]["chart"]
+                release["spec"]["chartRef"] = {"kind": "OCIRepository", "name": "app-template"}
+                release["spec"]["values"] = {"controllers": {"operator": {"containers": {
+                    "operator": {"image": {"repository": OPERATOR_IMAGE}, "args": args},
+                }}}}
+                tree.put(f"{APPS}/operator/release.yaml", release)
+                rendered = tree.snapshot()
+                if args:
+                    self.assertEqual(rendered.names, {"fixture-host"})
+                    with self.assertRaisesRegex(ValueError, "HelmRelease dev-env-system/dev-env-operator"):
+                        self.check(self.base, rendered)
+                else:
+                    self.assertIn("warning:", self.check(self.base, rendered)[0])
+
     def test_helm_post_render_failure_preserves_names_discovered_in_chart(self):
         for args in ((), (NAMED,)):
             with self.subTest(args=args):
@@ -454,6 +473,43 @@ class RenderTests(unittest.TestCase):
             for base, merge in ((named, broken), (broken, named)):
                 with self.subTest(base=base.root), self.assertRaisesRegex(ValueError, "render failed"):
                     asyncio.run(compare(base.root, merge.root, PLAN))
+
+    def test_flux_dependency_cycle_does_not_hide_names_in_same_tree(self):
+        broken = self.fixture(NAMED)
+        broken.extra_owner(configmap(name="unrelated"))
+        unrelated = ks("other-owner", f"./{APPS}/elsewhere")
+        unrelated["spec"]["dependsOn"] = [{"name": "other-owner"}]
+        broken.put(f"{APPS}/another.yaml", unrelated)
+        rendered = broken.snapshot()
+        self.assertEqual(rendered.names, {"fixture-host"})
+        with self.assertRaisesRegex(ValueError, "Flux discovery"):
+            self.check(self.base, rendered)
+
+    def test_unresolved_helm_chart_reference_does_not_hide_names_in_same_tree(self):
+        broken = self.fixture(NAMED)
+        release = chart_release(image="ghcr.io/example/unrelated:1")
+        release["metadata"]["name"] = "unrelated"
+        del release["spec"]["chart"]
+        release["spec"]["chartRef"] = {"kind": "HelmChart", "name": "missing"}
+        broken.extra_owner(release)
+        rendered = broken.snapshot()
+        self.assertEqual(rendered.names, {"fixture-host"})
+        with self.assertRaisesRegex(ValueError, "Flux discovery"):
+            self.check(self.base, rendered)
+
+    def test_missing_kustomization_directory_does_not_hide_names_in_same_tree(self):
+        for args in ((), (NAMED,)):
+            with self.subTest(args=args):
+                broken = self.fixture(*args)
+                broken.extra_owner(configmap(name="unrelated"))
+                broken.put(f"{APPS}/another.yaml", ks("other-owner", "./does-not-exist"))
+                rendered = broken.snapshot()
+                if args:
+                    self.assertEqual(rendered.names, {"fixture-host"})
+                    with self.assertRaisesRegex(ValueError, "Kustomization flux-system/other-owner"):
+                        self.check(self.base, rendered)
+                else:
+                    self.assertIn("warning:", self.check(self.base, rendered)[0])
 
     def test_unrelated_kustomization_failure_does_not_hide_names_in_same_tree(self):
         broken = self.fixture(NAMED)
