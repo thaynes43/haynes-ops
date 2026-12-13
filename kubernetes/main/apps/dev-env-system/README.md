@@ -42,11 +42,11 @@ its workflow cannot also change stop hosts or candidate digests. Once the
 installer is on `main`, the gate runs the policy from the base commit and the
 fixtures exercise the proposed code. **Diff Scope - Success** independently
 runs the base policy when a PR changes the Flux Local workflow together with
-Kubernetes files or the minimum. **Flux Local - Success** checks edits to the Diff Scope
-workflow in turn. Initial installation and PRs that edit both workflow
-definitions rely on maintainer review of those definitions. The required
-checks follow GitHub's branch-protection
-freshness policy. The same installer runs on pushes to `main` and reports an
+Kubernetes files or the minimum. **Flux Local - Success** checks edits to the
+Diff Scope workflow in turn. Maintainers review the bootstrap and changes to
+the workflow definitions, including a standalone edit that would disable a gate
+for later PRs. The required checks follow GitHub's branch-protection freshness
+policy. The same installer runs on pushes to `main` and reports an
 unsafe combination if independent PRs combine after their checks. The gate
 covers GitOps inputs rendered in CI. Direct cluster edits and live values are
 outside that input.

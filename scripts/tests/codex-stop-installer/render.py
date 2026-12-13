@@ -42,23 +42,28 @@ def read_templates(data):
     return yaml.load(data, Loader=UniqueKeys)
 
 
+def document_objects(doc):
+    if doc is None:
+        return
+    if not isinstance(doc, dict):
+        raise ValueError("rendered manifest is not an object")
+    if "kind" not in doc:
+        # Helm 4.2 emits OCI pull notices on stdout. Flux Local's Kustomize
+        # grep can pass them through as a standalone YAML map.
+        if (set(doc) <= {"Pulled", "Digest", "metadata"} and isinstance(doc.get("Pulled"), str)
+                and re.fullmatch(r"sha256:[a-f0-9]{64}", str(doc.get("Digest")))):
+            return
+        raise ValueError("rendered manifest has no kind")
+    if doc["kind"] == "List":
+        for item in doc["items"]:
+            yield from document_objects(item)
+    elif doc["kind"] not in {"Secret", "CustomResourceDefinition"}:
+        yield doc
+
+
 def documents(text):
     for doc in yaml.load_all(text, Loader=SafeLoader):
-        if doc is None:
-            continue
-        if not isinstance(doc, dict):
-            raise ValueError("rendered manifest is not an object")
-        if "kind" not in doc:
-            # Helm 4.2 emits OCI pull notices on stdout. Flux Local's
-            # Kustomize grep can pass them through as a standalone YAML map.
-            if (set(doc) <= {"Pulled", "Digest", "metadata"} and isinstance(doc.get("Pulled"), str)
-                    and re.fullmatch(r"sha256:[a-f0-9]{64}", str(doc.get("Digest")))):
-                continue
-            raise ValueError("rendered manifest has no kind")
-        if doc["kind"] == "List":
-            yield from doc["items"]
-        elif doc.get("kind") not in {"Secret", "CustomResourceDefinition"}:
-            yield doc
+        yield from document_objects(doc)
 
 
 def key(doc, default_namespace="default"):

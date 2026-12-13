@@ -300,6 +300,13 @@ class RenderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     tree.snapshot()
 
+    def test_nested_manifest_lists_preserve_every_configmap(self):
+        wrapped = {"apiVersion": "v1", "kind": "List", "items": [
+            configmap(),
+            {"apiVersion": "v1", "kind": "List", "items": [configmap(image=OVERRIDE)]},
+        ]}
+        self.assertEqual(list(documents(yaml.safe_dump(wrapped))), [configmap(), configmap(image=OVERRIDE)])
+
     def test_helm_oci_notices_are_not_manifest_objects(self):
         digest = "a" * 64
         text = f"Pulled: ghcr.io/example/chart:1.0.0\nDigest: sha256:{digest}\nmetadata: {{}}\n---\nkind: Secret\n"
