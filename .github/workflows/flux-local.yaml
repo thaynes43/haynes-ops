@@ -473,6 +473,12 @@ jobs:
           go run -mod=readonly -p=2 . evidence \
             ghcr.io/thaynes43/dev-env:2.114.0@sha256:a9b9597701263d185f300cab931057a54acf8043be89a2d3307a802e134bf87f \
             2.116.0 refuse
+      - name: Qualify the pinned 2.116.1 recovery release
+        if: ${{ !cancelled() && needs.codex-stop-installer.outputs.installer-changed == 'true' }}
+        run: |
+          go run -mod=readonly -p=2 . evidence \
+            ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab \
+            2.116.0 qualify 2.116.1
 
   success:
     if: ${{ always() && github.event_name == 'pull_request' }}

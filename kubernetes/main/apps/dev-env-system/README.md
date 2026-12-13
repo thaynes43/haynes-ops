@@ -86,8 +86,8 @@ build metadata refuse. After each probe, Actions removes the pulled image.
 
 The Actions summary records the digest, version, capability, minimum and
 verdict. Installer changes run the historical evidence against the 2.116.0
-floor. The pinned 2.116.0 image must **QUALIFY** and the pinned 2.114.0 image
-must **REFUSE**. To check a release on demand, dispatch **Flux Local** with
+floor. The pinned 2.116.0 and 2.116.1 images must **QUALIFY**. The pinned
+2.114.0 image must **REFUSE**. To check a release on demand, dispatch **Flux Local** with
 `candidate_digest` set to `sha256:` followed by 64 lowercase hex digits. The
 dry evidence job probes that single digest in the agent repository against the
 dispatched revision's minimum and writes **QUALIFIED** or **REFUSED** beside
