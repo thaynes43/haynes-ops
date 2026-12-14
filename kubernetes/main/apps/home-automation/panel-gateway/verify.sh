@@ -35,21 +35,28 @@ v = hr["values"]
 app = v["controllers"]["main"]["containers"]["app"]
 assert app["image"]["repository"] == "ghcr.io/thaynes43/panel-runtime"
 assert re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+-[a-f0-9]{40}@sha256:[a-f0-9]{64}", app["image"]["tag"])
+release = app["image"]["tag"].split("-", 1)[0]
+monitor = next(d for d in docs if d["kind"] == "ConfigMap")["data"]["config.yaml"]
+assert f"[BODY].version == pat({release}+*)" in monitor, "Gatus version must match the image release"
+assert "panel-gateway-unlisted" in monitor and "[STATUS] == 403" in monitor
 assert "envFrom" not in app
 assert app["env"]["PANEL_HA_TOKEN"] == {"valueFrom":{"secretKeyRef":{"name":"panel-ha","key":"PANEL_HA_TOKEN"}}}
 assert app["env"]["PANEL_HA_URL"] == os.environ["EXPECTED_WS"]
 assert all(app["probes"][probe][flag] is True for probe in ("startup","readiness","liveness") for flag in ("enabled","custom"))
-assert set(app["env"]) == {"PANEL_ORIGIN","PANEL_HA_URL","PANEL_HA_TOKEN","PANEL_BINDINGS_FILE","PANEL_DISPLAYS_FILE"}
+assert set(app["env"]) == {"PANEL_ADMISSION","PANEL_ORIGIN","PANEL_HA_URL","PANEL_HA_TOKEN","PANEL_BINDINGS_FILE","PANEL_DISPLAYS_FILE"}
 assert all(app["probes"][probe]["spec"]["httpGet"] == {"path":"/version.json","port":8000}
            for probe in ("startup","readiness","liveness"))
 assert not v["defaultPodOptions"]["automountServiceAccountToken"]
 assert v["defaultPodOptions"]["dnsConfig"]["options"] == [{"name":"ndots", "value":"1"}]
 assert app["securityContext"]["readOnlyRootFilesystem"]
 assert len(v["controllers"]) == 1 and len(v["controllers"]["main"]["containers"]) == 1
-assert set(v["persistence"]) == {"display"} and v["persistence"]["display"]["name"] == "panel-display-config"
+assert set(v["persistence"]) == {"display","admission"} and v["persistence"]["display"]["name"] == "panel-display-config"
 assert v["persistence"]["display"]["globalMounts"] == [{"path":"/run/panel","readOnly":True}]
 assert app["env"]["PANEL_BINDINGS_FILE"] == "/run/panel/bindings.json"
-assert app["env"]["PANEL_DISPLAYS_FILE"] == "/run/panel/displays.json"
+assert v["persistence"]["display"]["items"] == [{"key":"bindings.json","path":"bindings.json"}]
+assert v["persistence"]["admission"] == {"type":"secret","name":"panel-lan-admission","defaultMode":288,"globalMounts":[{"path":"/run/admission","readOnly":True}]}
+assert app["env"]["PANEL_DISPLAYS_FILE"] == "/run/admission/addresses.json"
+assert app["env"]["PANEL_ADMISSION"] == "lan"
 policy = by_kind["CiliumNetworkPolicy"]
 assert len(policy["egress"]) == 2
 assert policy["egress"][0]["toPorts"][0]["rules"]["dns"] == [{"matchName":"home-assistant.home-automation.svc.cluster.local"}]
@@ -62,6 +69,8 @@ assert route["spec"]["tls"]["secretName"] == "certificate-haynesops"
 assert len(route["spec"]["routes"]) == 1
 rule = route["spec"]["routes"][0]
 assert rule["match"].startswith("Host(" + chr(96) + app["env"]["PANEL_ORIGIN"].removeprefix("https://") + chr(96) + ") && (")
+assert "/activate" not in rule["match"] and "/ws" in rule["match"] and "/session" in rule["match"]
+assert "middlewares" not in rule
 assert rule["services"] == [{"kind":"Service","name":"panel-gateway","port":8000}]
 assert policy["enableDefaultDeny"] == {"ingress":True,"egress":True}
 assert len(policy["ingress"]) == 1

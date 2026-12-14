@@ -10,11 +10,17 @@ data:
     endpoints:
       - name: panel-gateway-shell
         group: internal
-        url: "https://panel.haynesops.com/activate"
+        url: "https://panel.haynesops.com/version.json"
         interval: 1m
         conditions:
           - "[STATUS] == 200"
-          - "[BODY] == pat(*<title>Activate panel*)"
+          - "[BODY].version == pat(0.2.0+*)"
+      - name: panel-gateway-unlisted
+        group: internal
+        url: "https://panel.haynesops.com/"
+        interval: 1m
+        conditions:
+          - "[STATUS] == 403"
       - name: panel-gateway-upstream
         group: internal
         url: "https://panel.haynesops.com/healthz"

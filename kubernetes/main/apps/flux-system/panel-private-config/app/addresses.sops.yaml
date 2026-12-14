@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: panel-lan-admission
+    namespace: home-automation
+type: Opaque
+stringData:
+    addresses.json: ENC[AES256_GCM,data:BKamD2570CiJQrXb71bYDebteq/qr+U8tL4+pF7PkEO2w58TSowQJWaOnJvFmDEs5+su48LyadtpyL4=,iv:zA/QXuKlb2u9OXjQueNwxT7IcamFaIpc9Z2P0oJXbtY=,tag:2mbq384hfqS6dZvhLLlFJA==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA0OWcySnVwbitBaTV5VFdi
+            N3hmRyt4VU81SkY1dzB0ZWM3aWdsclJNUzJzCjJxOTVveklrSXY0QzNQZGZ1ZFAx
+            VkVJMVhFT2Rja1hqRlBoeDhHQjJMM3MKLS0tIEhwQ3QzMk1VNjExYXlnNDNzTXVL
+            b1ovejJsa3BBZGdrcTZRVWFFdTdXNlkKXQUnS4wEJqUfkB78keUVSa+U3cZtbH1p
+            C5wB9UBv8Z7Wwt8J8JJhO0TzABeLUujV7p72KjIsvulg6tPMbVRzEw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1fgcpv3pj63g59knp6vlz9xxru4hv9apyueg3fc0637hawc53ey3qp4xugr
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-14T02:22:18Z"
+    mac: ENC[AES256_GCM,data:9HGHOGLP2efDQyoLY+2aMPypGGX6IITbCEMv0NgNCqtorl9tkwl/rzuibpdnO5JTL9l/UG9dRRxZpEVSADvHuLDOMX/ddHXM+0LanTXwFK9uTIiHpfVv0fjsEgdpLJwCqtUaMIx1VoQmVSGPLXdCA1/12RyUDUzG/ECj06gGQAc=,iv:FkHV29BeSGJZGwRGlNJbyLH/+xa8cz7JSlUkTTzkAcM=,tag:SuE9b8OX8VnIWS/hb0Y4pg==,type:str]
+    version: 3.13.3
