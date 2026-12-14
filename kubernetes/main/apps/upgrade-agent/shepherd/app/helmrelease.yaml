@@ -408,6 +408,35 @@ spec:
               readOnlyRootFilesystem: true
               capabilities:
                 drop: ["ALL"]
+      # OP1083: publish a preview from the lane's last saved records on its own clock.
+      order-plan:
+        type: cronjob
+        cronjob:
+          schedule: "40 * * * *"
+          timeZone: America/New_York
+          concurrencyPolicy: Forbid
+          backoffLimit: 0
+          successfulJobsHistory: 1
+          failedJobsHistory: 1
+        pod:
+          restartPolicy: Never
+        containers:
+          plan:
+            image:
+              repository: ghcr.io/thaynes43/upgrade-shepherd
+              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+            command: ["/usr/local/bin/node", "/opt/shepherd/run-order-plan.mjs"]
+            resources:
+              requests:
+                cpu: 25m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities:
+                drop: ["ALL"]
     defaultPodOptions:
       automountServiceAccountToken: true   # read-only cluster diagnosis via the SA
       securityContext:

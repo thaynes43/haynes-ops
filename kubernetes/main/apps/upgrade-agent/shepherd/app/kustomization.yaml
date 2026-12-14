@@ -39,6 +39,8 @@ configMapGenerator:
       # summary the health gate's 06:30 CronJob sends.
       - resources/night-claim.mjs
       - resources/night-summary.mjs
+      - resources/lane-orders.mjs
+      - resources/run-order-plan.mjs
 generatorOptions:
   disableNameSuffixHash: true
   labels:
