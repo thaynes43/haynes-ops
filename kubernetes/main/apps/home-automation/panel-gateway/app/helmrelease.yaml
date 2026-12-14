@@ -36,7 +36,8 @@ spec:
                     name: panel-ha
                     key: PANEL_HA_TOKEN
               PANEL_BINDINGS_FILE: /run/panel/bindings.json
-              PANEL_DISPLAYS_FILE: /run/panel/displays.json
+              PANEL_ADMISSION: lan
+              PANEL_DISPLAYS_FILE: /run/admission/addresses.json
             # /healthz is 503 during an HA outage. Keep serving the shell during recovery.
             probes:
               liveness: &shell
@@ -85,9 +86,19 @@ spec:
           http:
             port: 8000
     persistence:
+      admission:
+        type: secret
+        name: panel-lan-admission
+        defaultMode: 288
+        globalMounts:
+          - path: /run/admission
+            readOnly: true
       display:
         type: secret
         name: panel-display-config
+        items:
+          - key: bindings.json
+            path: bindings.json
         defaultMode: 288 # 0440
         globalMounts:
           - path: /run/panel
