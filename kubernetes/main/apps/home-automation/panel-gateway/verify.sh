@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Validate the inactive pilot against the AppDaemon provider reference without a cluster.
+# Validate the private pilot against the AppDaemon provider reference without a cluster.
 set -euo pipefail
 cd "$(dirname "$0")"
-if ! yq -e '[.resources[] | select(test("panel-gateway"))] | length == 0' ../kustomization.yaml >/dev/null; then
-    echo "Unexpected pilot activation in the namespace." >&2
+if ! yq -e '[.resources[] | select(test("panel-gateway"))] | length == 1' ../kustomization.yaml >/dev/null; then
+    echo "Pilot must appear once in the namespace." >&2
     exit 1
 fi
 source_ref=../appdaemon/app/externalsecret.yaml
@@ -18,19 +18,21 @@ case "$upstream" in
     *) exit 1 ;;
 esac
 kustomize build app | yq -o=json -I=0 '.' | python3 -I -c '
-import json, os, sys
+import json, os, re, sys
 docs = [json.loads(line) for line in sys.stdin]
 assert all(d["metadata"]["namespace"] == "home-automation" for d in docs)
-by_kind = {d["kind"]: d["spec"] for d in docs}
-assert len(docs) == len(by_kind) == 4
+by_kind = {d["kind"]: d.get("spec") for d in docs}
+assert len(docs) == len(by_kind) == 6
 es = by_kind["ExternalSecret"]
 assert es["secretStoreRef"] == {"kind":"ClusterSecretStore", "name":"onepassword-connect"}
 assert es["data"] == [{"secretKey":"PANEL_HA_TOKEN","remoteRef":{"key":"appdaemon","property":"TOKEN"}}]
 assert "dataFrom" not in es and es["target"] == {"name":"panel-ha","creationPolicy":"Owner"}
 hr = by_kind["HelmRelease"]
-assert hr["suspend"] is True
+assert not hr.get("suspend", False)
 v = hr["values"]
 app = v["controllers"]["main"]["containers"]["app"]
+assert app["image"]["repository"] == "ghcr.io/thaynes43/panel-runtime"
+assert re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+-[a-f0-9]{40}@sha256:[a-f0-9]{64}", app["image"]["tag"])
 assert "envFrom" not in app
 assert app["env"]["PANEL_HA_TOKEN"] == {"valueFrom":{"secretKeyRef":{"name":"panel-ha","key":"PANEL_HA_TOKEN"}}}
 assert app["env"]["PANEL_HA_URL"] == os.environ["EXPECTED_WS"]
@@ -51,5 +53,16 @@ assert len(policy["egress"]) == 2
 assert policy["egress"][0]["toPorts"][0]["rules"]["dns"] == [{"matchName":"home-assistant.home-automation.svc.cluster.local"}]
 assert policy["egress"][1]["toServices"] == [{"k8sService":{"serviceName":"home-assistant","namespace":"home-automation"}}]
 assert policy["egress"][1]["toPorts"] == [{"ports":[{"port":"8123","protocol":"TCP"}]}]
+route = next(d for d in docs if d["kind"] == "IngressRoute")
+assert route["metadata"]["annotations"]["kubernetes.io/ingress.class"] == "traefik-internal"
+assert route["spec"]["entryPoints"] == ["websecure"]
+assert route["spec"]["tls"]["secretName"] == "certificate-haynesops"
+assert len(route["spec"]["routes"]) == 1
+rule = route["spec"]["routes"][0]
+assert rule["match"].startswith("Host(" + chr(96) + app["env"]["PANEL_ORIGIN"].removeprefix("https://") + chr(96) + ") && (")
+assert rule["services"] == [{"kind":"Service","name":"panel-gateway","port":8000}]
+assert policy["enableDefaultDeny"] == {"ingress":True,"egress":True}
+assert len(policy["ingress"]) == 1
+assert policy["ingress"][0]["fromEndpoints"] == [{"matchLabels":{"io.kubernetes.pod.namespace":"network","app.kubernetes.io/instance":"traefik-internal-network"}}]
 print("Pilot manifest checks passed. One AppDaemon field, HA endpoint, shell probes and isolation.")
 '

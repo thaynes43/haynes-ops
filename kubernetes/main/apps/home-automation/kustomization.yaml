@@ -15,3 +15,4 @@ resources:
   - ./ha-mcp/ks.yaml
   - ./cigar-mcp-hop/ks.yaml
   - ./appdaemon/ks.yaml
+  - ./panel-gateway/ks.yaml

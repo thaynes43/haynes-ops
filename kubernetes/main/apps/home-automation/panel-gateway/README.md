@@ -1,35 +1,36 @@
 # Connected Panel pilot
 
-OP1029 / OP1097. This directory is inactive. The namespace does not include
-it, the HelmRelease is suspended, and there is no ingress. Applying
-the app directly would bypass the normal release process. Use
-`./verify.sh` to validate the manifests offline.
+OP1029 under OP1021 and OP1097. Tom authorized publication and a read-only
+LAN service on 13 December 2026 Eastern (note 12164). The existing dashboards,
+AppDaemon workload and UniFi displays stay unchanged. Run `./verify.sh` for
+offline checks. The release comes from the Panel Image workflow in
+`thaynes43/hass-sandbox`. Pin both the commit tag and registry digest.
 
-## Home Assistant identity
+## Private inputs
 
-On 13 December 2026 Tom selected AppDaemon’s existing HA credential for the
-read-only pilot (OP1013 Q05, OP1029 note 12162). The panel ExternalSecret
-requests the one property that AppDaemon uses for the HASS plugin. The
-server reads it from `PANEL_HA_TOKEN`. Keep the rest of the AppDaemon item,
-the generated AppDaemon configuration and the HA token out of the client.
+The gateway uses the same HA identity as AppDaemon for this pilot (Q05,
+note 12162). External Secrets selects the single HASS token property.
+No client receives it. Gateway policy declares zero actions and subscribes
+to the entities for active views. HA permissions can exceed that policy.
+Rotation affects both consumers. Reloader watches the gateway inputs.
 
-The HA identity is shared. Its rights may exceed the gateway’s read policy.
-The connected policy declares zero actions, and the upstream follows an
-explicit list of entities for the active views. Rotation or revocation
-affects both consumers. Reloader picks up updates to the panel’s copy.
-Never rotate the shared credential as a panel rollback step.
+Flux decrypts the separate view bindings and display digest map in
+`flux-system/panel-private-config` using the existing controller key.
+Keep raw bindings and activation material out of the repository. Mount
+the resulting files read-only. Give each pilot browser its own activation
+token through a private channel. Revoke a display by removing its digest,
+re-encrypting and rolling the gateway.
 
-The display still needs a separate session. Mount the reviewed private
-bindings and display digest map as `bindings.json` and `displays.json` from
-`panel-display-config`. Keep private data and activation material out of git.
+## Checks and rollback
 
-## Rollout boundary
+Only internal Traefik routes the HTTPS origin. Check the shell and upstream
+separately in Gatus. The three pod probes check the version manifest.
+An upstream outage should turn `/healthz` red while the panel remains
+reachable. Verify a warning, safe reload, unchanged restart count and
+a fresh snapshot after recovery without reactivation.
 
-The local image tag records the build version only. Before enabling this
-app, confirm OP1013 Q04, publish and pin the tested image by digest, provide
-the two private files, configure internal HTTPS and test the route. Keep
-the existing dashboards and devices unchanged. Check `/healthz` separately
-as the HA dependency signal. During an isolated upstream outage, verify the
-shell can reload, readings stay marked stale or unavailable, the process
-does not restart and a fresh update arrives after recovery without a new
-activation. OP1029 note 12160 describes that acceptance test.
+For a later release, revert to the prior verified tag and digest with its
+matching configuration. For this first deployment, revert the pilot PR to
+withdraw the route and both Flux entries. Verify removal of the route,
+service and monitors. Leave the shared HA credential and original dashboards
+in place. Pointing any physical display at the service is separate work.

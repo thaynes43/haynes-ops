@@ -1,0 +1,19 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: panel-gateway
+  annotations:
+    external-dns.kubernetes.io/target: internal.haynesops
+    kubernetes.io/ingress.class: traefik-internal
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`panel.haynesops.com`) && (Path(`/`) || Path(`/activate`) || Path(`/session`) || Path(`/version.json`) || Path(`/healthz`) || Path(`/ws`) || PathPrefix(`/assets/`))
+      services:
+        - kind: Service
+          name: panel-gateway
+          port: 8000
+  tls:
+    secretName: certificate-haynesops
