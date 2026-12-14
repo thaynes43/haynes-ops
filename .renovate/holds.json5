@@ -34,6 +34,23 @@
   packageRules: [
     {
       description: [
+        'DISABLED every Postgres-related update: server images, init images, the CNPG operator chart and vector-extension images. Renovate opens no PR for any of them.',
+        'Reason: Tom (2026-12-14): "Blacklist postgres updates those should not open renovate PRs things can go very wrong." A Postgres or operator change can break replication, backups (CNPG 1.31 removed in-tree Barman), or on-disk format. The older per-package holds below only bounded majors, and the cloudnative-pg chart hold missed the OCI package name (ghcr.io/cloudnative-pg/charts/cloudnative-pg), so PR #5221 opened anyway.',
+        'Resume: MANUAL ONLY: a planned, tracked database change bumps these by hand. Never lift this rule for convenience.',
+        'Recorded: 2026-12-14 by claude (hass-sandbox-1214-195606, OP1216 follow-on) per Tom. Closed PRs: #4867 #4872 #5002 #5098 #5109 #5221.',
+      ],
+      matchPackageNames: [
+        '/postgres/',
+        '/cloudnative-pg/',
+        '/vectorchord/',
+        '/pgvecto/',
+        '/pgvector/',
+        '/postgis/',
+      ],
+      enabled: false,
+    },
+    {
+      description: [
         'DISABLED Studio image bumps: update the API, MCP, migration Job and web digests together from a successful Studio images run.',
         'Reason: the API image owns the database schema. Each image promotion needs the matching digest-named Job and Flux health gate.',
         'Resume: MANUAL — use the upgrade procedure in docs/reference/studio-deployment.md.',
