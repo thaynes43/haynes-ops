@@ -17,7 +17,8 @@ Rotation affects both consumers. Reloader watches the gateway inputs.
 ## Direct access from reserved displays
 
 Tom chose permanent IP admission for the read-only pilot under OP1125.
-The isolated private Flux configuration supplies two exact address mappings.
+The isolated private Flux configuration supplies three exact address
+mappings, one for each wall display and one for the Windows test PC.
 The other mount exposes only the bindings. This deployment ignores previous
 tokens. The root opens Home with no activation, cookie or time limit.
 
