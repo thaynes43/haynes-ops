@@ -528,8 +528,10 @@ rest of `home-automation/**` auto-merges):
 
 **3. Holds** (`.renovate/holds.json5`, version-blacklisted — see
 [Holds registry](#holds-registry--reasoned-release-blacklist) below):
-`cloudnative-pg` chart (≥0.30.0 / operator 1.31.0+,
-until the Barman-Cloud-plugin migration), `docker.io/library/node` majors (ride the
+`cloudnative-pg` chart (≥0.30.0 / operator 1.31.0+: 0.30.0 is held for a
+deliberate work-order rollout; native Barman backups are removed at 0.31.0 / operator
+1.32.0, so all four clusters must move to the Barman Cloud Plugin first),
+`docker.io/library/node` majors (ride the
 22 LTS line until ~2027-04).
 
 **4. Manual-by-omission / one-way** — anything in no allowlist still opens ordinary
