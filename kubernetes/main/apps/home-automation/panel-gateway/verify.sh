@@ -39,6 +39,7 @@ assert set(app["env"]) == {"PANEL_ORIGIN","PANEL_HA_URL","PANEL_HA_TOKEN","PANEL
 assert all(app["probes"][probe]["spec"]["httpGet"] == {"path":"/version.json","port":8000}
            for probe in ("startup","readiness","liveness"))
 assert not v["defaultPodOptions"]["automountServiceAccountToken"]
+assert v["defaultPodOptions"]["dnsConfig"]["options"] == [{"name":"ndots", "value":"1"}]
 assert app["securityContext"]["readOnlyRootFilesystem"]
 assert len(v["controllers"]) == 1 and len(v["controllers"]["main"]["containers"]) == 1
 assert set(v["persistence"]) == {"display"} and v["persistence"]["display"]["name"] == "panel-display-config"
@@ -47,6 +48,7 @@ assert app["env"]["PANEL_BINDINGS_FILE"] == "/run/panel/bindings.json"
 assert app["env"]["PANEL_DISPLAYS_FILE"] == "/run/panel/displays.json"
 policy = by_kind["CiliumNetworkPolicy"]
 assert len(policy["egress"]) == 2
+assert policy["egress"][0]["toPorts"][0]["rules"]["dns"] == [{"matchName":"home-assistant.home-automation.svc.cluster.local"}]
 assert policy["egress"][1]["toServices"] == [{"k8sService":{"serviceName":"home-assistant","namespace":"home-automation"}}]
 assert policy["egress"][1]["toPorts"] == [{"ports":[{"port":"8123","protocol":"TCP"}]}]
 print("Pilot manifest checks passed. One AppDaemon field, HA endpoint, shell probes and isolation.")
