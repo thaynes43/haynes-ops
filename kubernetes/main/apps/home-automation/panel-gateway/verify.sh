@@ -28,6 +28,8 @@ assert es["secretStoreRef"] == {"kind":"ClusterSecretStore", "name":"onepassword
 assert es["data"] == [{"secretKey":"PANEL_HA_TOKEN","remoteRef":{"key":"appdaemon","property":"TOKEN"}}]
 assert "dataFrom" not in es and es["target"] == {"name":"panel-ha","creationPolicy":"Owner"}
 hr = by_kind["HelmRelease"]
+source = next(d for d in docs if d["kind"] == "OCIRepository")
+assert source["metadata"]["name"] == hr["chartRef"]["name"] == "panel-gateway-app-template"
 assert not hr.get("suspend", False)
 v = hr["values"]
 app = v["controllers"]["main"]["containers"]["app"]

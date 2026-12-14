@@ -10,3 +10,13 @@ resources:
   - ./networkpolicy.yaml
   - ./ingressroute.yaml
   - ./gatus.yaml
+# Give the pilot its own chart source so pruning this deployment cannot remove
+# the shared app-template object used by other home-automation releases.
+patches:
+  - target:
+      kind: OCIRepository
+      name: app-template
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: panel-gateway-app-template
