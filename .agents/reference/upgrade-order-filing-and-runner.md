@@ -1,0 +1,67 @@
+# Filing an upgrade order and running its session
+
+OP1084 is an offline design. Nothing here is installed. The planner stays a library and the plan publisher is deferred. [OP1083 decision 11508](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1083#activity-11508)
+
+## Order states and ownership
+
+| State | Who moves it |
+|---|---|
+| Eligible `file` row | The planner previews one exact PR head. The filer uses `fenceOrder` with fresh order and receipt snapshots. |
+| Receipt `awaiting` | The filer appends the key and the original order payload to the receipt ledger. This key is eligible for its first insert only. |
+| Receipt `consumed` | The store records `filed` atomically with an insert, or records `retired` with a reason when an orphan expires. Both dispositions permanently close the key to inserts. |
+| Order `pending`, `dispatch: ready` | The filer creates the headed key with the existing single-encoded JSON order shape. It carries string `pr`, `repo`, `class`, `reason`, `status`, `created` and `updated`, plus the key, full head, dispatch marker, failing check names and expiry. Legacy pending rows await their own consumer. |
+| Order `claimed` | The v2 runner atomically reserves the row and binds the exact session name before any create request. |
+| Order `done`, `failed`, `escalated` | The acknowledgement reader records the session's terminal report. The runner also uses terminal `failed` when retiring an order with a recorded disposition and no report. |
+
+## Filing and crash recovery
+
+1. Read fresh eligibility for the exact head and both store snapshots. Missing or non-object store snapshots mean wait, and an unreadable snapshot stops writes. A receipt is readable only with a valid state, full order payload and required disposition fields. This includes the repository, reason, full head and timestamps. An existing order key or a pending or claimed order for the PR fences a new write.
+2. Append one create-only receipt for `wo-<PR>-<full head>` to the ledger. An append race uses the winning receipt. A crash before the append leaves neither object. A crash after the append can leave an `awaiting` receipt and no order.
+3. Re-read the receipt and orders. Use the supplied execution time to check expiry. The store adapter must compare against the order version, confirm the matching receipt is still awaiting its first insert, and commit the create-only insert and the receipt's `consumed/filed` transition atomically. Competing writes are no-ops for that pass. A lost reply stops the batch. If the write landed, the consumed receipt prevents another insert even after the order row is pruned.
+
+A fresh plan can finish an orphan's original insert while the same head and class remain eligible with the same failing checks and the receipt is unexpired. Changed facts wait. At the receipt's expiry the filer sweeps awaiting receipts, including keys that have left the plan, and the store atomically records `consumed/retired` with the reason. Retirement compares the order version and requires an awaiting receipt with no order. The original receipt payload stays immutable in both cases.
+
+Receipts must outlive every order row for their key. Preserve spent keys and their dispositions across pruning, expiry, compaction and rotation for as long as any filer could present that key. Stop filing before the store would have to evict one. The current ledger and orders are separate ConfigMaps. A future storage adapter must demonstrate the combined transaction and retention contract before filing is enabled. The offline store fixture exercises stale reads, competing writes, lost replies, pruning and durable orphan retirement.
+
+## Starting a session and acknowledging it
+
+The coordinator's 2026-12-07 read recorded CallerPolicy `dev-env-system/upgrade-agent.upgrade-shepherd` for ServiceAccount `upgrade-agent/upgrade-shepherd`. It allows one concurrent session, one create per hour, one escalation, four queued and four queued urgent. The `wo-` entry is lane `upgrade`, kind `remote`, profile `ops`, repo `haynes-ops`, model `claude-opus-5-5`, `staleAfter: 180m` and `onUnreported: failed`. Its brief still says “This lane's work has not moved to dev-env v2 yet ... Change nothing”. The operator has `--enable-summoned-lanes=true` and no `--summon-create-kinds` flag. [OP1084](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1084)
+
+Use the caller-supplied time and start from 09:00 inclusive to 20:00 exclusive in America/New_York. The runner adapter supplies a complete caller-wide session list and the operator's authoritative hourly counter with its window bounds. Missing, unreadable or stale facts mean wait. A pending row without the ready marker, a claimed row, a matching session in any state, an occupied caller slot and a spent quota also wait. The runner requests no queue slots. The operator must enforce caller-wide concurrency and its hourly limit at admission, including during simultaneous claims of different keys and at an hour boundary.
+
+Use the order key as both `name` and `idempotencyKey`. It fits the client's 63-character DNS label limit. Send `mode: remote`, `lane: upgrade` and brief data with the PR number, full head, order class and failing check names. The runner adapter supplies the expected-check catalogue from the configured check map for that exact head. Only catalogue names that match the single-line ASCII pattern and fit within 128 characters enter the brief. Keep the number of dropped names in runner diagnostics. A check-fix order with zero valid failing names waits. The approved session template must treat every field as data.
+
+Two readers can both propose a start. The runner adapter atomically changes `pending` to `claimed` and binds the exact name. Only the winner may send one POST, after rechecking the current head, caller capacity and start window. Read by exact name or key before creating, as the [curation caller](../../kubernetes/main/apps/upgrade-agent/cigar-curation/app/resources/summon.sh) does. Only a response or read naming the exact session confirms the start. Before doing any work the session itself must verify its own exact name and the current full PR head against the bound order.
+
+On an explicit refusal, including HTTP 409, record terminal `failed` with disposition `create-refused`, the refusal reason and an ISO `updated` timestamp. On an unconfirmed answer or a crash after reservation, record the claim as unconfirmed with the evidence and only read for the exact session. A later confirmed read keeps it claimed for a report. Expiry retires it with the unconfirmed-create reason if the name never appears. A suffixed name cannot take the order. The runner never resends the POST after a refusal, an unconfirmed answer or a crash.
+
+The report reader verifies provenance, selects the order key, and supplies the order row and raw receipt for that key. It marks the order read `authoritative: true` only when it comes from the authoritative store. The reader uses these decisions to move its cursor.
+
+| Decision | Evidence and cursor rule |
+|---|---|
+| `retry` | An unreadable observation, an absent row without conclusive receipt evidence, a claim that is still missing, a session mismatch in a cached row, or an eligible claim whose consumed receipt is unavailable. Keep the report and cursor and reread both stores. A consumed `filed` receipt alone proves insertion only. |
+| `apply` | A matching full head, exact session bound on a claimed row, accepted outcome and existing `consumed/filed` receipt. Advance after the atomic write succeeds. On a conflict or lost reply, reread before moving the cursor. |
+| `noop` | The row or consumed receipt records the same session and outcome for the same head. Advance, including on replay after pruning. |
+| `reject` | The report's head differs from the selected key's recorded head, the outcome is unsupported, or a durable acknowledgement records a conflicting outcome. Advance. |
+| `dead` | A recorded supersession, expiry, retirement or explicit create refusal, a consumed receipt binding a different session, or an authoritative read showing that the report or bound session differs from the deterministic name. Advance and retain the reason. |
+
+The store must compare both observed versions and atomically update the order's terminal status, `ack` and `updated` together with `session` and `ack` on the existing consumed receipt. Acknowledgement handling creates no receipt. The original receipt payload stays immutable. For a filed order closed without a report, the store must preserve its recorded `orderDisposition` on that same receipt before pruning. Keep the receipt's evidence for the lifetime of possible report replay, including after cursor write loss. The fixture tests a stale pre-claim read and a replay after pruning, with a later valid acknowledgement still applying.
+
+## Head moves, expiry and pages
+
+A closed PR or a moved head supersedes the old order. The runner records the terminal disposition with an ISO `updated` timestamp. The planner can then file an eligible new head. Any old live session still occupies the caller's slot and must stop work when its head check fails. The seven-day preview expiry also retires the order. The operator's 180-minute timeout is separate and can supply a `failed` report for an unreported session.
+
+Planning, ordinary waits, receipt recovery and retirement, supersession, expiry, refusal, duplicate or rejected reports, and `failed` or `escalate` acknowledgements only record state or diagnostics. None pages anyone. A separately approved escalation route can read an escalation acknowledgement.
+
+The offline publication helper waits when the observation bundle is missing or unreadable. It requires a complete independent inventory of PR numbers and full heads. It validates the corresponding open-PR records, including reason, findings, files, check results and retry and pin-wait facts. The caller must represent an inapplicable retry or pin wait as null and a complete empty list as an array. A mismatch or malformed record keeps the previous plan. The byte cap bounds the output, including the oversize marker. A shared sequencer must assign each run a monotonic generation before the run reads inputs. Read the previous generation with the previous plan and its resource version, and write the next generation and plan together under compare-and-swap. Start timestamps are diagnostic and supply time to the planner. [OP1083 review 11504](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1083#activity-11504)
+
+## Remaining gates to a first real order
+
+| Gate | Owner | Evidence needed |
+|---|---|---|
+| Replace the placeholder brief for the `wo-` entry | Dev-env coordinator and Tom, [OP609](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/609) | Approved template treats every field as data, preserves approvals and reports a terminal result. Show the session verifies its exact name and the full PR head before work, including a head move after the runner's last check. |
+| Enable remote summon creates and enforce caller-wide limits | Dev-env coordinator and Tom for policy, dev-env operator for admission, OP609 | Reviewed setting and admission proof for the caller identity. Exercise both limits with overlapping distinct claims and across an hour boundary. |
+| Choose where the filer and runner can run | Night lane owner, [OP733](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/733) | Running, Pending and Failed cases preserve F4, health and morning results. OP1083 review 11504 explains how the previous placement changed them. |
+| Give v2 exclusive custody of headed keys | OP601 upgrade coordinator and dev-env coordinator | [OP606](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/606) is the first end-to-end owner-lane order and a dependency of OP609. [OP610](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/610) follows OP609 for the v2 cutover. Show the existing `dev-env-ops` watcher cannot claim or prune a headed key, cannot launch or requeue it, and handles only its own keys during fallback. |
+| Ship the modules and connect fresh inputs and durable stores | OP601 upgrade coordinator owns the filer, runner and report adapters, with the night lane owner for shared stores | Reviewed ConfigMap wiring and bounded storage. Prove atomic insert and receipt consumption, orphan retirement, retention after pruning, atomic pending-to-claimed transition, authoritative session and counter reads, refusal and unconfirmed-create records, and waits on missing runner observations. Prove atomic acknowledgement updates to existing receipts, preservation of closure evidence and cursor recovery after conflict, a lost reply or pruning. If a publisher is approved, prove complete inventory and generation CAS. |
+| Approve the canary and prove revert | Night lane owner, [OP548](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/548), [OP556](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/556) and [OP753](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/753) | Use the OP606 end-to-end evidence before OP609 and keep OP610 fallback separate. Require one bounded canary with verification and a revert drill with recovery evidence. OP601 and Tom approve the first real order and session window. |

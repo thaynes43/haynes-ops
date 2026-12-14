@@ -139,6 +139,9 @@ The selftest fails when a workflow's filter and the check map drift apart.
 
 ## Order plan (preview)
 
+The [order filing and runner design](../reference/upgrade-order-filing-and-runner.md)
+has fixture tests for receipts, session decisions and acknowledgements. None of it runs in the cluster.
+
 The order planner and filing fence are in `lane-orders.mjs` and covered by offline
 selftests. The night tick does not call the module, and the scripts ConfigMap does not
 ship it yet. This slice publishes no preview, files no order and starts no session.
