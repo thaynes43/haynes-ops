@@ -35,6 +35,10 @@ v = hr["values"]
 app = v["controllers"]["main"]["containers"]["app"]
 assert app["image"]["repository"] == "ghcr.io/thaynes43/panel-runtime"
 assert re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+-[a-f0-9]{40}@sha256:[a-f0-9]{64}", app["image"]["tag"])
+release = app["image"]["tag"].split("-", 1)[0]
+monitor = next(d for d in docs if d["kind"] == "ConfigMap")["data"]["config.yaml"]
+assert f"[BODY].version == pat({release}+*)" in monitor, "Gatus version must match the image release"
+assert "panel-gateway-unlisted" in monitor and "[STATUS] == 403" in monitor
 assert "envFrom" not in app
 assert app["env"]["PANEL_HA_TOKEN"] == {"valueFrom":{"secretKeyRef":{"name":"panel-ha","key":"PANEL_HA_TOKEN"}}}
 assert app["env"]["PANEL_HA_URL"] == os.environ["EXPECTED_WS"]
