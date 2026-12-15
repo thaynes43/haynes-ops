@@ -230,6 +230,10 @@ const track = (s, ev) => {
   if (s.item.rollback && ev.type === 'revert-merged') {
     Object.assign(s.item.rollback, { revert_pr: ev.evidence.revert_pr, revert_sha: ev.evidence.revert_commit, revert_at: ev.at });
   }
+  if (s.item.rollback && ev.type === 'recovery-verified') s.item.rollback.recovery = 'verified';
+  if (s.item.rollback && (ev.type === 'recovery-failed' || (ev.type === 'escalated' && ['failed', 'reverting'].includes(ev.from)))) {
+    Object.assign(s.item.rollback, { recovery: 'failed', revert_failed_at: ev.at });
+  }
 };
 // The history's items in the format's shape, enough for record-format.mjs
 // rememberedReverted(): is a package at a version remembered as reverted anywhere, whatever

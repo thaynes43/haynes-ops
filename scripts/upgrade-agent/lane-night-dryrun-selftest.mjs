@@ -92,7 +92,8 @@ ok(count(classify, /\bfetch\s*\(/g) === 0, 'lane-classify.mjs: no fetch');
 // 'patch' is left out: it is also a Renovate update type in lane-classify.mjs; kubectl
 // patch and gh api -X PATCH are covered by the allowlist cases in section 2.
 const MUTATING = /['"](merge|comment|edit|close|reopen|review|ready|lock|unlock|push|commit|checkout|switch|branch|tag|reset|rebase|annotate|label|replace|delete|create|scale|rollout|exec|cp|run|set|taint|cordon|drain|reconcile|suspend|resume|POST|PUT|DELETE)['"]/g;
-ok(!MUTATING.test(classify), 'lane-classify.mjs: no mutating verb literal', String(classify.match(MUTATING)));
+const classifyCommands = classify.replace("type === 'commit' && mode === '160000'", 'false');
+ok(!MUTATING.test(classifyCommands), 'lane-classify.mjs: no mutating verb literal', String(classifyCommands.match(MUTATING)));
 ok(!(night.match(MUTATING) || []).length, 'run-night.mjs: no mutating verb literal', String(night.match(MUTATING)));
 ok(count(night, /['"]apply['"]/g) === 1, "run-night.mjs: 'apply' appears once (writeLaneState)");
 ok(/const MODES = \['dryrun', 'live'\];/.test(night) && /if \(!MODES\.includes\(MODE\) \|\| LIVE\.unknown\.length\) \{[\s\S]*?process\.exit\(3\)/.test(night) && night.indexOf('!MODES.includes(MODE)') < night.indexOf('readFileSync(tokenFile'), 'run-night.mjs: the mode and allowlist refusal comes before any read');
@@ -117,7 +118,16 @@ ok(count(merge, /\bspawnSync\s*\(/g) === 3, 'night-merge.mjs: exactly three spaw
   ok(!/ghWrite|writePrRecords|runRetry/.test(lm2 + hr2), 'night-merge.mjs: the merge step and the hand run never write a record or tick a box');
   ok(!/ghWrite|callMerge/.test(night) && count(night, /M\.runRetry\(/g) === 1 && count(night, /M\.writePrRecords\(/g) === 2 && night.indexOf('M.writePrRecords({ items: t.items') > night.indexOf('summary.pr_records = '), 'run-night.mjs: one runRetry call and two writePrRecords calls (the open records, then the terminal mirrors of story 593), no direct GitHub write');
 }
-ok(!/(?<![.\w])(execSync|execFileSync|execFile|exec|spawn|fork)\s*\(/.test(merge.replace(/spawnSync\s*\(/g, '')) && /import \{ spawnSync \} from 'node:child_process'/.test(merge), 'night-merge.mjs: no other process API');
+{
+  const open = merge.slice(merge.indexOf('export function openRevert('), merge.indexOf('export const GH_WRITE_KINDS'));
+  const guard = open.indexOf("mode !== 'live' || !token?.can_merge");
+  ok(guard >= 0 && guard < open.indexOf("spawn('gh',") &&
+    [...open.matchAll(/\bpost\('([^']+)'/g)].map(x => x[1]).join() === 'git/trees,git/commits,git/refs,pulls' &&
+    open.includes("`repos/${REPO}/${path}`"), 'OP753: the revert opener restricts its POSTs to four fixed routes in the lane repository and gates them on live mode and permissions');
+  const remaining = merge.replace("spawn('gh', ['api', '--method', 'POST',", '');
+  ok(!/(?<![.\w])(execSync|execFileSync|execFile|exec|spawn|fork)\s*\(/.test(remaining) && /import \{ spawnSync \} from 'node:child_process'/.test(merge),
+    'night-merge.mjs: no other process API beyond the approved spawnSync calls and the injectable revert opener');
+}
 ok(!/['"](git|flux|curl|helm)['"]/.test(merge) && count(merge, /\bfetch\s*\(/g) === 0, 'night-merge.mjs: never runs git, flux, curl or helm, and fetches nothing');
 ok(/function writeLock\(verb, manifest, env\) \{[\s\S]*?m\.name !== LOCK\.name[\s\S]*?throw new Error[\s\S]*?spawnSync\('kubectl', \[verb, '-f', '-', '-o', 'json'\]/.test(merge), "night-merge.mjs: the kubectl spawn is writeLock's create/replace, after the lock-name check");
 ok(/const LOCK = Object\.freeze\(\{ name: 'upgrade-change-lock', namespace: 'upgrade-agent' \}\)/.test(merge), 'night-merge.mjs: the lock object name is a constant');
@@ -513,6 +523,7 @@ const stateRv = () => (fs.existsSync(RVF) ? fs.readFileSync(RVF, 'utf8') : Strin
 const bumpRv = () => { const v = String(Number(stateRv()) + 1); fs.writeFileSync(RVF, v); return v; };
 const ghs = () => (GHF && fs.existsSync(GHF) ? JSON.parse(fs.readFileSync(GHF, 'utf8')) : { comments: w.comments || {}, pulls: {}, next: 9000 });
 const ghsSave = s => fs.writeFileSync(GHF, JSON.stringify(s));
+if (cmd === 'gh' && argv[0] === 'api' && Object.hasOwn(w.revertApi || {}, argv[1])) out(w.revertApi[argv[1]]);
 if (cmd === 'gh' && argv[0] === 'api' && argv[1] === '--method') {
   if (w.ghWriteFail) fail(w.ghWriteFailLine || 'gh: Resource not accessible by integration (HTTP 403)');
   const s = ghs(), body = JSON.parse(stdin).body, p = argv[3]; let m;
@@ -663,6 +674,30 @@ process.exit(0);
     });
   });
   const blk = (r, n) => (r.rec(n).gates?.blockers || []).join(' | ');
+
+  // OP753: even with write permissions and an ordinary candidate, a dry-run drill
+  // records its exact target in the ConfigMap and makes no GitHub write of any kind.
+  {
+    const w = baseWorld([4477]);
+    const pr = 4100, merged = 'a'.repeat(40), parent = 'b'.repeat(40);
+    const oldTree = 'c'.repeat(40), newTree = 'd'.repeat(40);
+    const prefix = 'repos/thaynes43/haynes-ops/';
+    const tree = (id, c) => ({ sha: id, truncated: false, tree: [{ path: 'docs/index.md', type: 'blob', mode: '100644', sha: c.repeat(40) }] });
+    w.revertApi = {
+      [prefix + 'pulls/' + pr]: { number: pr, merged: true, merge_commit_sha: merged, base: { ref: 'main', repo: { full_name: 'thaynes43/haynes-ops' } } },
+      [prefix + `compare/${merged}...main?per_page=1`]: { status: 'identical', base_commit: { sha: merged }, behind_by: 0 },
+      [prefix + 'git/commits/' + merged]: { sha: merged, tree: { sha: newTree }, parents: [{ sha: parent }] },
+      [prefix + 'git/commits/' + parent]: { sha: parent, tree: { sha: oldTree }, parents: [{ sha: 'e'.repeat(40) }] },
+      [prefix + `git/trees/${newTree}?recursive=1`]: tree(newTree, '1'),
+      [prefix + `git/trees/${oldTree}?recursive=1`]: tree(oldTree, '2'),
+    };
+    const permissions = join(tmp, 'drill-permissions');
+    writeFileSync(permissions, '{"contents":"write","pull_requests":"write","checks":"read"}');
+    const t = await tick(w, { UPGRADE_NIGHT_REVERT_DRILL_PR: String(pr), GH_TOKEN_PERMISSIONS_FILE: permissions });
+    ok(t.status === 0 && t.m?.metadata?.name === 'upgrade-lane-state' && t.summary.revert?.outcome === 'would revert (drill)' &&
+      t.summary.revert.pr === pr && t.summary.revert.merge_commit === merged && t.summary.would_merge === null &&
+      t.calls.every(c => c.cmd !== 'gh' || L.isReadOnlyCommand(c.cmd, c.argv)), 'OP753 dry-run drill writes would revert (drill) with the PR and squash SHA, and makes no GitHub write', JSON.stringify(t.summary.revert));
+  }
   // story 549: the only GitHub writes a tick may make, and never a merge
   const isPrWrite = c => c.cmd === 'gh' && c.argv[0] === 'api' && c.argv[1] === '--method' && c.argv[4] === '--input' && c.argv[5] === '-' && c.argv.length === 6
     && ((c.argv[2] === 'POST' && /^repos\/thaynes43\/haynes-ops\/issues\/\d+\/comments$/.test(c.argv[3])) || (c.argv[2] === 'PATCH' && /^repos\/thaynes43\/haynes-ops\/(issues\/comments|pulls)\/\d+$/.test(c.argv[3])));
@@ -1072,7 +1107,7 @@ process.exit(0);
     const cmIdx = lv.calls.findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'create'), mIdx = lv.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
     ok(cmIdx >= 0 && cmIdx < mIdx && lv.calls.slice(cmIdx, mIdx).some(c => c.cmd === 'gh' && c.argv[1] === 'view' && c.argv.join(' ').includes('mergeStateStatus')), 'live: the lock is taken before the merge step reads the PR, and both come before the merge');
     ok(lv.lock?.data?.holder && lv.lock.data.phase === 'merged-awaiting-verification' && Date.parse(lv.lock.data.expires_at) - Date.parse(NOW) === 14400e3 && lv.summary.change_lock?.outcome === 'held after merge (merged-awaiting-verification)', 'after a live merge the lock stays held (verification not built): phase merged-awaiting-verification, 4h lease', JSON.stringify(lv.lock?.data));
-    ok(lv.summary.owed_work?.built === false && /not built/.test(lv.summary.owed_work?.note || ''), 'the owed-work hook is recorded as not built');
+    ok(lv.summary.owed_work?.built === true && lv.summary.owed_work?.paused === false, 'OP753: the verifier and revert phase are built for the unpaused tick');
 
     // live refusals: each one leaves the merge call unmade and the lock released
     const refusedLive = async (name, world, extra, re, lockWritesWanted = 2) => {

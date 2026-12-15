@@ -838,6 +838,8 @@ export function settleVerdict(f, scope, rules, revert = null) {
   }
   if (!f.ks || !f.hr || !f.source) { out.settled = false; return out; }
   const st = fluxStates(f);
+  const targetRevision = k => !!revert && [k?.status?.lastAppliedRevision, k?.status?.lastAttemptedRevision]
+    .some(rev => revert.revisions.includes(revisionSha(rev)));
   // F2: T's chain has applied the source revision and is settled; T's namespaces' HelmReleases settled
   for (const id of scope.missing || []) add(`F2 Kustomization ${id} in the target's dependsOn chain or applying it does not exist`);
   // S2: a suspended object of T's own scope, its chain or its appliers: a merge would not apply
@@ -845,11 +847,7 @@ export function settleVerdict(f, scope, rules, revert = null) {
   for (const id of scope.own_hr || []) if ((f.hr.items || []).find(h => `${h.metadata.namespace}/${h.metadata.name}` === id)?.spec?.suspend === true) add(`F2 HelmRelease ${id} is suspended: a lane merge to the target would not apply until someone resumes it`);
   for (const id of [...new Set([...(scope.chain || []), ...(scope.appliers || [])])]) {
     const k = st.byId.get(id); if (!k || k.spec?.suspend === true) continue;
-    if (revert && (scope.own || []).includes(id)) {
-      const attempted = revisionSha(k.status?.lastAttemptedRevision);
-      const applied = revisionSha(k.status?.lastAppliedRevision);
-      if ([applied, attempted].some(sha => sha === revert.sha || sha === revert.parent)) continue;
-    }
+    if ((scope.own || []).includes(id) && targetRevision(k)) continue;
     const s = st.ksState(id);
     const applier = (scope.appliers || []).includes(id) && !(scope.chain || []).includes(id);
     // a failing applier has not applied the revision, and no baseline gate watches it (S1)
@@ -875,11 +873,13 @@ export function settleVerdict(f, scope, rules, revert = null) {
   for (const part of clusterWideParts(rules, f.ks, f.hr)) {
     for (const id of part.ks) {
       const k = st.byId.get(id), s = st.ksState(id);
+      if ((scope.own || []).includes(id) && targetRevision(k)) continue;
       if (s.state === 'progressing') out.cluster_wide_unsettled.push(`${part.id}: Kustomization ${id}: ${s.why}`);
       else if (s.state === 'settled' && k.spec?.suspend !== true && st.ofSource(k) && k.status?.lastAppliedRevision !== rev) out.cluster_wide_unsettled.push(`${part.id}: Kustomization ${id}: has not applied ${short(revisionSha(rev))}`);
       else if (s.state === 'failing') out.failing_not_settling.push(`${part.id}: Kustomization ${id}: ${s.why}`);
     }
     for (const id of part.hr) {
+      if (revert && (scope.own_hr || []).includes(id)) continue;
       const s = st.hrState.get(id);
       if (s?.state === 'progressing') out.cluster_wide_unsettled.push(`${part.id}: HelmRelease ${id}: ${s.why}`);
       else if (s?.state === 'failing') out.failing_not_settling.push(`${part.id}: HelmRelease ${id}: ${s.why}`);
@@ -897,9 +897,10 @@ export function settleCheck({ repo = REPO, rules, run, scope, facts, revert = nu
   if (!revert || !scope || scope.unreadable) return settleVerdict(f, scope, rules);
   // Also check changes Flux already fetched. Only the offender itself may explain
   // the target's unsettled rollout. Dependencies and cluster-wide parts still settle.
-  const other = otherChanges(readCommitRange(repo, revert.sha, 'main', run, f.cfg.max_unapplied_commits), scope, rules);
+  const later = readCommitRange(repo, revert.sha, 'main', run, f.cfg.max_unapplied_commits);
+  const other = otherChanges(later, scope, rules);
   const safe = other.complete && !other.changes.length;
-  const out = settleVerdict(f, scope, rules, safe ? revert : null);
+  const out = settleVerdict(f, scope, rules, safe ? { ...revert, revisions: [revert.parent, revert.sha, ...later.commits.map(c => c.sha)] } : null);
   if (!safe) {
     out.settled = false;
     out.blockers.push(other.complete ? `another change reaches the revert scope: ${other.changes.map(c => short(c.sha)).join(', ')}` : `unreadable: changes since the reverted merge (${other.why})`);
@@ -980,7 +981,8 @@ export function callMerge({ repo, pr, head, mode, verdict, lockHeld, env }) {
   checkMergeArgv(argv, head);
   const r = spawnSync('gh', argv, { encoding: 'utf8', env, timeout: GH_TIMEOUT_MS, input: '' });
   // exit null = timed out or killed: GitHub may have merged; callers treat it as unknown
-  return { exit: r.status, signal: r.signal || null, detail: r.status === 0 ? null : r.status === null ? `no exit status (${r.signal || r.error?.code || 'killed'})` : publicDetail(r.stderr || r.error?.message), argv: argv.join(' ') };
+  return { exit: r.status, signal: r.signal || null, denied: /\(HTTP (401|403)\)|Resource not accessible by integration/i.test(r.stderr || ''),
+    detail: r.status === 0 ? null : r.status === null ? `no exit status (${r.signal || r.error?.code || 'killed'})` : publicDetail(r.stderr || r.error?.message), argv: argv.join(' ') };
 }
 // What one merge call ended as: merged (verified), failed (a real exit code and the PR
 // still open at that head) or unknown (anything else, which keeps the post-merge hold).
@@ -1007,15 +1009,22 @@ export function owedWork({ mode, paused, revert = null }) {
 
 // A branch name is unique to its original PR. Read again after an interrupted write:
 // an existing PR (even a closed one) or a ref is never replaced.
-export function findRevert({ target, run, rules }) {
+export function findRevert({ target, run, rules, recordedPr = null }) {
   const branch = L.revertBranch(target.pr);
-  const list = L.githubJson(REPO, `pulls?state=all&head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}&per_page=2`, run);
-  if (!Array.isArray(list) || list.length > 1) return { why: 'cannot establish a unique revert PR for the branch' };
-  if (!list.length) return { branch };
-  const pull = readPull(REPO, list[0].number, run);
+  let number = recordedPr;
+  if (!number) {
+    const list = L.githubJson(REPO, `pulls?state=all&head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}&per_page=2`, run);
+    if (!Array.isArray(list) || list.length > 1) return { why: 'cannot establish a unique revert PR for the branch' };
+    if (!list.length) return { branch };
+    number = list[0].number;
+  }
+  if (!Number.isSafeInteger(number) || number < 1) return { why: 'unreadable: the existing revert PR number' };
+  const pull = readPull(REPO, number, run);
+  if (pull?.number !== number) return { why: 'the existing revert PR could not be read' };
   const evidence = L.revertEvidence(REPO, branch, pull?.head?.sha, run, target);
-  if (!L.laneRevert(pull, rules, evidence)) return { why: 'the existing PR is not the exact lane revert' };
-  return { branch, pull };
+  const record = L.classify({ pull, revertEvidence: evidence, author: pull.user?.login, files: [] }, rules);
+  if (record.class !== 'lane-revert') return { why: 'the existing PR is not the exact lane revert' };
+  return { branch, pull, record };
 }
 
 export function openRevert({ mode, target, token, run, env, rules, authorize, spawn = spawnSync }) {
@@ -1050,7 +1059,7 @@ export function openRevert({ mode, target, token, run, env, rules, authorize, sp
     const parent = L.gitCommit(REPO, main?.object?.sha, run);
     const base = L.gitTree(REPO, parent?.tree.sha, run);
     const tree = base && L.inverseEntries(target, base);
-    if (!tree) return finish('refused', { why: 'main no longer has the exact files from the original merge, or its tree is unreadable' });
+    if (!tree || (parent.sha !== target.sha && !L.onMain(REPO, target.sha, run, parent.sha))) return finish('refused', { why: 'main no longer has the exact files from the original merge, or its tree is unreadable' });
     const t = post('git/trees', { base_tree: parent.tree.sha, tree });
     const inverse = L.gitTree(REPO, t.json?.sha, run);
     if (!inverse || !L.exactInverse(target, base, inverse)) return stopped(t, 'created tree did not prove the exact inverse');
@@ -1065,7 +1074,7 @@ export function openRevert({ mode, target, token, run, env, rules, authorize, sp
   if (p.why || !Number.isSafeInteger(p.json?.number)) return stopped(p, 'the revert PR could not be confirmed');
   const after = findRevert({ target, run, rules });
   if (!after.pull || after.pull.number !== p.json.number || after.pull.head.sha !== head) return stopped(after, 'created PR could not be confirmed at its expected head');
-  return finish('opened', { pull: after.pull });
+  return finish('opened', { pull: after.pull, record: after.record });
 }
 
 // ── PR records and the stalled-check retry (story 549) ─────────────────────────────
@@ -1644,9 +1653,12 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       v.merge_call = 'not made (yielded)'; out.verdict = v; return out;
     }
     if (revert) {
-      const why = authorizeRevert?.() ?? (authorizeRevert ? null : 'no regression claim check for the revert');
+      const why = authorizeRevert ? authorizeRevert() : 'no regression claim check for the revert';
       if (why) v.lane_refusals.push(why);
       v.pr_refusals.push(...revertCheckRefusals(REPO, subject.head, rules, clock(), run));
+      if (clock() - tickStartedAt > cfg.max_gate_age_seconds * 1000 || windowOpen(clock()).open !== true) {
+        v.lane_refusals.push('the revert preflight passed its time bound at the merge call');
+      }
       if (v.pr_refusals.length || v.lane_refusals.length) {
         v.merge_call = 'not made (refused)'; out.verdict = v; return out;
       }
@@ -1657,6 +1669,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     const after = verifyMerged(REPO, subject.pr, subject.head, run);
     v.merge_call = call.argv + (call.exit === 0 ? ' (exit 0)' : ` (exit ${call.exit}: ${call.detail})`);
     v.merged = after;
+    if (revert && call.denied) v.merge_denied = true;
     v.verdict = mergeOutcome(call, after);
     if (v.verdict === 'merge-failed') held.merged = false; // a real failure with the PR still open: release
     out.verdict = v;

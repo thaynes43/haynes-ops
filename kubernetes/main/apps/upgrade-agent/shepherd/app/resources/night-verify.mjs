@@ -850,7 +850,8 @@ export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
       continue;
     }
     if (!['merged_unverified', 'awaiting_pin'].includes(s.item.state)) continue;
-    const ev = merged.get(id);
+    const ev = merged.get(id) ?? (rollback ? { evidence: { merge_commit: rollback.sha },
+      carrier: { pr: rollback.pr }, actor: { kind: 'lane' }, at: rollback.at } : null);
     if (!ev || !SHA.test(ev.evidence?.merge_commit || '')) { skipped.push({ item: id, why: 'its merged event rotated out of the history (no merge commit)' }); continue; }
     const own = ev.actor?.kind === 'lane';
     if (onlyPrs && !onlyPrs.includes(ev.carrier?.pr)) continue;

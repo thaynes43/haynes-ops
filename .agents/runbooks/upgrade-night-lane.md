@@ -2034,15 +2034,11 @@ The gate's 40-minute grace measures the age of `first_seen`.
     - `reverted`: `fixed`;
     - `revert-failed`: `failed`.
   - `updateClaim()` moves the claim; story 753 calls it.
-- **No claim without a revert step (`night.claim.write`, git ships `false`).** A claim makes
-  triage stand down and keeps the gate silent until `until`. Before story 753 the lane has no
-  revert to act on it. Enabling a live class would then leave the regression with nobody acting
-  for up to 10,800 s, where on main triage starts remediation within about 30 minutes and the
-  gate pages by 40. So with `write` off, a failed own-regression verdict on the lane's own merge
-  in live mode writes nothing to `upgrade-remediation-state`. It records what it would claim,
-  as practice does (`would-claim`, with `read only: night.claim.write is off until story 753
-  builds the revert`), and triage and the gate act exactly as on main. **Story 753 turns
-  `write` on together with the revert.**
+- **Claims require `night.claim.write` (git ships `false`).** A claim makes triage stand
+  down and keeps the gate silent until `until`. Live rollback also requires
+  `night.verify.write_history_events`. When either write path is unavailable, the lane
+  records the owed revert and holds ordinary upgrades. With claim writes off, triage
+  and the gate continue to handle the regression on their usual schedule.
 - **One holder.** Both sides decide and write on one read. The write is a replace at that
   read's resourceVersion, or a create when the ConfigMap is absent. If someone writes in
   between, the API server refuses the second writer with `Conflict` or `AlreadyExists`. That
@@ -2536,6 +2532,56 @@ node kubernetes/main/apps/upgrade-agent/shepherd/app/resources/run-night.mjs    
 
 For one PR, use the [hand run](#the-hand-run-rehearsal) with `--check-only`.
 
+## Revert
+
+The night lane opens and merges its own rollback PR. An attributable failure on a squash
+merge made by the lane becomes `verification-failed` in the upgrade history. A later tick
+reads that entry before choosing any update and checks ownership in
+`upgrade-remediation-state`. A triage claim stops rollback, including a claim under an
+older signature that names the same target. `upgrade-lane-state.data.summary.revert`
+records the outstanding work and the claim holder when one blocks it.
+
+- The lane's GitHub App uses its normal Contents and Pull Requests write permissions to
+  open `night/revert-<PR>` against `main`. The lane compares the original squash and its
+  parent by file path, object SHA and mode. The revert is one commit that restores those
+  entries, including deletions, on a parent from `main`. If a changed file has since been
+  edited, or the branch or PR already exists with a different change, the lane holds
+  and records why. A tick that lost its response can read back and reuse the exact PR.
+- The classifier awards `lane-revert` only to that exact inverse from the lane's bot on
+  the named branch in this repository. The revert runs ahead of the ordinary Renovate
+  queue. The usual merge step requires the required checks green and fresh at the
+  revert's head, checks for competing shepherd Jobs, and calls squash merge with
+  `--match-head-commit`. Merge remains available during the scheduled verification ticks
+  after the ordinary upgrade window closes.
+- The revert takes `upgrade-change-lock` at its resourceVersion. It can use the live
+  lane's post-merge lease for the same PR and squash SHA. Any other active holder blocks
+  it. The settle gate allows the affected target to still be unhealthy from the original
+  merge, while other changes reaching the scope, dependencies and cluster-wide settling
+  still hold the revert. The lane rereads the claim and checks before the merge call.
+- After the revert lands, the lane stops ordinary merges for the night. The verifier
+  checks the applied revert revision, Ready state, previous image or chart, rollout,
+  stable soak, app health and alerts. The history records the revert even while recovery
+  is pending. A later Renovate PR for the same package and version is `BLOCKED/reverted`.
+  A real regression stays remembered until a person records a `resolved` history
+  transition releasing the affected version. Use the recorded event and recovery evidence
+  when deciding to release it.
+
+For a drill, set `UPGRADE_NIGHT_REVERT_DRILL_PR` on the `upgrade-night` controller in git
+to the approved merged PR number. The default is empty. In dry-run the lane records
+`would revert (drill)` with the PR and squash SHA and makes no GitHub writes that tick.
+For the live acceptance drill, wait for OP556's first live merge, check OP848's responder
+claim protection, and name the verified stateless or no-cluster-effect target in OP753
+before setting the value. After verified
+recovery, clear the setting in git. The next live tick records `drill-cleared`, releasing
+the drill version for a later night.
+
+Live rollback requires `night.verify.write_history_events`, `night.claim.write` and the
+usual lane token permissions. Git still sets both write switches to `false`. If the
+history cannot be written, the lane records `revert owed, cannot write history` and holds
+the night. Dry-run prevents opening or merging a revert. Git suspension prevents
+the tick from running. The runtime pause currently stops the whole tick, including
+revert and recovery work. OP754 owns continuing owed work while paused.
+
 ## Kill switch
 
 - Set `suspend: true` on the `upgrade-night` controller in git and let Flux reconcile it.
@@ -2707,7 +2753,7 @@ node scripts/pr-disposition-test.cjs                        # the labeler truth 
 5. The first live merge: one class, one merge a night, a stateless leaf (story 556).
    Then stateful targets and our own images. Story 752 built the live mode, the
    write-capable token, the merge step and the change lock. Story 553 built the read-only
-   verifier (practice verdicts in dry-run). Still to come: revert by pull request (story 753), and failure handling
-   and a revert owed while paused (story 754). Story 551 added the settle gate, the
+   verifier (practice verdicts in dry-run). Story 753 adds revert by pull request.
+   Story 754 covers failure handling and a revert owed while paused. Story 551 added the settle gate, the
    shepherd standing aside and the one-owner rule for ramp PRs.
 6. Lane B: work orders, an ask phase and a scheduled phase.

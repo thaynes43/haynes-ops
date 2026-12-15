@@ -78,9 +78,10 @@ export function treeChanges(before, after) {
     .map(path => ({ path, before: before.get(path), after: after.get(path) }));
 }
 
-export function onMain(repo, sha, run) {
+export function onMain(repo, sha, run, head = 'main') {
   if (!GIT_SHA.test(sha || '')) return false;
-  const c = githubJson(repo, `compare/${sha}...main?per_page=1`, run);
+  if (head !== 'main' && !GIT_SHA.test(head || '')) return false;
+  const c = githubJson(repo, `compare/${sha}...${head}?per_page=1`, run);
   return c?.base_commit?.sha === sha && c.behind_by === 0 && ['ahead', 'identical'].includes(c.status);
 }
 
@@ -126,7 +127,7 @@ export function revertEvidence(repo, branch, head, run, target = null) {
   if (target?.pr !== pr) return null;
   const commit = gitCommit(repo, head, run);
   const parent = gitCommit(repo, commit?.parents[0]?.sha, run);
-  if (!parent || !onMain(repo, parent.sha, run)) return null;
+  if (!parent || !onMain(repo, parent.sha, run) || (parent.sha !== target.sha && !onMain(repo, target.sha, run, parent.sha))) return null;
   const before = gitTree(repo, parent.tree.sha, run), after = gitTree(repo, commit.tree.sha, run);
   return before && after ? { repo, head, target, before, after } : null;
 }
@@ -524,10 +525,10 @@ export function classify(facts, rules, opts = {}) {
   const files = facts.files || [];
   const head7 = String(facts.head_sha || '').slice(0, 7);
   const types = updateTypes(facts);
-  const revert = laneRevert(facts.pull, rules, opts.revertEvidence);
+  const revert = laneRevert(facts.pull, rules, facts.revertEvidence);
   if (revert) return { schema: 'haynes.upgrade-lane/v1', pr: facts.pull.number, head: facts.pull.head.sha,
     lane: 'lane-revert', class: 'lane-revert', reason: `exact inverse of #${revert.pr} (${revert.sha})`,
-    files: revert.paths, ...revertScope(revert.paths, rules) };
+    title: facts.pull.title, update_type: 'revert', rules: [], checks: {}, files: revert.paths, ...revertScope(revert.paths, rules) };
 
   if (!rules.renovate_pr_authors.includes(facts.author)) add('EXCLUDED', 'not-renovate', `PR author ${facts.author} is not Renovate`);
   if (!/^[0-9a-f]{40}$/.test(facts.head_sha || '')) add('BLOCKED', 'facts-incomplete', 'head SHA unavailable');
@@ -764,6 +765,7 @@ export function gatherFacts(repo, number, run = runReadOnly) {
     try { diff = run('gh', ['api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/commits/${v.headRefOid}`], { allowFail: true }); } catch { diff = null; }
     fp = patchFingerprint(diff);
   }
+  const pull = REVERT_BRANCH.test(v.headRefName || '') ? githubJson(repo, `pulls/${number}`, run) : null;
   return {
     number: v.number,
     head_sha: v.headRefOid,
@@ -785,6 +787,7 @@ export function gatherFacts(repo, number, run = runReadOnly) {
     // story 549: the comments that carry the record marker, and Renovate's retry box
     record_comments: recordComments(comments),
     retry_box: retryBox(v.body).state,
+    ...(pull ? { pull, revertEvidence: revertEvidence(repo, v.headRefName, v.headRefOid, run) } : {}),
   };
 }
 

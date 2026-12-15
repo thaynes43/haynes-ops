@@ -295,6 +295,24 @@ export function revertClaimRefusal(read, rec, claim, now) {
   return { holder: current.holder ?? claim.holder, why: current.why || 'the lane has no active claim on the regression' };
 }
 
+export function syncRevertClaims(items, now, deps) {
+  const desired = new Map([...items.values()].flatMap(({ item }) => {
+    const rollback = item.rollback;
+    if (!rollback) return [];
+    const state = rollback.recovery === 'verified' ? 'reverted' : rollback.recovery === 'failed' ? 'revert-failed'
+      : ['reverting', 'reverted_unverified'].includes(item.state) ? 'reverting' : null;
+    return state ? [[String(rollback.pr), state]] : [];
+  }));
+  if (!desired.size) return [];
+  const read = deps.read();
+  if (!read) return [{ ok: false, why: 'the rollback claims could not be read' }];
+  return Object.entries(read.cm?.data || {}).flatMap(([sig, raw]) => {
+    const entry = parse(raw), laneState = desired.get(String(entry?.pr));
+    if (!laneState || entry.holder !== 'lane' || !ACTING.includes(entry.lane_state) || entry.lane_state === laneState) return [];
+    return [{ pr: entry.pr, lane_state: laneState, ...updateClaim({ sig, pr: entry.pr, laneState, now, deps }) }];
+  });
+}
+
 // The tick's wiring: the deps of claimStep over the real runner and spawn sites.
 export function liveDeps({ run, env, now, prom, work, clock = Date.now, startedAt = now, spawn = spawnSync, lib = process.env.COORD_LIB || DEFAULT_LIB }) {
   const budget = claimBudget({ work, clock, startedAt });
