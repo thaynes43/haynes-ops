@@ -613,7 +613,8 @@ export function classify(facts, rules, opts = {}) {
   // (2026-11-10: the upgrade-shepherd pin waited 55 minutes for the next push).
   const waitImages = ce.own_images.filter(id => { const o = rules.own_images.find(x => x.id === id); return o?.cluster_effect === 'delayed' && o.pin_automerge === true; });
   const wait = waitImages.length && rules.own_image_pin_wait ? { waits_for: rules.own_image_pin_wait.waits_for, images: waitImages, verified_when: rules.own_image_pin_wait.verified_when } : null;
-  const reverted = lane !== 'EXCLUDED' && (facts.packages || []).some(p => p.to && rememberedReverted(opts.historyItems, p.name, p.to).length);
+  const memory = lane === 'EXCLUDED' ? [] : (facts.packages || []).flatMap(p => p.to ? rememberedReverted(opts.historyItems, p.name, p.to) : []);
+  const rollbackBlock = memory.some(x => x.why !== 'revert-failed') ? 'reverted' : memory.length ? 'revert-failed' : null;
   return {
     schema: 'haynes.upgrade-lane/v1',
     pr: facts.number,
@@ -628,7 +629,7 @@ export function classify(facts, rules, opts = {}) {
     package: pk.name ?? null, from: pk.from ?? null, to: pk.to ?? null,
     packages: facts.packages || [],
     update_type: types.join('+') || 'unknown',
-    lane: reverted ? 'BLOCKED' : lane, class: reverted ? 'reverted' : cls, reason: reverted ? 'reverted' : reason,
+    lane: rollbackBlock ? 'BLOCKED' : lane, class: rollbackBlock || cls, reason: rollbackBlock || reason,
     rules: ruleIds,
     findings: findings.map(f => `${f.lane}/${f.class}: ${f.reason}`),
     checks: ev,

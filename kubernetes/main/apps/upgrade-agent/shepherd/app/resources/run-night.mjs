@@ -501,7 +501,8 @@ export function revertPhase({ mode, write, drill, history, ver, V, H, C, rules, 
   const at = new Date(now).toISOString();
   const nightOf = t => V.nightOf(t, rules.night.timezone);
   const items = [...(history?.items.values() || [])].map(s => s.item).filter(it => it.rollback);
-  const pending = items.filter(it => ['failed', 'reverting', 'reverted_unverified'].includes(it.state));
+  const owedAt = it => Date.parse(it.rollback.owed_at ?? it.observed_at);
+  const pending = items.filter(it => ['failed', 'reverting', 'reverted_unverified'].includes(it.state)).sort((a, b) => owedAt(a) - owedAt(b));
   const fresh = Object.values(ver.records || {}).find(r => !r.practice && !r.recovery &&
     r.verdict_at === at && r.verdict === 'failed' && r.attribution === 'own-regression');
   const validDrill = /^[1-9]\d*$/.test(drill) && Number.isSafeInteger(Number(drill));
@@ -521,10 +522,10 @@ export function revertPhase({ mode, write, drill, history, ver, V, H, C, rules, 
   if (mode === 'live' && !history) return result(regression ? 'revert owed, cannot write history' : 'history unreadable: no live merge');
   if (!regression) return completed && mode === 'live'
     ? result(completed.rollback.revert_failed_at ? 'night stopped: revert needs a person' : 'night stopped after revert') : null;
-  if (pending.length > 1) return result('multiple reverts owed: needs a person');
   if (drill && !validDrill && !pending.length && !fresh) return result('invalid drill PR number');
   const reason = isDrill ? 'drill requested in git' : fresh?.why ?? 'the lane verifier recorded an attributable regression';
   if (mode !== 'live') {
+    if (pending.length > 1) return result('multiple reverts owed: needs a person');
     if (item?.state === 'reverted_unverified' || item?.state === 'reverted') return result('revert already merged');
     if (isDrill) {
       const target = L.revertTarget(M.REPO, targetPr, run);
@@ -550,11 +551,18 @@ export function revertPhase({ mode, write, drill, history, ver, V, H, C, rules, 
   if (item.state === 'reverted') return result('night stopped: clearing verified drill memory', { events: [make('drill-cleared', 'needed')] });
   const work = C.claimConfig(rules);
   if (!work.ok || !work.write) return result('revert owed, cannot claim the regression', { reason });
+  const expired = ['failed', 'reverting'].includes(item.state) && now >= owedAt(item) + work.max_work_seconds * 1000;
+  const escalateExpired = () => {
+    const why = `the lane could not confirm a revert merge within its ${work.max_work_seconds}s work limit`;
+    return result('night stopped: revert needs a person', { reason: why,
+      events: [make('escalated', 'escalated', {}, { class: 'revert-time-box', reason: why })] });
+  };
   const target = L.revertTarget(M.REPO, targetPr, run);
-  if (!target || target.sha !== anchor.sha) return result('revert owed: the exact squash commit could not be established', { reason });
+  if (!target || target.sha !== anchor.sha) return expired ? escalateExpired() : result('revert owed: the exact squash commit could not be established', { reason });
+  if (pending.length > 1 && !expired) return result('multiple reverts owed: needs a person');
   if (item.state === 'done') return result('revert owed (drill)', { reason, events: [make('drill-requested', 'failed')] });
   const found = M.findRevert({ target, run, rules, recordedPr: anchor.revert_pr });
-  if (found.why) return result('revert owed: ' + found.why, { reason });
+  if (found.why) return expired ? escalateExpired() : result('revert owed: ' + found.why, { reason });
   const pull = found.pull;
   const revertEvent = (type, to, evidence = {}, extra = {}) => make(type, to,
     { revert_pr: pull?.number, revert_branch: L.revertBranch(target.pr), ...evidence }, extra);
@@ -573,8 +581,12 @@ export function revertPhase({ mode, write, drill, history, ver, V, H, C, rules, 
     ] });
   };
   if (pull?.merged === true && item.state === 'reverting') return landed(pull);
+  if (pull?.merged === true && item.state === 'failed') return result('revert PR merged: recording its opening first', {
+    revert_pr: pull.number, events: [revertEvent('revert-opened', 'reverting')],
+  });
   if (pull && pull.state !== 'open' && pull.merged !== true) return result('revert PR was closed: needs a person', { revert_pr: pull.number,
     events: [make('escalated', 'escalated', {}, { class: 'revert-pr-closed', reason: 'the revert PR was closed before merging' })] });
+  if (expired) return escalateExpired();
   if (!token?.can_merge) return result('revert owed: the lane token cannot merge', { reason: token?.why });
   if (!claimDeps) return result('revert owed: regression claim is unreadable');
   const rec = { pr: targetPr, item: item.id, name: history.items.get(item.id).desc?.name,
@@ -678,9 +690,10 @@ async function tick() {
     const a = !rcfg.ok ? { field: { state: 'unreadable', why: rcfg.why, count_7d: null, limits: {}, history: [] }, eligible: false, block: null, update: null }
       : M.retryAssess({ rec: r, box: f?.retry_box ?? null, entries: ledger ? (ledger.retries[String(r.pr)] || []) : null, cfg: rcfg, now });
     if (ledger && a.update) M.applyRetryUpdate(ledger.retries[String(r.pr)], a.update);
-    if (a.block && r.class !== 'reverted') { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
+    const rollbackBlocked = ['reverted', 'revert-failed'].includes(r.class);
+    if (a.block && !rollbackBlocked) { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
     r.retry = a.field;
-    if (a.eligible && r.class !== 'reverted') eligibleSet.add(r.pr);
+    if (a.eligible && !rollbackBlocked) eligibleSet.add(r.pr);
   }
   // the PR-write phase below tries them in PR order; the cap counts box writes, not PRs tried
   const retryEligible = records.filter(r => eligibleSet.has(r.pr)).sort((a, b) => a.pr - b.pr);

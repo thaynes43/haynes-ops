@@ -2565,6 +2565,10 @@ records the outstanding work and the claim holder when one blocks it.
   A real regression stays remembered until a person records a `resolved` history
   transition releasing the affected version. Use the recorded event and recovery evidence
   when deciding to release it.
+- If the lane cannot confirm that the revert merged within `night.claim.max_work_seconds`
+  of the recorded regression or drill request, it records an escalation. The affected
+  version stays blocked as `revert-failed` until a person resolves it, while the rest of
+  the queue can run on a later night.
 
 For a drill, set `UPGRADE_NIGHT_REVERT_DRILL_PR` on the `upgrade-night` controller in git
 to the approved merged PR number. The default is empty. In dry-run the lane records

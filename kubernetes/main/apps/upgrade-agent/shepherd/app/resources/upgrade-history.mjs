@@ -226,6 +226,7 @@ const track = (s, ev) => {
   if (ev.type === 'resolved' && ['needed', 'closed'].includes(ev.to)) delete s.item.ever_reverted;
   if (ev.type === 'merged') s.item.rollback = ev.actor.kind === 'lane'
     ? { pr: ev.carrier.pr, sha: ev.evidence.merge_commit, at: ev.at } : undefined;
+  if (s.item.rollback && ['verification-failed', 'drill-requested'].includes(ev.type)) s.item.rollback.owed_at = ev.at;
   if (s.item.rollback && ev.type === 'revert-opened') s.item.rollback.revert_pr = ev.evidence.revert_pr;
   if (s.item.rollback && ev.type === 'revert-merged') {
     Object.assign(s.item.rollback, { revert_pr: ev.evidence.revert_pr, revert_sha: ev.evidence.revert_commit, revert_at: ev.at });
@@ -234,6 +235,7 @@ const track = (s, ev) => {
   if (s.item.rollback && (ev.type === 'recovery-failed' || (ev.type === 'escalated' && ['failed', 'reverting'].includes(ev.from)))) {
     Object.assign(s.item.rollback, { recovery: 'failed', revert_failed_at: ev.at });
   }
+  if (s.item.rollback && ev.type === 'resolved') delete s.item.rollback.recovery;
 };
 // The history's items in the format's shape, enough for record-format.mjs
 // rememberedReverted(): is a package at a version remembered as reverted anywhere, whatever
@@ -243,7 +245,9 @@ export function historyItems(doc) {
   return [...st.items].map(([id, s]) => {
     const d = doc.items[id] || {};
     const packages = Array.isArray(d.pk) ? d.pk.map(([name, to]) => ({ name, update: null, from: null, to })) : d.name ? [{ name: d.name, update: null, from: d.from ?? null, to: d.to ?? null }] : [];
-    return { id, state: s.item.state, ever_reverted: s.item.ever_reverted === true, item: { name: d.name ?? null, packages, targets: [] }, available: { version: d.to ?? null }, carrier: { pr: s.item.carrier?.pr ?? d.pr ?? null } };
+    return { id, state: s.item.state, ever_reverted: s.item.ever_reverted === true,
+      revert_failed: s.item.state === 'escalated' && s.item.rollback?.recovery === 'failed',
+      item: { name: d.name ?? null, packages, targets: [] }, available: { version: d.to ?? null }, carrier: { pr: s.item.carrier?.pr ?? d.pr ?? null } };
   });
 }
 export function replay(doc) {

@@ -360,6 +360,25 @@ process.stdout.write(JSON.stringify(next));
       assert.equal(phase(w, escalated).outcome, 'night stopped: revert needs a person');
       assert.equal(call(), null);
     });
+    test('held-revert-expires', () => {
+      const w = world(), doc = initial(), failed = append(doc, failure(doc).events);
+      const opened = append(failed, phase(w, failed).events);
+      w.other = true;
+      w.otherFetched = true;
+      assert.equal(phase(w, opened).outcome, 'revert merge held');
+      const expired = NOW + rules.night.claim.max_work_seconds * 1000;
+      const end = phase(w, opened, { now: expired, clock: () => expired });
+      assert.equal(end.events[0]?.class, 'revert-time-box');
+      assert.equal(call(), null);
+      const d = append(opened, end.events);
+      assert.equal(phase(w, d, { now: expired, clock: () => expired }).outcome, 'night stopped: revert needs a person');
+      assert.equal(phase(w, d, { now: expired + 864e5, clock: () => expired + 864e5 }), null);
+      const facts = { author: 'app/renovate', head_sha: HEAD, files: [FILE], packages: [{ name: 'example/image', from: '1.0.0', to: '1.1.0' }] };
+      assert.equal(L.classify(facts, rules, { historyItems: H.historyItems(d) }).class, 'revert-failed');
+      const resolution = H.makeEvent({ item_id: itemId, type: 'resolved', from: 'escalated', to: 'closed', at: new Date(expired + 1).toISOString(),
+        actor: { kind: 'person' }, recorded_by: 'lane', attempt: 1, reason: 'fixture resolution', carrier: { repo: REPO, pr: PR } });
+      assert.notEqual(L.classify(facts, rules, { historyItems: H.historyItems(append(d, [resolution])) }).class, 'revert-failed');
+    });
     test('claim-landing-at-budget-boundary', () => {
       const w = world(), doc = initial(), failed = append(doc, failure(doc).events);
       const sig = 'aaaaaaaaaaaa', ids = ['flux/Kustomization/media/revert-fixture'];
