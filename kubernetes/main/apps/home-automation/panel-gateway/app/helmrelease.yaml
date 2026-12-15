@@ -26,7 +26,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/panel-runtime
-              tag: "0.2.0-c5c18084f7491f1b85a34b69d9f1c11a1b36550f@sha256:fbd83d6156445f0574456d391df608667a0d278f9ba6f8e2c4e910b00773ba8b"
+              tag: "0.2.0-f143ef127273018338312fcf6b9202ca84659528@sha256:be85716bad12629a43371e648ca6b64de67224116fde20f45ded19cb97530a4b"
             env:
               PANEL_ORIGIN: https://panel.haynesops.com
               PANEL_HA_URL: ws://home-assistant.home-automation.svc.cluster.local:8123/api/websocket
