@@ -25,6 +25,48 @@ spec:
     config:
       clients:
         - url: http://loki-headless.observability.svc.cluster.local:3100/loki/api/v1/push
+      snippets:
+        # Pipeline for the kubernetes-pods job. Setting this list replaces the
+        # chart default, so `cri: {}` (the chart's only default stage) comes first.
+        pipelineStages:
+          - cri: {}
+          # OP1235 (Tom, 2026-12-15: "Redact, let old lines age out"). The
+          # Traefik JSON access log keeps RequestPath (and the Referer header)
+          # with the query string, so clients that pass credentials there, such
+          # as Plex's ?X-Plex-Token=, wrote live tokens into Loki. Mask only the
+          # VALUE of credential-named query parameters before the line is
+          # pushed; the path and every other parameter stay for triage.
+          # Scoped to the Traefik containers: no other stream is touched.
+          #
+          # Stage 1, names (case-insensitive): any name ending in token, secret,
+          # password, passwd, pwd, apikey/api_key/api-key, secret_key,
+          # access_key, private_key, authkey/auth_key, signature, credential(s),
+          # sessionid/session_id, ticket, otp, hmac, samlresponse or
+          # authorization (X-Plex-Token, access_token, flow_token, client_secret,
+          # X-Amz-Signature, ...), also percent-encoded or bracketed
+          # (auth[token]); plus the exact names code (OAuth code), sig, jwt and
+          # auth. Not matched, on purpose: X-Plex-Client-Identifier,
+          # X-Plex-Session-Id, code_challenge, key / ratingKey (Plex metadata).
+          # Stage 2: key= only when the value is an opaque 32+ character
+          # [A-Za-z0-9_-] string (Immich shared-link keys); Plex and Outline
+          # key= values contain / or %2F and stay.
+          # A name starts after ? & = ; or the backslash-u0026 escape that Go's
+          # JSON encoder writes for &, or after a URL-encoded ? or & (single or
+          # double encoded, as in authentik's ?next= and ?query=). A value runs
+          # to the next & / backslash-u0026, the closing quote or whitespace;
+          # percent and JSON escapes inside it are consumed, so an encoded &
+          # inside a value is masked too (fail closed). The only capture group
+          # in each expression is the value, which `replace` swaps for REDACTED.
+          # Tested with promtail 3.5.1 -dry-run on synthetic lines (PR #5291).
+          - match:
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"}'
+              stages:
+                - replace:
+                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)(?:[a-z0-9_.%\[-]*(?:token|secret|secret_key|secretkey|access_key|accesskey|private_key|privatekey|password|passwd|pwd|apikey|api_key|api-key|authkey|auth_key|signature|credentials?|sessionid|session_id|ticket|otp|hmac|samlresponse|authorization)(?:%5d|\])?|code|sig|jwt|auth)(?:=|%3d|%253d)((?:[^\\"&\s]|\\\\|\\"|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)'
+                    replace: REDACTED
+                - replace:
+                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})(?:[\\"&%\s]|$)'
+                    replace: REDACTED
     serviceMonitor:
       enabled: true
     # #3389: requests sized from Prometheus (7d p95, 30d peak); no CPU limit.
