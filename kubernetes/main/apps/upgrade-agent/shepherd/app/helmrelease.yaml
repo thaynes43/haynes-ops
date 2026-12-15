@@ -397,6 +397,8 @@ spec:
               # Lane-A classes live mode may merge (comma-separated). Empty: live mode
               # would merge nothing. Story 556 names the first class.
               UPGRADE_NIGHT_LIVE_CLASSES: ""
+              # OP753: one merged PR number for a rollback drill. Empty during normal runs.
+              UPGRADE_NIGHT_REVERT_DRILL_PR: ""
             resources:
               requests:
                 cpu: 50m

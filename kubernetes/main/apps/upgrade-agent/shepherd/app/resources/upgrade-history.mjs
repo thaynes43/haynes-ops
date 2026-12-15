@@ -136,7 +136,8 @@ function cleanDesc(id, d, notes) {
   const out = { ...d };
   if (typeof out.name === 'string' && M.secretShape(out.name)) { notes?.redacted?.push({ item: id, field: 'items.name', shape: M.secretShape(out.name) }); out.name = REDACTED; }
   for (const k of ['name', 'from', 'to', 'type']) out[k] = clip(out[k]);
-  if (Array.isArray(out.pk)) out.pk = out.pk.slice(0, RF.schemas.item.properties.item.properties.packages.maxItems).map(([n, t]) => [clip(n), clip(t)]);
+  if (Array.isArray(out.pk)) out.pk = out.pk.slice(0, RF.schemas.item.properties.item.properties.packages.maxItems)
+    .map(([n, t, f]) => f == null ? [clip(n), clip(t)] : [clip(n), clip(t), clip(f)]);
   return out;
 }
 
@@ -205,11 +206,13 @@ export function skeleton(id, base) {
   if (!base) return blank(id);
   const n = base.attempts || 0;
   const attempts = n ? [{ n, actor: { kind: base.by ?? null }, drill: !!base.drill, result: base.result ?? null, at: base.at, started_at: base.at, recovery: null, evidence_url: null }] : [];
-  return { ...blank(id), state: base.state, observed_at: base.at, first_seen: base.seen ?? base.at, lane: base.lane ?? null, class: base.class ?? null, attempts, ...(n > 1 ? { attempts_dropped: n - 1 } : {}), carrier: { pr: base.pr ?? null }, ...(base.reverted ? { ever_reverted: true } : {}) };
+  return { ...blank(id), state: base.state, observed_at: base.at, first_seen: base.seen ?? base.at, lane: base.lane ?? null, class: base.class ?? null, attempts, ...(n > 1 ? { attempts_dropped: n - 1 } : {}), carrier: { pr: base.pr ?? null },
+    ...(base.reverted ? { ever_reverted: true } : {}), ...(base.rollback ? { rollback: base.rollback } : {}) };
 }
 export function baseOf(s) {
   const it = s.item, last = it.attempts.at(-1);
-  return { state: it.state, at: it.observed_at, seen: it.first_seen, lane: it.lane, class: it.class, pr: it.carrier?.pr ?? null, attempts: RF.attemptCount(it), drill: !!last?.drill, result: last?.result ?? null, by: last?.actor?.kind ?? null, ...(it.ever_reverted ? { reverted: true } : {}), ...(s.refusal ? { refusal: s.refusal } : {}) };
+  return { state: it.state, at: it.observed_at, seen: it.first_seen, lane: it.lane, class: it.class, pr: it.carrier?.pr ?? null, attempts: RF.attemptCount(it), drill: !!last?.drill, result: last?.result ?? null, by: last?.actor?.kind ?? null,
+    ...(it.ever_reverted ? { reverted: true } : {}), ...(it.rollback ? { rollback: it.rollback } : {}), ...(s.refusal ? { refusal: s.refusal } : {}) };
 }
 // forgotten once no event is left: nothing owed, nothing to remember. merged_unverified
 // owes verification (story 553) only for a merge the lane made. An item that was ever
@@ -219,7 +222,14 @@ const refusalKey = list => JSON.stringify([...(list || [])].sort());
 const track = (s, ev) => {
   if (ev.type === 'merge-refused') s.refusal = { head: ev.carrier?.head ?? null, key: refusalKey(ev.evidence?.pr_refusals) };
   else if (ev.type !== 'merge-attempted') s.refusal = null;
-  if (ev.to === 'reverted' || ev.to === 'reverted_unverified') s.item.ever_reverted = true;
+  if (!ev.drill && (ev.to === 'reverted' || ev.to === 'reverted_unverified')) s.item.ever_reverted = true;
+  if (ev.type === 'resolved' && ['needed', 'closed'].includes(ev.to)) delete s.item.ever_reverted;
+  if (ev.type === 'merged') s.item.rollback = ev.actor.kind === 'lane'
+    ? { pr: ev.carrier.pr, sha: ev.evidence.merge_commit, at: ev.at } : undefined;
+  if (s.item.rollback && ev.type === 'revert-opened') s.item.rollback.revert_pr = ev.evidence.revert_pr;
+  if (s.item.rollback && ev.type === 'revert-merged') {
+    Object.assign(s.item.rollback, { revert_pr: ev.evidence.revert_pr, revert_sha: ev.evidence.revert_commit, revert_at: ev.at });
+  }
 };
 // The history's items in the format's shape, enough for record-format.mjs
 // rememberedReverted(): is a package at a version remembered as reverted anywhere, whatever
@@ -424,7 +434,7 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
     if (seen.has(item.id) && seen.get(item.id) !== r.pr) { notes.shared_item.push({ pr: r.pr, item: item.id, with: seen.get(item.id) }); continue; }
     seen.set(item.id, r.pr);
     vmap.set(item.id, M.versionsOf(r));
-    const desc = { name: item.item.name, from: item.installed.version, to: item.available.version, type: item.available.update_type, pr: r.pr, ...(item.item.packages.length > 1 ? { pk: item.item.packages.map(x => [x.name, x.to]) } : {}), ...((item.carrier?.files || []).includes(RF.CUT_FILES) ? { files_cut: true } : {}) };
+    const desc = { name: item.item.name, from: item.installed.version, to: item.available.version, type: item.available.update_type, pr: r.pr, ...(item.item.packages.length > 1 ? { pk: item.item.packages.map(x => [x.name, x.to, x.from]) } : {}), ...((item.carrier?.files || []).includes(RF.CUT_FILES) ? { files_cut: true } : {}) };
     for (const [id, s] of st.items) {
       if (id === item.id || s.item.carrier?.pr !== r.pr || !OPEN.includes(s.item.state)) continue;
       close(s, id, r.pr, at, renovate, `PR #${r.pr} now carries ${desc.name} ${desc.to ?? ''} (a newer version, or the same update in another place): it replaced this one`, undefined, M.versionsOf(r));
@@ -435,6 +445,10 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
         lane: item.lane, class: item.class, reason: reasonOf(item.reason, cfg), carrier: { repo, pr: r.pr, head: r.head ?? null } }), r.pr)) descs.set(item.id, desc);
     } else if (!OBSERVABLE.includes(cur.state)) notes.not_observed.push({ pr: r.pr, item: item.id, state: cur.state });
     if (!s.desc && !descs.has(item.id)) descs.set(item.id, desc);
+    else if (verdict?.verdict === 'merged' && verdict.pr === r.pr && OPEN.includes(cur.state)) {
+      // Capture every pre-merge version even if observe wrote this item before OP753.
+      descs.set(item.id, desc);
+    }
   }
 
   // 2. the merge step's own events (live only)

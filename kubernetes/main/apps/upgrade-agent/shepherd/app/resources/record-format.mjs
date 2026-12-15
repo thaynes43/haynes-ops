@@ -435,7 +435,7 @@ export function rememberedReverted(items, name, version) {
       ? it.item.packages.some(p => p.name === name && (p.to ?? null) === (version ?? null))
       : it?.item?.name === name && (it?.available?.version ?? null) === (version ?? null);
     if (!same) continue;
-    const ever = it.ever_reverted === true || (it.attempts || []).some(a => a?.result === 'reverted');
+    const ever = it.ever_reverted ?? (it.attempts || []).some(a => a?.result === 'reverted' && !a.drill);
     const why = REVERT_MEMORY.includes(it.state) ? it.state : ever ? 'ever-reverted' : null;
     if (why) out.push({ item: it, why });
   }

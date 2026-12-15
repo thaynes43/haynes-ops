@@ -102,6 +102,7 @@ import * as M from './night-merge.mjs';
 const MODES = ['dryrun', 'live'];
 const MODE = process.env.UPGRADE_NIGHT_MODE || 'dryrun';
 const LIVE = M.parseLiveClasses(process.env.UPGRADE_NIGHT_LIVE_CLASSES);
+const DRILL = process.env.UPGRADE_NIGHT_REVERT_DRILL_PR || '';
 if (!MODES.includes(MODE) || LIVE.unknown.length) {
   // REFUSAL before any read: a mistyped switch must not run as something else.
   const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${M.LANE_A_CLASSES.join(', ')})`;
@@ -496,6 +497,120 @@ export function stateEvidence(k, hr, rs, pods, cronjobs, controllers, pvcs) {
 }
 
 // ── the tick ─────────────────────────────────────────────────────────────────
+export function revertPhase({ mode, write, drill, history, ver, V, H, C, rules, run, env, token, clock, now,
+  holder, claimDeps, proveHistory, mergeStep = M.laneMergeStep, open = M.openRevert }) {
+  const at = new Date(now).toISOString();
+  const nightOf = t => V.nightOf(t, rules.night.timezone);
+  const items = [...(history?.items.values() || [])].map(s => s.item).filter(it => it.rollback);
+  const pending = items.filter(it => ['failed', 'reverting', 'reverted_unverified'].includes(it.state));
+  const fresh = Object.values(ver.records || {}).find(r => !r.practice && !r.recovery &&
+    r.verdict_at === at && r.verdict === 'failed' && r.attribution === 'own-regression');
+  const validDrill = /^[1-9]\d*$/.test(drill) && Number.isSafeInteger(Number(drill));
+  const completed = items.find(it => it.rollback.revert_at && nightOf(Date.parse(it.rollback.revert_at)) === nightOf(now));
+  const cleared = items.find(it => it.state === 'reverted' && it.attempts.at(-1)?.drill);
+  const requested = validDrill && items.find(it => it.rollback.pr === Number(drill) && it.state === 'done');
+  const item = pending[0] ?? (!fresh ? requested || (!drill && cleared) : null);
+  const anchor = item?.rollback;
+  const targetPr = anchor?.pr ?? fresh?.pr ?? (validDrill ? Number(drill) : completed?.rollback.pr);
+  const isDrill = !!item?.attempts.at(-1)?.drill || !!(requested && item === requested) || (!!drill && !item && !fresh);
+  const result = (outcome, extra = {}) => ({ stop: true, outcome, pr: targetPr, merge_commit: anchor?.sha ?? fresh?.merge_commit ?? null,
+    drill: isDrill, events: [], writes: 0, ...extra });
+  const regression = !!(item || fresh || drill);
+  if (mode === 'live' && !history) return result(regression ? 'revert owed, cannot write history' : 'history unreadable: no live merge');
+  if (!regression) return completed && mode === 'live' ? result('night stopped after revert') : null;
+  if (pending.length > 1) return result('multiple reverts owed: needs a person');
+  if (drill && !validDrill && !pending.length && !fresh) return result('invalid drill PR number');
+  const reason = isDrill ? 'drill requested in git' : fresh?.why ?? 'the lane verifier recorded an attributable regression';
+  if (mode !== 'live') {
+    if (item?.state === 'reverted_unverified' || item?.state === 'reverted') return result('revert already merged');
+    if (isDrill) {
+      const target = L.revertTarget(M.REPO, targetPr, run);
+      if (!target || (anchor && anchor.sha !== target.sha)) return result('drill target is not a readable squash merge on main');
+      return result('would revert (drill)', { merge_commit: target.sha, reason });
+    }
+    return result('would revert', { reason });
+  }
+  if (!write || !V.verifyConfig(rules).ok || !rules.night.verify.write_history_events || !proveHistory()) {
+    return result('revert owed, cannot write history', { reason });
+  }
+  const make = (type, to, evidence = {}, extra = {}) => H.makeEvent({
+    item_id: item.id, type, from: item.state, to, at, actor: { kind: 'lane' }, recorded_by: 'lane',
+    attempt: item.attempts.at(-1).n + Number(type === 'drill-requested'), carrier: { repo: M.REPO, pr: targetPr },
+    ...(isDrill ? { drill: true } : {}), reason, evidence: { merge_commit: anchor.sha, ...evidence }, ...extra,
+  });
+  if (!item) {
+    if (fresh) return result('revert owed, recording the failed verification first', { reason });
+    return result(completed?.rollback.pr === targetPr || items.some(it => it.rollback.pr === targetPr && it.attempts.at(-1)?.drill)
+      ? 'drill already attempted: clear its git setting' : 'live drill needs a verified lane merge in history', { reason });
+  }
+  if (item.state === 'reverted_unverified') return result('night stopped: verifying recovery', { revert_pr: anchor.revert_pr, revert_commit: anchor.revert_sha });
+  if (item.state === 'reverted') return result('night stopped: clearing verified drill memory', { events: [make('drill-cleared', 'needed')] });
+  const work = C.claimConfig(rules);
+  if (!work.ok || !work.write) return result('revert owed, cannot claim the regression', { reason });
+  const target = L.revertTarget(M.REPO, targetPr, run);
+  if (!target || target.sha !== anchor.sha) return result('revert owed: the exact squash commit could not be established', { reason });
+  if (item.state === 'done') return result('revert owed (drill)', { reason, events: [make('drill-requested', 'failed')] });
+  const found = M.findRevert({ target, run, rules });
+  if (found.why) return result('revert owed: ' + found.why, { reason });
+  const pull = found.pull;
+  const revertEvent = (type, to, evidence = {}, extra = {}) => make(type, to,
+    { revert_pr: pull?.number, revert_branch: L.revertBranch(target.pr), ...evidence }, extra);
+  if (anchor.revert_pr && pull?.number !== anchor.revert_pr) return result('revert owed: the recorded revert PR could not be read');
+  if (pull?.merged === true && item.state === 'reverting') {
+    const merged = L.revertEvidence(M.REPO, found.branch, pull.merge_commit_sha, run, target);
+    if (!merged || !L.onMain(M.REPO, pull.merge_commit_sha, run) || !L.exactInverse(target, merged.before, merged.after) ||
+      !Number.isFinite(Date.parse(pull.merged_at))) return result('revert merged, but its inverse or merge time could not be proved');
+    const actor = H.actorOf(pull.merged_by?.login, H.historyConfig(rules));
+    if (!actor || !['shepherd', 'hand', 'person'].includes(actor.kind)) return result('revert merged by an unreadable actor');
+    const mergedAt = new Date(Math.max(Date.parse(pull.merged_at), Date.parse(item.observed_at))).toISOString();
+    return result('night stopped after revert', { revert_pr: pull.number, events: [
+      revertEvent('revert-merged', 'reverted_unverified', { revert_commit: pull.merge_commit_sha }, {
+        at: mergedAt, actor: actor.kind === 'shepherd' ? { kind: 'lane' } : actor,
+      }),
+    ] });
+  }
+  if (pull && pull.state !== 'open' && pull.merged !== true) return result('revert PR was closed: needs a person', { revert_pr: pull.number });
+  if (!claimDeps) return result('revert owed: regression claim is unreadable');
+  const rec = { pr: targetPr, item: item.id, name: history.items.get(item.id).desc?.name,
+    verdict: 'failed', attribution: 'own-regression', failing: fresh?.failing || [] };
+  const ce = L.revertScope(target.paths, rules);
+  let scope = null;
+  if (ce.cluster_effect === 'immediate') {
+    const ks = M.readKubeList(run, ['kustomizations.kustomize.toolkit.fluxcd.io', '-A']);
+    const hr = M.readKubeList(run, ['helmreleases.helm.toolkit.fluxcd.io', '-A']);
+    scope = M.settleScope(ce, ks, hr);
+    if (scope.unreadable || !scope.own.length) return result('revert owed: the regression target scope is unreadable');
+    const w = V.workloadsOf(scope, ks, hr);
+    if (w.unread.length) return result('revert owed: the regression workloads are unreadable');
+    rec.scope = { own: scope.own, hr: w.helmreleases };
+    rec.workloads = w.workloads.map(w => `${w.kind} ${w.ns}/${w.name}`);
+  }
+  let refusal = C.revertClaimRefusal(claimDeps.read(), rec, null, clock());
+  if (refusal) return result('revert held by claim', { reason: refusal.why, claim_holder: refusal.holder });
+  const claim = C.claimStep({ rec, live: true, now: clock(), work, deps: claimDeps });
+  if (!claim.revert_allowed) return result('revert held by claim', { claim, reason: claim.why, claim_holder: claim.holder });
+  const authorize = () => {
+    refusal = C.revertClaimRefusal(claimDeps.read(), rec, claim, clock());
+    return refusal?.why ?? null;
+  };
+  if (item.state === 'failed') {
+    const opened = pull ? { outcome: 'found', pull, writes: 0 } : open({ mode, target, token, run, env, rules, authorize });
+    const evidence = { revert_pr: opened.pull?.number, revert_branch: L.revertBranch(target.pr) };
+    return result(opened.pull ? 'revert PR open' : opened.outcome, {
+      reason: opened.why || reason, claim, claim_holder: refusal?.holder ?? claim.holder, writes: opened.writes, revert_pr: opened.pull?.number,
+      events: opened.pull ? [make('revert-opened', 'reverting', evidence)] : opened.denied ? [make('escalated', 'escalated', {}, { class: 'revert-write-denied', reason: opened.why })] : [],
+    });
+  }
+  const subject = { pr: pull.number, head: pull.head.sha, class: 'lane-revert', chosen: true, revert: target, scope };
+  const step = mergeStep({ mode, subject, rules, run, env, clock, token, holder, takeAllowed: write,
+    tickStartedAt: now, authorizeRevert: authorize, windowOpen: t => ({ open: t >= now && t - now < 600e3 }) });
+  if (step.verdict.verdict === 'merged') {
+    // Read the landed squash on the next tick, including its actual inverse and merge actor.
+    return result('night stopped after revert merge call', { step, subject, claim, revert_pr: pull.number });
+  }
+  return result('revert merge held', { step, subject, claim, claim_holder: refusal?.holder ?? claim.holder, revert_pr: pull.number });
+}
+
 async function tick() {
   const rules = L.loadRules(process.env.UPGRADE_RULES || join(HERE, 'upgrade-rules.json'));
   // UPGRADE_NIGHT_NOW (ISO time) pins the clock for a local read-only run (refused above with
@@ -514,18 +629,30 @@ async function tick() {
   const cm = name => (cms?.items || []).find(c => c.metadata?.name === name) || null;
   const pause = cm(night.state_configmap)?.data?.pause;
   if (pause) {
-    // Pause stops new merges and new lock takes. Work already owed for a merge the lane
-    // made (verify, revert) carries on through this hook; it is not built yet.
+    // Work owed while paused belongs to story 754.
     const owed = M.owedWork({ mode: MODE, paused: true });
     log(`upgrade-night: PAUSED by ${night.state_configmap} data.pause=${JSON.stringify(String(pause).slice(0, 80))}; no merge, no lock take, nothing read from GitHub or written; owed work: ${owed.note}`);
     return 0;
   }
 
+  let H = null, savedHistory = null, history = null, historyItems = [];
+  try {
+    H = await import('./upgrade-history.mjs');
+    const marker = M.readNamedConfigMap(H.MARKER.name, run);
+    const ledgerRead = M.readNamedConfigMap(H.HISTORY.name, run);
+    const saved = H.parseDoc(ledgerRead?.cm);
+    const mk = H.parseMarker(marker?.cm);
+    if (marker && ledgerRead && mk.ok && saved.ok && !(mk.marker && saved.empty)) {
+      const replay = H.replay(saved.doc);
+      if (!replay.errors.length) { savedHistory = saved; history = replay; historyItems = H.historyItems(saved.doc); }
+    }
+  } catch (e) { log(`ERROR upgrade-night: reading revert history: ${M.publicDetail(e.message)}`); }
+
   const holdRules = L.fetchHoldRules(REPO, run);
   const nums = L.listRenovatePrs(REPO, rules, run);
   const factsByPr = new Map(); // story 549: the record comments and the retry box of each PR
   const records = nums.map(n => {
-    try { const f = L.gatherFacts(REPO, n, run); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules }); }
+    try { const f = L.gatherFacts(REPO, n, run); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules, historyItems }); }
     catch (e) { return { schema: 'haynes.upgrade-lane/v1', pr: n, lane: 'BLOCKED', class: 'facts-incomplete', reason: `read failed: ${e.message}`, update_type: 'unknown', rules: [], checks: {}, targets: [] }; }
   });
 
@@ -542,9 +669,9 @@ async function tick() {
     const a = !rcfg.ok ? { field: { state: 'unreadable', why: rcfg.why, count_7d: null, limits: {}, history: [] }, eligible: false, block: null, update: null }
       : M.retryAssess({ rec: r, box: f?.retry_box ?? null, entries: ledger ? (ledger.retries[String(r.pr)] || []) : null, cfg: rcfg, now });
     if (ledger && a.update) M.applyRetryUpdate(ledger.retries[String(r.pr)], a.update);
-    if (a.block) { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
+    if (a.block && r.class !== 'reverted') { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
     r.retry = a.field;
-    if (a.eligible) eligibleSet.add(r.pr);
+    if (a.eligible && r.class !== 'reverted') eligibleSet.add(r.pr);
   }
   // the PR-write phase below tries them in PR order; the cap counts box writes, not PRs tried
   const retryEligible = records.filter(r => eligibleSet.has(r.pr)).sort((a, b) => a.pr - b.pr);
@@ -649,22 +776,51 @@ async function tick() {
   const eligible = lanes.filter(r => r.gates.would_be_eligible).sort(order);
   // Live mode prefers a PR of an allowlisted class; with none, the first eligible PR goes
   // to the merge step, which refuses it for its class (so the refusal is recorded).
-  const pick = (MODE === 'live' ? eligible.find(r => LIVE.classes.includes(r.class)) : null) || eligible[0] || null;
-  // Dry-run exercises the merge step on the nearest lane-A candidate when the tick chose
-  // none, so every night records a verdict. Live mode runs it on the chosen PR only.
-  const nearest = !pick && MODE === 'dryrun' ? [...lanes].sort(order)[0] || null : null;
-  const subjectRec = pick || nearest;
-  const subject = subjectRec ? { pr: subjectRec.pr, head: subjectRec.head, class: subjectRec.class, chosen: !!pick, scope: subjectRec.cluster_effect === 'immediate' ? (scopes.get(subjectRec.pr) ?? { unreadable: 'the target scope (not computed)' }) : null } : null;
-
-  // THE MERGE STEP AND THE CHANGE LOCK (night-merge.mjs). With --write-state the lock is
-  // taken before the step's reads and released before this returns, except after a live
-  // merge, when it stays held through verification (story 553: not built; the post-merge
-  // lease is the hold). Dry-run never reaches the merge call.
+  const ordinaryPick = (MODE === 'live' ? eligible.find(r => LIVE.classes.includes(r.class)) : null) || eligible[0] || null;
   const holder = `upgrade-night/${process.env.HOSTNAME || 'local'}/${randomBytes(4).toString('hex')}`;
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
-  const step = M.laneMergeStep({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now });
-  const verdict = step.verdict || { verdict: 'not-run' };
 
+  // Judge earlier merges before selecting an upgrade. Rollback work can span ticks
+  // while CI or recovery runs, so the history takes priority over the ordinary queue.
+  let V = null, ver;
+  try {
+    V = await import('./night-verify.mjs');
+    ver = await V.verifyPhase({ rules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null, prevUnreadable: !cms,
+      recoveryLive: MODE === 'live', deps: { alertSubject, nsFacts, prom: PROM, records,
+        ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}),
+        ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
+  } catch (e) { ver = { summary: { error: `${V ? '' : 'night-verify.mjs did not load: '}${M.publicDetail(e.message)}` }, memory: null, table: null, events: [] }; }
+  let C = null, claimDeps = null, rollback = null;
+  const claims = [];
+  const at = new Date(now).toISOString();
+  try {
+    C = await import('./night-claim.mjs');
+    const work = C.claimConfig(rules);
+    claimDeps = C.liveDeps({ run, env: childEnv, now, prom: PROM, work, clock, startedAt: now });
+    rollback = revertPhase({ mode: MODE, write: WRITE_STATE, drill: DRILL, history, ver, V, H, C, rules, run, env: childEnv, token, clock, now, holder, claimDeps,
+      proveHistory: () => !!savedHistory?.rv && H.applyHistory(H.historyManifest(savedHistory.doc, savedHistory.rv), H.MANAGER, childEnv).ok });
+    if (rollback?.claim) claims.push(rollback.claim);
+    const failed = Object.values(ver.records || {}).filter(r => !r.recovery && r.verdict === 'failed' && r.verdict_at === at);
+    for (const r of failed) {
+      if (claims.some(c => c.pr === r.pr)) continue;
+      claims.push(C.claimStep({ rec: r, live: false, now, work, deps: claimDeps,
+        readOnlyWhy: MODE === 'live' && !r.practice && work.ok && !work.write ? 'read only: night.claim.write is off' : null }));
+    }
+  } catch (e) {
+    log(`ERROR upgrade-night: revert or claim phase: ${M.publicDetail(e.message)}`);
+    rollback ??= { stop: true, outcome: 'revert or claim phase could not finish', events: [], writes: 0 };
+  }
+  const pick = rollback?.stop ? null : ordinaryPick;
+  const nearest = !rollback?.stop && !pick && MODE === 'dryrun' ? [...lanes].sort(order)[0] || null : null;
+  const subjectRec = pick || nearest;
+  const subject = rollback?.subject ?? (subjectRec ? { pr: subjectRec.pr, head: subjectRec.head, class: subjectRec.class, chosen: !!pick,
+    scope: subjectRec.cluster_effect === 'immediate' ? (scopes.get(subjectRec.pr) ?? { unreadable: 'the target scope (not computed)' }) : null } : null);
+  const step = rollback?.step ?? (rollback?.stop
+    ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: rollback.outcome }, verdict: { verdict: 'not-run', why: rollback.outcome } }
+    : M.laneMergeStep({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now }));
+  const verdict = step.verdict;
+  const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
+  if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
   const summary = {
     mode: MODE, at: new Date(now).toISOString(), repo: REPO, window: { ...win, tz: night.timezone },
@@ -676,54 +832,45 @@ async function tick() {
     live_classes: LIVE.classes,
     settle: settleFacts ? { read: true, source_revision: settleFacts.source?.status?.artifact?.revision ?? null, unapplied_complete: !!settleFacts.range?.complete, unapplied_why: settleFacts.range?.why ?? null,
       unapplied_commits: (settleFacts.range?.commits || []).map(c => ({ sha: c.sha, pr: c.pr, subject: c.subject })).slice(0, 20) } : { read: false, why: 'no lane-A candidate with an immediate cluster effect' },
-    change_lock: step.lock, merge_step: verdict, merge_step_settle: step.settle || null, merge_step_shepherd_jobs: step.shepherd_jobs || null, owed_work: step.owed || M.owedWork({ mode: MODE, paused: false }),
+    change_lock: step.lock, merge_step: verdict, merge_step_settle: step.settle || null, merge_step_shepherd_jobs: step.shepherd_jobs || null, owed_work: M.owedWork({ mode: MODE, paused: false, revert: rollback ? { pr: revert.pr, outcome: revert.outcome } : null }),
+    revert: rollback ? revert : null, verify: ver.summary, claims,
     work_orders_claimed: claimed, counts, lane_a_candidates: lanes.map(r => r.pr),
     would_merge: pick ? { pr: pick.pr, head: pick.head, class: pick.class, reason: MODE === 'live' ? `LIVE: merge step ${verdict.verdict}` : 'DRY-RUN: nothing was merged' } : null,
-    why_none: pick ? null : (lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
+    why_none: pick ? null : rollback?.outcome ?? (lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
   };
   for (const r of records) { r.updated = summary.at; r.preapproval = {}; r.schedule = {}; r.last_attempt = {}; }
   if (subjectRec) subjectRec.last_attempt = { at: summary.at, mode: MODE, chosen: subject.chosen, verdict: verdict.verdict, pr_refusals: verdict.pr_refusals || [], lane_refusals: verdict.lane_refusals || [], merge_call: verdict.merge_call || null };
 
-  // THE VERIFIER (story 553): after the merge step, before the history, read-only. Practice
-  // verdicts on merges the lane did not make go to data.verify only; the lane's own merges'
-  // verdicts become history events only with night.verify.write_history_events (git ships
-  // false). Its failure is logged and recorded; it changes no verdict, no lock and no other
-  // write, and the state keeps the last data.verify.
-  let V = null, ver;
-  try {
-    V = await import('./night-verify.mjs');
-    ver = await V.verifyPhase({ rules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null, prevUnreadable: !cms,
-      deps: { alertSubject, nsFacts, prom: PROM, records, ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}), ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
-  } catch (e) { ver = { summary: { error: `${V ? '' : 'night-verify.mjs did not load: '}${String(e.message).slice(0, 300)}` }, memory: null, table: null, events: [] }; }
-  summary.verify = ver.summary;
   log(`${ver.summary.error ? 'ERROR ' : ''}upgrade-night ${MODE}: verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}`);
+  log(`upgrade-night ${MODE}: claims: ${C ? C.claimLine(claims) : 'unreadable'}`);
 
-  // WHO HANDLES A REGRESSION (story 554): each verdict this tick that failed. Only a live tick,
-  // for the lane's own merge, may claim (write); dry-run and practice read only. A claim that is
-  // not the lane's, or cannot be read, means the lane does not revert (story 753 reads
-  // revert_allowed). Its failure is logged and recorded; it changes no verdict and no other write.
-  let C = null;
-  summary.claims = [];
+  // Story 593's resourceVersion write advances the recovery state. If it conflicts,
+  // the next tick rereads the exact branch/PR and derives the same transition.
+  let hist;
+  const verifyEvents = MODE === 'live' ? [...(ver.events || []), ...revertEvents] : [];
   try {
-    const failed = Object.values(ver.records || {}).filter(r => r?.verdict === 'failed' && r.verdict_at === summary.at);
-    if (failed.length) {
-      C = await import('./night-claim.mjs');
-      const work = C.claimConfig(rules);
-      const deps = C.liveDeps({ run, env: childEnv, now, prom: PROM, work, clock, startedAt: now });
-      // night.claim.write (git: false) gates every claim write: story 753 turns it on with the revert
-      for (const r of failed) summary.claims.push(C.claimStep({ rec: r, live: MODE === 'live' && WRITE_STATE && !r.practice && work.ok && work.write, now, work, deps,
-        readOnlyWhy: MODE === 'live' && !r.practice && work.ok && !work.write ? 'read only: night.claim.write is off until story 753 builds the revert' : null }));
+    hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at, records, openPrs: nums,
+      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now });
+  } catch (e) { hist = { summary: { error: M.publicDetail(e.message), written: false, write: 'failed' }, terminals: [] }; }
+  if (rollback && MODE === 'live' && revertEvents.length && !['written', 'not-needed'].includes(hist.summary.write) && !hist.summary.written) {
+    summary.revert.reason = `${revert.outcome}; ${hist.summary.why_not || 'history write could not be confirmed'}`;
+    summary.revert.outcome = 'revert owed, cannot write history';
+  }
+  if (C && claimDeps && rules.night.claim.write && hist.ctx?.doc && MODE === 'live' && WRITE_STATE) {
+    const states = { 'revert-opened': 'reverting', 'recovery-verified': 'reverted', 'recovery-failed': 'revert-failed' };
+    const events = verifyEvents.filter(e => states[e.type] || (e.type === 'escalated' && e.class === 'revert-write-denied'));
+    for (const e of events) {
+      if (!hist.ctx.doc.events.some(saved => saved.id === e.id)) continue;
+      const read = claimDeps.read();
+      for (const [sig, raw] of Object.entries(read?.cm?.data || {})) {
+        let entry;
+        try { entry = JSON.parse(raw); } catch { continue; }
+        if (entry?.holder !== 'lane' || String(entry.pr) !== String(e.carrier.pr)) continue;
+        const update = C.updateClaim({ sig, pr: e.carrier.pr, laneState: states[e.type] ?? 'revert-failed', now: clock(), deps: claimDeps });
+        if (!update.ok) log(`ERROR upgrade-night: revert claim update for #${e.carrier.pr}: ${M.publicDetail(update.why)}`);
+      }
     }
-  } catch (e) { summary.claims_error = `${C ? '' : 'night-claim.mjs did not load: '}${String(e.message).slice(0, 300)}`; }
-  log(`${summary.claims_error ? 'ERROR ' : ''}upgrade-night ${MODE}: claims: ${summary.claims_error ? `FAILED: ${summary.claims_error}` : C ? C.claimLine(summary.claims) : 'no failed verdict this tick'}`);
-
-  // THE HISTORY (story 593): after the merge step, whose lock is released by now. Its
-  // failure is logged and recorded; it changes no verdict and stops no other write.
-  let H = null, hist;
-  try {
-    H = await import('./upgrade-history.mjs');
-    hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at: summary.at, records, openPrs: nums, verdict, write: WRITE_STATE, verifyEvents: ver.events || [], clock, startedAt: now });
-  } catch (e) { hist = { summary: { error: `${H ? '' : 'upgrade-history.mjs did not load: '}${String(e.message).slice(0, 300)}`, written: false, write: 'failed' }, terminals: [] }; }
+  }
   summary.history = hist.summary;
   const terminalOf = new Map((hist.terminals || []).map(t => [t.pr, t.terminal]));
   for (const r of records) r.terminal = terminalOf.get(r.pr) ?? null;
@@ -741,7 +888,7 @@ async function tick() {
   const rcd = M.recordConfig(rules);
   const prWrite = M.prWriteAllowed(token);
   let phaseWhy = !WRITE_STATE ? 'a local run (no --write-state): planned, nothing written'
-    : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
+    : rollback?.stop ? rollback.outcome : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
   if (!phaseWhy) phaseWhy = M.pauseRefusal(M.readPause(rules, run), 'before the PR writes');
   // F6/F8 (story 549 review): every ledger write carries the resourceVersion of the last
   // read or write of upgrade-lane-state, and before any GitHub write the tick proves the
@@ -795,7 +942,7 @@ async function tick() {
   // F4: a denial (or a record written under another identity) is a stop: a durable halt
   const halt = retryHalt || prRecords.halt;
   if (halt && ledger) ledger.halt = { at: new Date(clock()).toISOString(), ...halt };
-  summary.github_writes = retryWrites + (prRecords.github_writes || 0);
+  summary.github_writes = retryWrites + (prRecords.github_writes || 0) + (rollback?.writes ?? 0);
   summary.pr_records = { written: phaseLive, why_not: phaseWhy, identity: rcd.author?.login ?? null, ...prRecords };
   // STORY 593 (d), after the open-PR records: the terminal mirrors on PRs that left the open
   // list, owed until the record carries the event (the history marks it). Their own stop:
