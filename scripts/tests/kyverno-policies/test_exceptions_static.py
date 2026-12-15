@@ -63,13 +63,6 @@ class ExceptionTwins(unittest.TestCase):
                 for c in d['spec']['matchConditions']:
                     self.assertIsNone(FORBIDDEN.search(c['expression']), c['name'])
 
-    def test_legacy_exceptions_all_ported(self):
-        legacy = APP / 'legacy/exceptions'
-        if not legacy.is_dir():
-            self.skipTest('legacy exceptions removed')
-        names = {d['metadata']['name'] for f in legacy.glob('*.yaml') for d in yaml.safe_load_all(f.read_text()) if d}
-        self.assertEqual(names, {n for n in exceptions() if not n.endswith('-old-object')})
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,8 +2,8 @@ module github.com/thaynes43/haynes-ops/scripts/tests/kyverno-policies/update
 
 go 1.27.3
 
-// Match the upstream v1.19.2 build's pod-security replacement exactly.
-replace k8s.io/pod-security-admission => github.com/kyverno/pod-security-admission v0.0.0-20261015135348-40bb0fb141a9
+// Match the upstream v1.20.0 build's pod-security replacement exactly.
+replace k8s.io/pod-security-admission => github.com/kyverno/pod-security-admission v0.0.0-20251031094455-46f20778634f
 
 require (
 	github.com/kyverno/api v0.0.1-alpha.6
