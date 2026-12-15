@@ -67,6 +67,45 @@ spec:
                 - replace:
                     expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})(?:[\\"&%\s]|$)'
                     replace: REDACTED
+          # OP1241 (Tom, 2026-12-15: "Mask them"). Two apps put a credential in
+          # the URL PATH: Immich shared links /share/<key>[/photos/<assetId>]
+          # (key = 50 random bytes, base64url) and Kavita OPDS
+          # /api/opds/<apiKey>[/...] (apiKey = a GUID; ASP.NET routes ignore
+          # case). Mask only that one segment; every other path stays intact.
+          # (a) Absolute URLs (the Referer header) on any Traefik line, scoped
+          #     by the host inside the URL itself.
+          # (b, c) RequestPath, only on lines whose RequestHost is the app's
+          #     host (match selector line filter), so another host's /share/
+          #     or /api/opds/ path is untouched.
+          # Hosts: immich and kavita on haynesnetwork.com (traefik-external
+          # IngressRoutes) and haynesops.com (Kavita's LAN route; Immich's
+          # PUBLIC_IMMICH_SERVER_URL, so share links name it). traefik-internal
+          # writes no access log today; those parts are defensive. A trailing
+          # dot on the host (FQDN form) is matched too.
+          # The segment ends at / ? # the closing quote, a backslash that is
+          # not a JSON escape, or whitespace; JSON escapes inside are consumed.
+          # RequestPath also matches the //, /./ forms that Traefik's default
+          # path sanitising would still route. Out of scope per the ruling:
+          # Immich /s/<slug> and Kavita /api/koreader/<apiKey>.
+          # Tested with promtail 3.5.1 -dry-run on synthetic lines (OP1241).
+          - match:
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"}'
+              stages:
+                - replace:
+                    expression: '(?i)//(?:immich\.haynes(?:network|ops)\.com\.?(?::\d+)?/share|kavita\.haynes(?:network|ops)\.com\.?(?::\d+)?/api/opds)/((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    replace: REDACTED
+          - match:
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"immich\\.haynes(network|ops)\\.com\\.?\""'
+              stages:
+                - replace:
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*share/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    replace: REDACTED
+          - match:
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"kavita\\.haynes(network|ops)\\.com\\.?\""'
+              stages:
+                - replace:
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*api/+(?:\./+)*opds/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    replace: REDACTED
     serviceMonitor:
       enabled: true
     # #3389: requests sized from Prometheus (7d p95, 30d peak); no CPU limit.
