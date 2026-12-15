@@ -43,7 +43,8 @@ elif command == 'jq':
 elif command == 'git' and args[0] == 'clone':
     Path(args[-1]).mkdir(parents=True, exist_ok=True)
 elif command == 'claude':
-    event('diagnose')
+    prompt = args[args.index('-p') + 1]
+    event('diagnose', has_night_activity='Upgrade-night declared' in prompt)
     # A claim appears only after diagnosis; a premature read will miss it.
     if (world / 'after-diagnosis').exists():
         (world / 'claim').write_text((world / 'after-diagnosis').read_text())
@@ -58,6 +59,12 @@ elif command == 'curl':
         raise AssertionError('unexpected curl')
 elif command == 'kubectl':
     event('kubectl', args=args)
+    if args[2:4] == ['get', 'pod']:
+        assert args[:2] == ['-n', 'media'] and args[4] == 'plex-abcde'
+        if not (world / 'pod').exists():
+            sys.exit(1)
+        print((world / 'pod').read_text())
+        sys.exit(0)
     assert args[:2] == ['-n', 'upgrade-agent']
     verb, rest = args[2], args[3:]
     if verb == 'get':
@@ -72,6 +79,10 @@ elif command == 'kubectl':
             print((world / 'claim').read_text())
         elif name == 'alert-responder-state':
             output(json.loads((world / 'responder-state').read_text()))
+        elif name == 'upgrade-lane-state':
+            if not (world / 'activity').exists():
+                sys.exit(1)
+            print((world / 'activity').read_text())
         elif name == 'upgrade-work-orders':
             output(json.loads((world / 'orders').read_text()))
         else:

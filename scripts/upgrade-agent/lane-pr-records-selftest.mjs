@@ -430,7 +430,7 @@ function retryWorld({ pause = null, pullNow = pull(), pullThen = null, persistOk
 {
   const w = retryWorld(); const r = w.go();
   ok(r.outcome === 'ticked' && r.writes === 1 && w.writes.length === 1 && w.writes[0].kind === 'retry-box' && w.writes[0].before === BODY && w.writes[0].body === M.tickRetryBox(BODY).body, 'runRetry: ticks the box once, changing only the box', JSON.stringify(r));
-  ok(JSON.stringify(w.order) === JSON.stringify(['pause', 'pull1', 'suites', 'ledger', 'pause', 'pull2', 'write']), 'runRetry: pause, read (the PR, its check suites), ledger written first, pause again, the PR read again, then the write', JSON.stringify(w.order));
+  ok(JSON.stringify(w.order) === JSON.stringify(['pause', 'pull1', 'suites', 'ledger', 'pause', 'pull2', 'pause', 'write']), 'runRetry: pause, facts, durable intent, pause, exact PR recheck, final pause check, then the write', JSON.stringify(w.order));
   ok(w.persisted[0].retries[4757][0].status === 'intent' && w.ledger.retries[4757][0].status === 'ticked' && w.ledger.retries[4757][0].head === H1, 'runRetry: the ledger holds the intent before the write and the tick after');
   const w2 = retryWorld({ pullThen: pull({ body: BODY + '\nRenovate edited the body' }) }); const r2 = w2.go();
   ok(r2.outcome === 'not-written' && w2.writes.length === 0 && /body changed between the read and the write/.test(r2.why) && w2.ledger.retries[4757][0].status === 'abandoned', 'runRetry: the body changed between the read and the write: no write this tick, entry abandoned (not counted)', JSON.stringify(r2));

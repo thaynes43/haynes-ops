@@ -105,6 +105,57 @@ NOW="$(date -u +%s)"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 
+# Activity is evidence for diagnosis. Only the existing exact regression-claim
+# path below can hold a handoff. A storm is attributed context only when all
+# members match the declared scope and started during the activity.
+night_activity_context() {
+  local snapshot pod_json='{}' ns pod
+  snapshot="$(kubectl -n upgrade-agent get configmap upgrade-lane-state -o json --request-timeout=10s 2>/dev/null)" || return 0
+  # A pod-only diagnostic can prove direct ownership with the responder's
+  # existing Pod read. Keep this to one object per unit and avoid name prefixes.
+  if read -r ns pod < <(jq -er --argjson unit "$1" --argjson now "$2" '
+    select(.data.activity | fromjson | (.until | type) == "number" and .until > $now)
+    | $unit.members | select(length == 1) | .[0].alert.labels
+    | select((.namespace | type) == "string" and (.pod | type) == "string")
+    | select((.namespace | test("^[a-z0-9][a-z0-9-]{0,62}$")) and (.pod | test("^[a-z0-9][a-z0-9.-]{0,252}$")))
+    | [.namespace, .pod] | @tsv' <<< "$snapshot" 2>/dev/null); then
+    pod_json="$(kubectl -n "$ns" get pod "$pod" -o json --request-timeout=10s 2>/dev/null)" || pod_json='{}'
+  fi
+  TZ=UTC jq -er --argjson unit "$1" --argjson now "$2" --argjson pod "$pod_json" '
+    def sha: type == "string" and test("^[a-f0-9]{40}$");
+    def integer: type == "number" and . == floor and . >= 1 and . <= 9007199254740991;
+    def object_id: type == "string" and test("^(Kustomization|HelmRelease|Deployment|StatefulSet|DaemonSet|CronJob)/[a-z0-9][a-z0-9-]{0,62}/[a-z0-9][a-z0-9.-]{0,252}$");
+    def label_id($kind; $ns; $name):
+      if ($ns | type) == "string" and ($name | type) == "string" then
+        "\($kind)/\($ns)/\($name)" | select(object_id)
+      else empty end;
+    def labels_to_ids:
+      if .alertname == "FluxReconciliationFailure" then
+        select(.customresource_kind == "Kustomization" or .customresource_kind == "HelmRelease")
+        | label_id(.customresource_kind; .exported_namespace; .name)
+      else
+        label_id("Deployment"; .namespace; .deployment),
+        label_id("StatefulSet"; .namespace; .statefulset),
+        label_id("DaemonSet"; .namespace; .daemonset),
+        label_id("CronJob"; .namespace; .cronjob),
+        (select(.namespace == $pod.metadata.namespace and .pod == $pod.metadata.name)
+         | $pod.metadata as $m | $m.ownerReferences[]? | select(.controller == true)
+         | label_id(.kind; $m.namespace; .name))
+      end;
+    .data.activity | fromjson
+    | select(.schema == "haynes.upgrade-night-activity/v1" and (.pr | integer) and (.head | sha))
+    | select((.action == "upgrade" and .original_merge == null) or (.action == "rollback" and (.original_merge | sha)))
+    | select((.started_at | integer) and (.until | integer) and .started_at <= $now and $now < .until and .until - .started_at <= 14400)
+    | select((.scope | type) == "array" and (.scope | length) > 0 and (.scope | length) <= 64 and all(.scope[]; object_id)) as $activity
+    | [$unit.members[].alert
+        | ((.startsAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) as $started
+        | [ .labels | labels_to_ids | . as $id | select($activity.scope | index($id) != null) ]
+        | if $started >= $activity.started_at and $started <= $now then . else [] end] as $matches
+    | select(($matches | length) > 0 and all($matches[]; length > 0))
+    | "Upgrade-night declared \($activity.action) of PR #\($activity.pr) until \($activity.until | todateiso8601). Exact matching objects: \($matches | flatten | unique | join(", ")). Treat this as context and check causality and recovery before deciding the alert is benign."
+  ' <<< "$snapshot" 2>/dev/null
+}
+
 # >>> dev-env-api reach (dev-env DESIGN-064 6.5, OpenProject #739) >>>
 # One best-effort, read-only GET /v1/sessions against the dev-env v2 operator API per
 # run, as the reach proof: one line on stderr with the HTTP status code (000 when no
@@ -436,6 +487,10 @@ while [ "$u" -lt "${u_count:-0}" ] && [ "$handled" -lt "$MAX_PER_RUN" ]; do
     ALERT_CONTEXT="ALERT STORM: ${n} critical alerts are firing with the SAME alertname (${aname}) — they almost certainly share ONE root cause (e.g. a common dependency). Identify the single failing component; do NOT diagnose each victim separately. Representative alert: ${ALERT_JSON}. All affected instances (label sets, first 25): ${STORM_LABELS}."
   else
     ALERT_CONTEXT="Alert: ${ALERT_JSON}."
+  fi
+  if activity_context="$(night_activity_context "$unit" "$(date -u +%s)")" && [ -n "$activity_context" ]; then
+    log "activity context ($aname): $activity_context"
+    ALERT_CONTEXT="$ALERT_CONTEXT $activity_context"
   fi
   PROMPT="You are the on-call ALERT RESPONDER for this Kubernetes homelab (GitOps/Flux, Talos). A critical alert is firing; Alertmanager ALREADY paged the human — your follow-up page is worth sending ONLY when it adds an action the human must take. ${ALERT_CONTEXT} Investigate with the allowlisted tools: kubectl get/describe, flux get, /opt/responder/prom-query.sh '<promql>' for metrics, /opt/responder/loki-query.sh '<logql>' [minutes] [limit] for logs (e.g. loki-query.sh '{namespace=\"x\",pod=~\"y.*\"}' 60). Check whether the alert is ALREADY RESOLVED (prom-query.sh 'ALERTS{alertname=\"<name>\",alertstate=\"firing\"}' — empty means cleared). If a repo checkout is present, check .agents/runbooks/ and docs/ for a matching runbook and the recent git log for a plausible culprit. Then STOP and output EXACTLY this report, under 900 characters total, no markdown headers, STARTING with ACTION: ACTION: <none|investigate|urgent> | CAUSE: <root cause, one or two sentences, state confidence> | EVIDENCE: <two or three concrete observations> | FIX: <suggested action for the human — you must NOT perform it> | RUNBOOK: <repo path or none>. Choose ACTION honestly: ACTION: none when NO human action is needed — the alert already self-healed, OR it is a KNOWN/DOCUMENTED self-healing cycle (a watchdog auto-repair, an accepted OOM-restart cycle, a component another system's watchdog owns and notifies for); ACTION: investigate when a human should look but it is not on fire; ACTION: urgent when immediate action is needed, AND whenever a runbook under .agents/runbooks/ says the rem-* remediation lane may handle this alert unattended (for example CephDaemonCrash -> .agents/runbooks/ceph-daemon-crash.md): urgent is the HANDOFF verb — a still-firing urgent is filed to that silent lane instead of paging, so use it even when nothing is on fire, and never downgrade a runbook-covered alert to investigate (that pages the human to run a command the lane can run). Be decisive — if you are confident it self-healed or is a documented benign cycle, say ACTION: none (a no-action page is pure noise the human already got from Alertmanager)."
   SAFETY="SAFETY: you are STRICTLY READ-ONLY — never kubectl apply/delete/edit/exec/patch, never git push, never install anything; do not retry a denied command. Never include secret VALUES in output. You run UNATTENDED: no human answers questions; produce the report and stop. If you cannot diagnose it, output ACTION: investigate | CAUSE: inconclusive."

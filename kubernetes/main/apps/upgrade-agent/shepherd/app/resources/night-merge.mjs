@@ -320,10 +320,19 @@ export function commitRefusals(list, view) {
 // data.pause on the lane state: { pause: string | null }, or null when unreadable.
 export function readPause(rules, run) {
   const st = readNamedConfigMap(rules.night.state_configmap, run);
-  if (!st) return null;
-  return { pause: st.found && st.cm?.data?.pause ? String(st.cm.data.pause) : null };
+  return st ? pauseState(st.cm) : null;
 }
-export const pauseRefusal = (p, when) => (!p ? `unreadable: data.pause on upgrade-lane-state (${when})` : p.pause ? `paused ${when}: data.pause=${JSON.stringify(p.pause.slice(0, 80))}` : null);
+export function pauseState(cm) {
+  const data = cm?.data;
+  if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data))) return null;
+  if (data?.pause !== undefined && typeof data.pause !== 'string') return null;
+  return { pause: data?.pause || null };
+}
+export const pauseRefusal = (p, when) => (!p ? `unreadable: data.pause on upgrade-lane-state (${when})` : p.pause ? `paused ${when}: data.pause is set` : null);
+const owedPauseRefusal = (p, when, owed) => p?.pause && owed ? null : pauseRefusal(p, when);
+// Only run-night, after replaying the durable failed/reverting item, supplies this
+// exact original PR and squash SHA. No ordinary subject or drill has this authority.
+const exactDebt = (mode, debt, target) => mode === 'live' && !!target && !!debt && debt.pr === target.pr && debt.sha === target.sha;
 
 // The whole PR-side preflight: one fresh view (read again while GitHub has not computed
 // its mergeability, story 773), the REST commit identities, story 550's R7 (the same
@@ -998,13 +1007,10 @@ export function verifyMerged(repo, pr, head, run) {
   return { merged: v.state === 'MERGED' && v.headRefOid === head && !!v.mergedAt, state: v.state ?? null, head: v.headRefOid ?? null, merged_at: v.mergedAt ?? null, merge_commit: v.mergeCommit?.oid ?? null };
 }
 
-// HOOK, stories 553 (verify a merge), 753 (revert by pull request) and 754 (a revert
-// owed while paused). Pause stops new merges and new lock takes, not this work;
-// suspend: true stops every tick, this work included. NOT BUILT in story 752: it reads
-// nothing and runs nothing, and says so.
+// A suspended CronJob starts no ticks, including ticks needed for owed work.
 export function owedWork({ mode, paused, revert = null }) {
   return { built: true, mode, paused: !!paused, revert, ran: revert ? [revert.outcome] : [],
-    note: paused ? 'pause stops the whole tick; work owed while paused is story 754' : revert?.outcome ?? 'the tick handles verification and revert work before selecting an upgrade' };
+    note: paused ? 'pause stops new upgrades and routine PR writes; the tick handles owed verification and rollback' : revert?.outcome ?? 'the tick handles verification and revert work before selecting an upgrade' };
 }
 
 // A branch name is unique to its original PR. Read again after an interrupted write:
@@ -1027,7 +1033,7 @@ export function findRevert({ target, run, rules, recordedPr = null }) {
   return { branch, pull, record };
 }
 
-export function openRevert({ mode, target, token, run, env, rules, authorize, spawn = spawnSync }) {
+export function openRevert({ mode, target, token, run, env, rules, authorize, owedRevert, spawn = spawnSync }) {
   let writes = 0;
   const finish = (outcome, extra = {}) => ({ outcome, writes, ...extra });
   if (mode !== 'live' || !token?.can_merge) return finish('refused', { why: 'opening a revert requires live mode and the lane write permissions' });
@@ -1041,7 +1047,7 @@ export function openRevert({ mode, target, token, run, env, rules, authorize, sp
   const existing = refs.find(r => r.ref === ref);
   let head = existing?.object?.sha;
   const post = (path, body) => {
-    const why = pauseRefusal(readPause(rules, run), 'before a revert write') || authorize();
+    const why = authorize() || owedPauseRefusal(readPause(rules, run), 'before a revert write', exactDebt(mode, owedRevert, target));
     if (why) return { why };
     writes++;
     const r = spawn('gh', ['api', '--method', 'POST', `repos/${REPO}/${path}`, '--input', '-'],
@@ -1470,7 +1476,8 @@ export function runRetry({ cand, rules, run, env, clock, ledger, persistLedger, 
   const again = p1 ? null : readPull(REPO, cand.pr, run);
   const why = p1 || (!again ? 'unreadable: the pull request just before the write'
     : again.head?.sha !== cand.head ? `the head moved between the read and the write (${short(again.head?.sha)})`
-      : again.body !== pull.body ? 'the PR body changed between the read and the write' : null);
+      : again.body !== pull.body ? 'the PR body changed between the read and the write'
+        : pauseWhy(readPause(rules, run), 'at the retry write'));
   if (why) { entry.status = 'abandoned'; entry.why = why; return { ...res, why: `${why}; not written this tick` }; }
   const t = tickRetryBox(pull.body);
   const w = write('retry-box', { repo: REPO, pr: cand.pr, body: t.body, before: pull.body }, env);
@@ -1577,15 +1584,16 @@ export function writePrRecords({ items, cfg, run, env, live, write = ghWrite, st
 // began (its gates are that old). Live mode re-checks both, and the pause, just before
 // the merge call. rereadPause = the wait between mergeability reads (default sleepSync); the
 // re-reads sit in evaluate(), among the fact reads, so the freshness checks measure them.
-export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause, authorizeRevert }) {
+export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause, authorizeRevert, owedRevert }) {
   const cfg = lockConfig(rules);
   const revert = subject?.class === 'lane-revert' ? subject.revert : null;
+  const owed = exactDebt(mode, owedRevert, revert);
   const out = { mode, lock: { configmap: `${LOCK.namespace}/${LOCK.name}`, outcome: 'not-taken' }, verdict: null };
   const notRun = why => ({ verdict: 'not-run', why });
   const refusedEarly = why => (subject ? { pr: subject.pr, head: subject.head, class: subject.class, chosen: subject.chosen, mode, verdict: 'refused', pr_refusals: [why], lane_refusals: [], pr_ready: false, merge_call: mode === 'live' ? 'not made (refused)' : 'not reached (dry-run)' } : notRun(why));
   // pause, read before the take (and again before the merge call)
   const p0 = readPause(rules, run);
-  const pause = pauseRefusal(p0, 'before the lock take');
+  const pause = owedPauseRefusal(p0, 'before the lock take', owed);
   if (pause) {
     out.lock.why = !p0 ? `unreadable: ConfigMap ${rules.night.state_configmap} (pause); no lock taken` : 'paused (data.pause); no lock taken';
     out.verdict = refusedEarly(pause);
@@ -1637,7 +1645,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     if (!win || win.open !== true) v.lane_refusals.push(win ? `the merge window is closed at the merge call (now ${win.local})` : 'unreadable: whether the merge window is open at the merge call');
     const age = t - tickStartedAt;
     if (!Number.isFinite(age) || age < 0 || age > cfg.max_gate_age_seconds * 1000) v.lane_refusals.push(Number.isFinite(age) ? `the tick's gates are ${Math.round(age / 1000)}s old at the merge call, over ${cfg.max_gate_age_seconds}s` : 'unreadable: when the tick began');
-    const p1 = pauseRefusal(readPause(rules, run), 'just before the merge call');
+    const p1 = owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed);
     if (p1) v.pr_refusals.push(p1);
     if (v.pr_refusals.length || v.lane_refusals.length) { v.pr_ready = v.pr_refusals.length === 0; v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
     const begin = beginMerge(held, { now: clock(), env, leaseSeconds: cfg.post_merge_lease_seconds });
@@ -1662,6 +1670,18 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       if (v.pr_refusals.length || v.lane_refusals.length) {
         v.merge_call = 'not made (refused)'; out.verdict = v; return out;
       }
+    }
+    // The lock write and final shepherd/claim/check reads above can take time.
+    // Read control again after them, at the actual GitHub write boundary.
+    const p2 = owedPauseRefusal(readPause(rules, run), 'at the merge call', owed);
+    if (p2) v.pr_refusals.push(p2);
+    const final = clock(), finalAge = final - tickStartedAt;
+    if (!Number.isFinite(finalAge) || finalAge < 0 || finalAge > cfg.max_gate_age_seconds * 1000 || windowOpen(final).open !== true) {
+      v.lane_refusals.push('the preflight passed its time bound at the merge call');
+    }
+    if (v.pr_refusals.length || v.lane_refusals.length) {
+      v.pr_ready = v.pr_refusals.length === 0;
+      v.merge_call = 'not made (refused)'; out.verdict = v; return out;
     }
     // from here, whatever happens next, the lock keeps the post-merge lease (S4: set only now)
     held.merged = true;

@@ -9,6 +9,7 @@ resources:
   - ./rbac.yaml
   - ./networkpolicy.yaml
   - ./helmrelease.yaml
+  - ./prometheusrule.yaml
 configMapGenerator:
   - name: upgrade-shepherd-scripts
     files:

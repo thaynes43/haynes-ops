@@ -167,13 +167,16 @@ const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn
   const kz = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/kustomization.yaml'), 'utf8');
   ok(/\n\s+- resources\/night-verify\.mjs\n/.test(kz), 'the scripts ConfigMap (upgrade-shepherd-scripts) carries night-verify.mjs');
   const night = strip(readFileSync(join(RES, 'run-night.mjs'), 'utf8'));
+  const ordinaryMerge = night.indexOf(': activity.merge({ mode: MODE');
   ok((night.match(/V\.verifyPhase\(/g) || []).length === 1 && night.indexOf('V.verifyPhase(') < night.indexOf('rollback = revertPhase(')
-    && night.indexOf('rollback = revertPhase(') < night.indexOf('M.laneMergeStep(') && night.indexOf('M.laneMergeStep(') < night.indexOf('H.historyPhase('),
+    && ordinaryMerge > night.indexOf('rollback = revertPhase(') && ordinaryMerge < night.indexOf('H.historyPhase('),
   'run-night.mjs: one verify phase, then revert work, then ordinary selection, then history');
-  ok(/const verifyEvents = MODE === 'live' \? \[\.\.\.\(ver\.events \|\| \[\]\), \.\.\.revertEvents\] : \[\]/.test(night)
+  ok(/const planned = MODE === 'live' \? \[\.\.\.\(ver\.events \|\| \[\]\), \.\.\.revertEvents\] : \[\]/.test(night)
+    && /const verifyEvents = planned\.filter\(/.test(night) && /H\.historyPhase\(\{[^}]*verifyEvents,/.test(night)
     && !/historyPhase\(\{[^}]*ver\.records/.test(night), 'run-night.mjs: sends only live verifier and revert events to history');
   ok(/await import\('\.\/night-verify\.mjs'\)/.test(night) && /catch \(e\) \{ ver = \{ summary: \{ error:/.test(night), 'run-night.mjs: loads the verifier inside a guarded step; a failure is recorded, not thrown');
-  ok(/if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ writeLaneState\(verifyManifest\([^;]*VERIFY_MANAGER\); \}\s*catch \(e\) \{ log\(/.test(night) && !/stateManifest\(\{[^)]*verify/.test(night), 'run-night.mjs (L3): the memory is written only under its own manager, never in the tick\'s apply or its error record');
+  ok(/if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ verifyOK = writeLaneState\(verifyManifest\([^;]*VERIFY_MANAGER\)\.ok; \}\s*catch \(e\) \{ verifyOK = false; log\(/.test(night)
+    && !/stateManifest\(\{[^)]*verify/.test(night), 'run-night.mjs (L3): the memory is written only under its own manager, never in the tick\'s apply or its error record');
   const hist = strip(readFileSync(join(RES, 'upgrade-history.mjs'), 'utf8'));
   ok(/s\.item\.attempts\.at\(-1\)\?\.actor\?\.kind !== 'lane'/.test(hist), 'upgrade-history.mjs: refuses a verifier event unless the lane made the item\'s current attempt');
 }

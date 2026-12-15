@@ -359,6 +359,8 @@ spec:
           failedJobsHistory: 3
         pod:
           restartPolicy: Never
+          annotations:
+            upgrade-agent.haynesnetwork.com/failure-is-the-alert: UpgradeNightTickFailed
         initContainers:
           mint-token:
             image:
