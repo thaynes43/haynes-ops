@@ -61,13 +61,14 @@ spec:
           # rd= values, user:pass@ userinfo) are matched in the first block by host.
           #   Immich (immich.haynes{network,ops}.com): /share/<key>, /s/<slug>; ?key=, ?slug=
           #   Kavita (kavita.haynes{network,ops}.com): /api/opds/<apiKey>, /api/koreader/<apiKey>
-          #   cigar-journal (cigars.haynesnetwork.com): /d/, /u/, /invite/,
+          #   cigar-journal (cigars.haynes{network,ops}.com): /d/, /u/, /invite/,
           #     /api/photo-drops/, /api/photo-uploads/ <token>
           #   sigoalumni.org (+www): /invite/<token>
-          #   Paperless-ngx: /share/<slug>, /accounts/confirm-email/<key>,
+          #   Paperless-ngx (paperless.haynes{network,ops}.com): /share/<slug>, /accounts/confirm-email/<key>,
           #     /accounts/password/reset/key/<uidb36>-<key>
-          #   Audiobookshelf ([/audiobookshelf]): /share/, /public/share/, /feed/ <slug>
-          #   Open WebUI (ai.haynesnetwork.com): /s/<id>, /api/v1/chats/share/<id>
+          #   Audiobookshelf (audiobookshelf.haynes{network,ops}.com, base /audiobookshelf):
+          #     /share/, /public/share/, /feed/ <slug>
+          #   Open WebUI (ai.haynes{network,ops}.com): /s/<id>, /api/v1/chats/share/<id>
           #   Outline (wiki.sigoalumni.org): /s/<shareId>, /share/<shareId>
           #   Seerr (overseerr.haynesnetwork.com, seerr.haynesops.com): /resetpassword/<guid>,
           #     /api/v1/auth/reset-password/<guid>
@@ -86,7 +87,7 @@ spec:
                     expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})(?:[\\"&%\s]|$)'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:/|%2f)(?:/|%2f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+opds|api(?:(?:/|%2f))+koreader)|cigars\.haynesnetwork\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:d|u|invite|api(?:(?:/|%2f))+photo-drops|api(?:(?:/|%2f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:invite)|paperless\.haynesnetwork\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|accounts(?:(?:/|%2f))+confirm-email|accounts(?:(?:/|%2f))+password(?:(?:/|%2f))+reset(?:(?:/|%2f))+key)|audiobookshelf\.haynesnetwork\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:(?:audiobookshelf(?:(?:/|%2f))+)?share|(?:audiobookshelf(?:(?:/|%2f))+)?public(?:(?:/|%2f))+share|(?:audiobookshelf(?:(?:/|%2f))+)?feed)|ai\.haynesnetwork\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+chats(?:(?:/|%2f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:resetpassword|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+auth(?:(?:/|%2f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+webhook|dashboard(?:(?:/|%2f))+snapshot|public-dashboards))(?:(?:/|%2f))+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)(?:/|%2f)(?:/|%2f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+opds|api(?:(?:/|%2f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:d|u|invite|api(?:(?:/|%2f))+photo-drops|api(?:(?:/|%2f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|accounts(?:(?:/|%2f))+confirm-email|accounts(?:(?:/|%2f))+password(?:(?:/|%2f))+reset(?:(?:/|%2f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:(?:audiobookshelf(?:(?:/|%2f))+)?share|(?:audiobookshelf(?:(?:/|%2f))+)?public(?:(?:/|%2f))+share|(?:audiobookshelf(?:(?:/|%2f))+)?feed)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+chats(?:(?:/|%2f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:resetpassword|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+auth(?:(?:/|%2f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+webhook|dashboard(?:(?:/|%2f))+snapshot|public-dashboards))(?:(?:/|%2f))+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
                     replace: REDACTED
                 - replace:
                     expression: '(?i)(?:/|%2f)(?:/|%2f)(?:[^/@"\\\s]*@)?tautulli[a-z0-9-]*\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:newsletter)(?:(?:/|%2f))+([0-9a-z_-]{16,})'
@@ -116,7 +117,7 @@ spec:
                     replace: REDACTED
           # cigar-journal
           - match:
-              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"cigars\\.haynesnetwork\\.com\\.?\""'
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"cigars\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
                     expression: '(?i)"RequestPath":"/+(?:\./+)*(?:d|u|invite|api/+(?:\./+)*photo-drops|api/+(?:\./+)*photo-uploads)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
@@ -130,21 +131,21 @@ spec:
                     replace: REDACTED
           # Paperless-ngx
           - match:
-              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"paperless\\.haynesnetwork\\.com\\.?\""'
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"paperless\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
                     expression: '(?i)"RequestPath":"/+(?:\./+)*(?:share|accounts/+(?:\./+)*confirm-email|accounts/+(?:\./+)*password/+(?:\./+)*reset/+(?:\./+)*key)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
                     replace: REDACTED
           # Audiobookshelf
           - match:
-              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"audiobookshelf\\.haynesnetwork\\.com\\.?\""'
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"audiobookshelf\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
                     expression: '(?i)"RequestPath":"/+(?:\./+)*(?:(?:audiobookshelf/+(?:\./+)*)?share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*share|(?:audiobookshelf/+(?:\./+)*)?feed)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
                     replace: REDACTED
           # Open WebUI
           - match:
-              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"ai\\.haynesnetwork\\.com\\.?\""'
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"ai\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
                     expression: '(?i)"RequestPath":"/+(?:\./+)*(?:s|api/+(?:\./+)*v1/+(?:\./+)*chats/+(?:\./+)*share)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
