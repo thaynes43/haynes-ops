@@ -91,6 +91,7 @@ type admissionCase struct {
 	actor    string
 	allow    bool
 	why      string
+	msg      string // when set, the denial message must contain it
 }
 
 func run(t *testing.T, policy *compiler.Policy, c admissionCase) {
@@ -129,6 +130,9 @@ func run(t *testing.T, policy *compiler.Policy, c admissionCase) {
 			msg = result.Message
 		}
 		t.Errorf("%s: allow=%v, want %v (%s); %s", c.name, allow, c.allow, c.why, msg)
+	}
+	if c.msg != "" && (result == nil || !strings.Contains(result.Message, c.msg)) {
+		t.Errorf("%s: message does not contain %q (%s)", c.name, c.msg, c.why)
 	}
 }
 
@@ -305,8 +309,9 @@ func TestCaseFilesPresent(t *testing.T) {
 // outside a bound is denied by the guard.
 func TestCostBounds(t *testing.T) {
 	long := func(prefix string, n int) string { return prefix + strings.Repeat("a", n-len(prefix)) }
-	// nc containers; the capability and port budget (64 together, across all containers) is
-	// spent on the first container when concentrated, else spread over all of them.
+	// nc containers; the capability and host-port budget (64 together, across all containers)
+	// is spent on the first container when concentrated, else spread over all of them; plain
+	// ports fill the 512-port budget on the last container.
 	pssSpec := func(nc int, concentrated bool, img string) obj {
 		var cs []any
 		for i := 0; i < nc; i++ {
@@ -333,6 +338,14 @@ func TestCostBounds(t *testing.T) {
 					"seLinuxOptions": obj{"user": long("u", 253), "role": long("r", 253), "type": long("t", 253)},
 					"seccompProfile": obj{"type": "Unconfined"}, "appArmorProfile": obj{"type": "Unconfined"},
 					"windowsOptions": obj{"hostProcess": true}}})
+		}
+		plain := 512
+		for _, c := range cs {
+			plain -= len(c.(obj)["ports"].([]any))
+		}
+		last := cs[len(cs)-1].(obj)
+		for j := 0; j < plain; j++ {
+			last["ports"] = append(last["ports"].([]any), obj{"containerPort": 3000 + j})
 		}
 		vols, sysctls := []any{}, []any{}
 		for i := 0; i < 256; i++ {
@@ -383,17 +396,22 @@ func TestCostBounds(t *testing.T) {
 				allow: false, why: "evaluates without error, denied"})
 	}
 	over := pssSpec(24, true, "busybox")
-	over["containers"].([]any)[0].(obj)["ports"] = append(over["containers"].([]any)[0].(obj)["ports"].([]any), obj{"containerPort": 999})
+	over["containers"].([]any)[0].(obj)["ports"] = append(over["containers"].([]any)[0].(obj)["ports"].([]any), obj{"containerPort": 999, "hostPort": 999})
+	plain := pssSpec(24, true, "busybox")
+	plain["containers"].([]any)[1].(obj)["ports"] = append(plain["containers"].([]any)[1].(obj)["ports"].([]any), obj{"containerPort": 999})
 	pssCases = append(pssCases,
 		admissionCase{name: "pss 25 containers", gvr: pods, kind: "Pod",
 			old: pod("w5", "default", nil, containers("busybox")), new: pod("w5", "default", nil, containers(strings.Split(strings.Repeat("busybox ", 25), " ")[:25]...)),
-			allow: false, why: "guard"},
-		admissionCase{name: "pss 65 capabilities and ports", gvr: pods, kind: "Pod",
+			allow: false, why: "guard", msg: "Refused"},
+		admissionCase{name: "pss 65 capabilities and host ports", gvr: pods, kind: "Pod",
 			old: pod("w7", "default", nil, containers("busybox")), new: pod("w7", "default", nil, over),
-			allow: false, why: "guard"},
+			allow: false, why: "guard", msg: "Refused"},
+		admissionCase{name: "pss 513 ports", gvr: pods, kind: "Pod",
+			old: pod("w8", "default", nil, containers("busybox")), new: pod("w8", "default", nil, plain),
+			allow: false, why: "guard", msg: "Refused"},
 		admissionCase{name: "pss 513-character image", gvr: pods, kind: "Pod",
 			old: pod("w6", "default", nil, containers("busybox")), new: pod("w6", "default", nil, containers(long("ghcr.io/", 513))),
-			allow: false, why: "guard"})
+			allow: false, why: "guard", msg: "Refused"})
 	for _, c := range pssCases {
 		run(t, pss, c)
 	}
@@ -425,10 +443,10 @@ func TestCostBounds(t *testing.T) {
 		{name: "registry 33 containers", gvr: pods, kind: "Pod",
 			old:   pod("r3", "default", nil, containers("busybox")),
 			new:   pod("r3", "default", nil, obj{"containers": append(regSpec("busybox", "")["containers"].([]any), obj{"name": "x", "image": "busybox"})}),
-			allow: false, why: "guard"},
+			allow: false, why: "guard", msg: "Refused"},
 		{name: "registry 513-character image", gvr: pods, kind: "Pod",
 			old: pod("r4", "default", nil, containers("busybox")), new: pod("r4", "default", nil, containers(long("ghcr.io/", 513))),
-			allow: false, why: "guard"},
+			allow: false, why: "guard", msg: "Refused"},
 	} {
 		run(t, reg, c)
 	}
@@ -470,10 +488,10 @@ func TestCostBounds(t *testing.T) {
 			allow: true, why: "evaluates without error; pre-existing violation"},
 		{name: "rbac 257 rules", gvr: roles, kind: "ClusterRole",
 			old: rbacRole("b4", 1, 1, 1, false), new: rbacRole("b4", 257, 1, 1, false),
-			allow: false, why: "guard"},
+			allow: false, why: "guard", msg: "Refused"},
 		{name: "rbac 2049 verbs and resources", gvr: roles, kind: "ClusterRole",
 			old: rbacRole("b5", 1, 1, 1, false), new: rbacRole("b5", 1, 1, 2048, false),
-			allow: false, why: "guard"},
+			allow: false, why: "guard", msg: "Refused"},
 	} {
 		run(t, rbac, c)
 	}

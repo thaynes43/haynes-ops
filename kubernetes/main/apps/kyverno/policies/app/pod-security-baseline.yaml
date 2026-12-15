@@ -111,7 +111,7 @@ spec:
     # object. So the first validation requires the object to be within bounds no real
     # workload comes near (live maxima 2026-12-15:
     # 8 containers, 17 volumes, 26 added capabilities plus ports in one object, 9 annotations,
-    # no sysctls, 179-character images), checking O(1) sizes first and bounded loops after
+    # no sysctls, 179-character images; only host ports cost much, plain ports get 512), checking O(1) sizes first and bounded loops after
     # (`&&` stops at the first false), and caps the strings the checks compare or
     # regex-match that the API server does not already limit. The worst object inside the
     # bounds, on both sides of an UPDATE, evaluates without error (update_test.go
@@ -131,7 +131,9 @@ spec:
         variables.metas.all(m, size(m.?annotations.orValue({})) <= 256) &&
         variables.specs.all(s,
           cel.bind(cs, s.?containers.orValue([]) + s.?initContainers.orValue([]) + s.?ephemeralContainers.orValue([]),
-            ([0] + cs.map(c, size(c.?securityContext.?capabilities.?add.orValue([])) + size(c.?ports.orValue([])))).sum() <= 64 &&
+            ([0] + cs.map(c, size(c.?ports.orValue([])))).sum() <= 512 &&
+            ([0] + cs.map(c, size(c.?securityContext.?capabilities.?add.orValue([])) +
+              size(c.?ports.orValue([]).filter(p, int(p.?hostPort.orValue(0)) != 0)))).sum() <= 64 &&
             size(s.?volumes.orValue([]).filter(v, v.?hostPath.orValue(null) != null)) <= 32 &&
             cs.all(c,
               size(string(c.?image.orValue(''))) <= 512 &&
@@ -278,9 +280,10 @@ spec:
     - expression: variables.withinBounds
       message: >-
         Refused: the object exceeds the sizes the pod security check can evaluate (more than
-        24 containers, 64 added capabilities and ports across them, 32 hostPath volumes or
-        256 volumes, 16 sysctls, 32 AppArmor or 256 annotations; or an image, capability,
-        SELinux option, hostPath or AppArmor annotation longer than any real one).
+        24 containers, 64 added capabilities and host ports or 512 ports across them, 32
+        hostPath volumes or 256 volumes, 16 sysctls, 32 AppArmor or 256 annotations; or an
+        image, capability, SELinux option, hostPath or AppArmor annotation longer than any
+        real one).
     - expression: >-
         !variables.withinBounds ||
         size(variables.violations[0]) == 0 ||
