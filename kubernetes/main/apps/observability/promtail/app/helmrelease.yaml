@@ -81,98 +81,98 @@ spec:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"}'
               stages:
                 - replace:
-                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)(?:[a-z0-9_.%\[-]*(?:token|secret|secret_key|secretkey|access_key|accesskey|private_key|privatekey|password|passwd|pwd|apikey|api_key|api-key|authkey|auth_key|signature|credentials?|sessionid|session_id|ticket|otp|hmac|samlresponse|authorization|sig|sessionkey|session_key|passkey|nzbkey|assertion)(?:%5d|\])?|code|jwt|auth|pass|id_token_hint)(?:=|%3d|%253d)((?:[^\\"&\s]|\\\\|\\"|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)'
+                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)(?:[a-z0-9_.%\[\]-]*(?:token|secret|secret_key|secretkey|access_key|accesskey|private_key|privatekey|password|passwd|pwd|apikey|api_key|api-key|authkey|auth_key|signature|credentials?|sessionid|session_id|ticket|otp|hmac|samlresponse|authorization|sig|sessionkey|session_key|passkey|nzbkey|assertion)(?:%5d|\])?|code|jwt|auth|pass|id_token_hint)(?:=|%3d|%253d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})(?:[\\"&%\s]|$)'
+                    expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:/|%2f)(?:/|%2f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+opds|api(?:(?:/|%2f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:d|u|invite|api(?:(?:/|%2f))+photo-drops|api(?:(?:/|%2f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:share|accounts(?:(?:/|%2f))+confirm-email|accounts(?:(?:/|%2f))+password(?:(?:/|%2f))+reset(?:(?:/|%2f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:(?:audiobookshelf(?:(?:/|%2f))+)?share|(?:audiobookshelf(?:(?:/|%2f))+)?public(?:(?:/|%2f))+share|(?:audiobookshelf(?:(?:/|%2f))+)?feed)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+chats(?:(?:/|%2f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:resetpassword|api(?:(?:/|%2f))+v1(?:(?:/|%2f))+auth(?:(?:/|%2f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f))+(?:api(?:(?:/|%2f))+webhook|dashboard(?:(?:/|%2f))+snapshot|public-dashboards))(?:(?:/|%2f))+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+opds|api(?:(?:/|%2f|%252f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:d|u|invite|api(?:(?:/|%2f|%252f))+photo-drops|api(?:(?:/|%2f|%252f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|accounts(?:(?:/|%2f|%252f))+confirm-email|accounts(?:(?:/|%2f|%252f))+password(?:(?:/|%2f|%252f))+reset(?:(?:/|%2f|%252f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:(?:audiobookshelf(?:(?:/|%2f|%252f))+)?share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+session|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?feed|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?hls)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+chats(?:(?:/|%2f|%252f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:resetpassword|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+auth(?:(?:/|%2f|%252f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+webhook|api(?:(?:/|%2f|%252f))+hls|dashboard(?:(?:/|%2f|%252f))+snapshot|api(?:(?:/|%2f|%252f))+snapshots|public-dashboards|api(?:(?:/|%2f|%252f))+public(?:(?:/|%2f|%252f))+dashboards))(?:(?:/|%2f|%252f))+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:/|%2f)(?:/|%2f)(?:[^/@"\\\s]*@)?tautulli[a-z0-9-]*\.haynes(?:network|ops)\.com\.?(?:(?::|%3a)\d+)?(?:(?:/|%2f))+(?:newsletter)(?:(?:/|%2f))+([0-9a-z_-]{16,})'
+                    expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?tautulli[a-z0-9-]*\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:newsletter)(?:(?:/|%2f|%252f))+([0-9a-f]{8,})'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*webhook|dashboard/+(?:\./+)*snapshot|public-dashboards)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*webhook|api/+(?:\./+)*hls|dashboard/+(?:\./+)*snapshot|api/+(?:\./+)*snapshots|public-dashboards|api/+(?:\./+)*public/+(?:\./+)*dashboards)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:/|%2f)(?:/|%2f)[^/:@"\\\s]*(?::|%3a)([^/@"\\\s]+)(?:@|%40)'
+                    expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)((?:[^/@"\\\s%]|%(?:[0135-9a-f][0-9a-f]|2[0-9a-e]|4[1-9a-f]))+)(?:@|%40)'
                     replace: REDACTED
           # Immich
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"immich\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:share|s)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:share|s)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key|slug)(?:=|%3d)((?:[^\\"&\s]|\\u00(?:[013-9a-f][0-9a-f]|2[0-57-9a-f]))+)'
+                    expression: '(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key|slug)(?:=|%3d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)'
                     replace: REDACTED
           # Kavita
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"kavita\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*opds|api/+(?:\./+)*koreader)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*opds|api/+(?:\./+)*koreader)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # cigar-journal
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"cigars\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:d|u|invite|api/+(?:\./+)*photo-drops|api/+(?:\./+)*photo-uploads)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:d|u|invite|api/+(?:\./+)*photo-drops|api/+(?:\./+)*photo-uploads)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # sigoalumni.org
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"(?:www\\.)?sigoalumni\\.org\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:invite)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:invite)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Paperless-ngx
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"paperless\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:share|accounts/+(?:\./+)*confirm-email|accounts/+(?:\./+)*password/+(?:\./+)*reset/+(?:\./+)*key)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:share|accounts/+(?:\./+)*confirm-email|accounts/+(?:\./+)*password/+(?:\./+)*reset/+(?:\./+)*key)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Audiobookshelf
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"audiobookshelf\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:(?:audiobookshelf/+(?:\./+)*)?share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*share|(?:audiobookshelf/+(?:\./+)*)?feed)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:(?:audiobookshelf/+(?:\./+)*)?share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*session|(?:audiobookshelf/+(?:\./+)*)?feed|(?:audiobookshelf/+(?:\./+)*)?hls)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Open WebUI
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"ai\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:s|api/+(?:\./+)*v1/+(?:\./+)*chats/+(?:\./+)*share)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:s|api/+(?:\./+)*v1/+(?:\./+)*chats/+(?:\./+)*share)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Outline
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"wiki\\.sigoalumni\\.org\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:s|share)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:s|share)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Seerr
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"(?:overseerr\\.haynesnetwork|seerr\\.haynesops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:resetpassword|api/+(?:\./+)*v1/+(?:\./+)*auth/+(?:\./+)*reset-password)/+((?:[^/?#"\\\s]|\\u[0-9a-f]{4}|\\\\|\\")+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:resetpassword|api/+(?:\./+)*v1/+(?:\./+)*auth/+(?:\./+)*reset-password)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
           # Tautulli
           - match:
               selector: '{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"tautulli[a-z0-9-]*\\.haynes(?:network|ops)\\.com\\.?\""'
               stages:
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:newsletter)/+([0-9a-z_-]{16,})'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:newsletter)/+([0-9a-f]{8,})'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key)(?:=|%3d)((?:[^\\"&\s]|\\u00(?:[013-9a-f][0-9a-f]|2[0-57-9a-f]))+)'
+                    expression: '(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key)(?:=|%3d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)'
                     replace: REDACTED
     serviceMonitor:
       enabled: true
