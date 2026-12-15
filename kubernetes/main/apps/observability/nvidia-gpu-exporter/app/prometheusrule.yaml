@@ -25,11 +25,13 @@ spec:
         # stay at warning on purpose — do not promote them without a ruling.
 
         # A GPU that "fell off the PCIe bus" either stops being enumerated by
-        # the driver, so the count drops with no error anywhere, or answers
-        # NVML with GPU_IS_LOST, which fails the node's whole collection
-        # (exporter v2 NVML backend: every per-GPU series on that node vanishes
-        # and nvidia_smi_nvml_return_code reads 15). Either way the count below
-        # drops. nvidia_smi_nvml_return_code replaced v1's
+        # the driver (on talosw01 the other card keeps reporting, so the count
+        # just drops; on a single-GPU node zero devices fail the collection,
+        # return code -1), or answers NVML with GPU_IS_LOST, which fails the
+        # node's whole collection (exporter v2 NVML backend: every per-GPU
+        # series on that node vanishes; the failing cycle reports 15, and
+        # later cycles report whatever the NVML re-init returns). Either way
+        # the count below drops. nvidia_smi_nvml_return_code replaced v1's
         # nvidia_smi_command_exit_code (#4985, OP1217); nothing here keys on
         # either, they are only named in the description. Expected counts
         # (verified 2026-09-21 against `kubectl get nodes -l ...`):
@@ -63,8 +65,10 @@ spec:
               The GPU exporter on {{ $labels.node }} has listed fewer GPUs than expected for 10 minutes
               (expected: talosw01 2, talosm01 1, talosm03 1, talosm05 1, talosw04 1). A card that falls off the PCIe bus
               disappears exactly like this. `nvidia_smi_nvml_return_code{node="{{ $labels.node }}"}` names
-              the driver's answer: 15 means a card is lost (the whole node's collection fails), 9 means
-              the driver is not loaded, 0 means the card is simply no longer enumerated.
+              the driver's last answer: 15 means a card is lost (the whole node's collection fails),
+              9 means the driver is not loaded, -1 means no GPU is visible at all or a collection
+              timed out or is stuck in the driver, and 0 on talosw01 means one card is simply no
+              longer enumerated.
               Check `kubectl exec -n observability $(kubectl get pod -n
               observability -l app.kubernetes.io/name=nvidia-gpu-exporter --field-selector
               spec.nodeName={{ $labels.node }} -o name) -- nvidia-smi -L` first (`ds/nvidia-gpu-exporter`

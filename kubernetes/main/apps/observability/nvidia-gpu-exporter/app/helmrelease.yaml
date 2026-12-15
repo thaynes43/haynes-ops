@@ -88,9 +88,10 @@ spec:
             image:
               repository: ghcr.io/utkuozdemir/nvidia_gpu_exporter
               tag: 2.2.0@sha256:f15ad30a2f0176bfe4a16f1218c9a4a1e42fbf962ed701b0ad7b1250148ef5f9
-            # No --query-field-names: AUTO (the default) discovers every field
-            # this driver reports, so a driver upgrade that adds fields needs no
-            # edit here.
+            # No --query-field-names: AUTO (the default) exports every field in
+            # the exporter's NVML catalog that this driver answers. Under NVML a
+            # brand-new driver field appears only after an exporter upgrade
+            # that adds it to the catalog (v1's exec AUTO asked nvidia-smi).
             args:
               - --web.listen-address=:9835
               # NVML, the v2 default, pinned so a future default change cannot
@@ -100,7 +101,12 @@ spec:
               # dashboard use keeps its name, labels and units; only the
               # collection status metric changed, from
               # nvidia_smi_command_exit_code to nvidia_smi_nvml_return_code
-              # (0 = ok, 15 = GPU is lost, 9 = driver not loaded).
+              # (0 = ok, 15 = GPU is lost, 9 = driver not loaded, -1 = no GPU
+              # visible, or a collection timed out or is stuck in the driver).
+              # Trade-off accepted with the ruling: NVML has no subprocess
+              # isolation, so a stuck driver call cannot be killed; later
+              # scrapes fail fast with -1 and GPU series vanish, which
+              # GpuMissing pages on, until the node is rebooted.
               - --collect.backend=nvml
               # Currently the upstream default, pinned deliberately: it bounds a
               # wedged driver, so a hung NVML call surfaces as
