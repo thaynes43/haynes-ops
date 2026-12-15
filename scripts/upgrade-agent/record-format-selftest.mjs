@@ -39,7 +39,12 @@ const F = await import(join(ROOT, 'scripts/upgrade-agent/schema/record-format.mj
 const tickFx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-tick-records-20261111.json'), 'utf8'));
 const L = await import(join(RES, 'lane-classify.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
-const holdRules = L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules;
+// The queue fixture is the queue as it stood on 2026-11-09, when PR 3915 was held by a rule OP1248 later
+// deleted from holds.json5 (resume condition met). The holds here are the live ones plus a frozen copy of it.
+const holdRules = [
+  ...L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules,
+  ...L.parseJson5(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/holds-frozen-k8s-archive-guard-20261110.json5'), 'utf8')).packageRules,
+];
 const queue = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
 const NOW = Date.parse(queue.now);
 const REPO = 'thaynes43/haynes-ops';
