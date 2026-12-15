@@ -47,7 +47,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             command:
               - /bin/bash
               - -c
@@ -69,7 +69,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             command: ["/bin/bash", "/opt/shepherd/run-shepherd.sh"]
             env:
               UPGRADE_AGENT_MODE: auto     # Phase D: vet + `gh pr merge --auto` (server-side gated)
@@ -271,7 +271,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             command:
               - /bin/bash
               - -c
@@ -290,7 +290,7 @@ spec:
           triage:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             command: ["/bin/bash", "/opt/shepherd/triage.sh"]
             env:
               UPGRADE_AGENT_MODEL: claude-opus-5-5   # same floor note as the shepherd container above
@@ -365,7 +365,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             # Also records the permission JSON it sent to GitHub (names and levels, no
             # secret) next to the token, so each tick can log them and the merge step
             # can refuse a token that cannot merge (story 752).
@@ -392,7 +392,7 @@ spec:
           night:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00f573827c2506e48ea7b5eb4739b1f9d4496d4b1f413cb2f2bde627181b060f
+              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
             command: ["/usr/local/bin/node", "/opt/shepherd/run-night.mjs", "--write-state"]
             env:
               UPGRADE_NIGHT_MODE: dryrun
