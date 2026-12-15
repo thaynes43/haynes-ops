@@ -62,8 +62,11 @@ spec:
       enabled: true
     synchronize:
       enabled: true
+    # Keep the LimitRanges if this policy is ever deleted (e.g. a revert): deleting all
+    # of them at once would leave new pods BestEffort until something regenerates them.
+    # The legacy policy carried the same setting for its last day (OP1231).
     orphanDownstreamOnPolicyDelete:
-      enabled: false
+      enabled: true
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
