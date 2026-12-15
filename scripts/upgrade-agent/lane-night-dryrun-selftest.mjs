@@ -53,6 +53,8 @@ const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resource
 const L = await import(join(RES, 'lane-classify.mjs'));
 const N = await import(join(RES, 'run-night.mjs'));
 const M = await import(join(RES, 'night-merge.mjs'));
+const History = await import(join(RES, 'upgrade-history.mjs'));
+const Verify = await import(join(RES, 'night-verify.mjs'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
 const bk = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-backup-sources-20261110.json'), 'utf8'));
 const rebase = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-rebase-pairs-20261110.json'), 'utf8'));
@@ -78,7 +80,7 @@ for (const [name, src] of [['run-night.mjs', night], ['lane-classify.mjs', class
   ok(!/['"](git|flux|curl|helm)['"]/.test(src), `${name}: never runs git, flux, curl or helm`);
 }
 ok(/runReadOnly[\s\S]*?if \(!isReadOnlyCommand\(cmd, argv\)\) throw[\s\S]*?spawnSync\(cmd, argv/.test(classify), 'lane-classify.mjs: the spawn sits behind isReadOnlyCommand');
-ok(/function writeLaneState\(manifest, manager = 'upgrade-night'\)[\s\S]*?m\.name !== STATE\.name[\s\S]*?!\['upgrade-night', LEDGER_MANAGER, VERIFY_MANAGER, SUMMARY_MANAGER\]\.includes\(manager\)[\s\S]*?throw new Error[\s\S]*?spawnSync\('kubectl', \['apply', '--server-side', `--field-manager=\$\{manager\}`, '--force-conflicts', '-o', 'json', '-f', '-'\]/.test(night), "run-night.mjs: the spawn is writeLaneState's server-side apply, after the name and field-manager checks");
+ok(/function writeLaneState\(manifest, manager = 'upgrade-night'\)[\s\S]*?m\.name !== STATE\.name[\s\S]*?!\['upgrade-night', LEDGER_MANAGER, VERIFY_MANAGER, SUMMARY_MANAGER, ACTIVITY_MANAGER\]\.includes\(manager\)[\s\S]*?throw new Error[\s\S]*?spawnSync\('kubectl', \['apply', '--server-side', `--field-manager=\$\{manager\}`, '--force-conflicts', '-o', 'json', '-f', '-'\]/.test(night), "run-night.mjs: the spawn is writeLaneState's server-side apply, after the name and field-manager checks");
 // story 554: the one write outside upgrade-lane-state is the summary's delivery copy, morning_* keys of upgrade-orphan-report only
 ok(/const delivery = manager === SUMMARY_MANAGER && m\.name === DELIVERY\.name && m\.namespace === DELIVERY\.namespace[\s\S]*?every\(\(\[k, v\]\) => DELIVERY_KEYS\.includes\(k\) && typeof v === 'string'\)/.test(night)
   && /const DELIVERY = \{ name: 'upgrade-orphan-report', namespace: 'upgrade-agent' \};/.test(night) && /\(!delivery && \(m\.name !== STATE\.name \|\| m\.namespace !== STATE\.namespace\)\)/.test(night),
@@ -86,7 +88,7 @@ ok(/const delivery = manager === SUMMARY_MANAGER && m\.name === DELIVERY\.name &
 ok(/const LEDGER_MANAGER = 'upgrade-night-ledger';/.test(night) && /\(manager === LEDGER_MANAGER\) !== \(Object\.keys\(manifest\.data \|\| \{\}\)\.join\(\) === 'retry_ledger'\)/.test(night), 'run-night.mjs (story 549): the ledger field manager writes data.retry_ledger and nothing else, and the tick\'s manager never writes it');
 ok(/const STATE = \{ name: 'upgrade-lane-state', namespace: 'upgrade-agent' \}/.test(night), 'run-night.mjs: the state object name is a constant');
 ok(/\(manager === VERIFY_MANAGER\) !== VERIFY_KEYS\.includes\(Object\.keys\(manifest\.data \|\| \{\}\)\.sort\(\)\.join\(\)\)/.test(night) && /manager !== VERIFY_MANAGER && Object\.keys\(manifest\.data \|\| \{\}\)\.some\(k => \/\^verify\/\.test\(k\)\)/.test(night)
-  && /if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ writeLaneState\(verifyManifest\(ver\.memory, ver\.table\), VERIFY_MANAGER\); \}\s*catch \(e\) \{ log\(/.test(night) && night.indexOf('writeLaneState(verifyManifest(') > night.indexOf('const ok = writeLaneState(stateManifest('), 'run-night.mjs (story 553, L3): data.verify only under upgrade-night-verify, never under another manager, written last and only when the verifier gave a memory');
+  && /if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ verifyOK = writeLaneState\(verifyManifest\(ver\.memory, ver\.table\), VERIFY_MANAGER\)\.ok; \}/.test(night) && night.indexOf('writeLaneState(verifyManifest(') > night.indexOf('const ok = writeLaneState(stateManifest('), 'run-night.mjs (story 553, L3): data.verify only under upgrade-night-verify, written last and only when the verifier gave a memory');
 ok(count(night, /\bfetch\s*\(/g) === 1 && /fetch\(url, \{ method: 'GET'/.test(night), 'run-night.mjs: one fetch, GET only');
 ok(count(classify, /\bfetch\s*\(/g) === 0, 'lane-classify.mjs: no fetch');
 // 'patch' is left out: it is also a Renovate update type in lane-classify.mjs; kubectl
@@ -513,6 +515,8 @@ const w = JSON.parse(fs.readFileSync(process.env.STUB_WORLD, 'utf8'));
 const out = o => { process.stdout.write(typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
 const fail = (m = 'Error from server (Forbidden)') => { process.stderr.write(m); process.exit(1); };
 const LOCKF = process.env.STUB_LOCK, MERGED = process.env.STUB_MERGED;
+const ACTF = LOCKF + '.activity';
+if (Object.keys(process.env).some(k => k === 'KUBECONFIG' || k.startsWith('KUBERNETES_')) || fs.existsSync(process.env.GH_TOKEN_FILE)) process.exit(99);
 const lock = () => (fs.existsSync(LOCKF) ? JSON.parse(fs.readFileSync(LOCKF, 'utf8')) : null);
 const merged = () => (fs.existsSync(MERGED) ? JSON.parse(fs.readFileSync(MERGED, 'utf8')) : {});
 const fsel = () => { const i = argv.indexOf('--field-selector'); return i < 0 ? null : argv[i + 1].replace(/^metadata\\.name=/, ''); };
@@ -538,6 +542,9 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/pulls\\/\\d+$/.test(
   const n = argv.find(a => /\\/pulls\\/\\d+$/.test(a)).split('/').pop(), p = w.prs[n], rf = GHF + '.pull-reads';
   const k = Number(fs.existsSync(rf) ? fs.readFileSync(rf, 'utf8') : 0) + 1; fs.writeFileSync(rf, String(k));
   let body = ghs().pulls[n] ?? p.body; if (w.bodyChangesAfterRead && k >= 2) body += '\\nRenovate edited this body';
+  if (w.pauseAfterRetryRecheck && fs.existsSync(LEDF) && JSON.parse(fs.readFileSync(LEDF, 'utf8')).retries?.[n]?.at(-1)?.status === 'intent') {
+    fs.writeFileSync(LOCKF + '.pause-now', '1');
+  }
   out({ number: Number(n), state: 'open', draft: false, base: { ref: 'main' }, user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, head: { sha: (w.headAfterRead && k >= 2) ? w.headAfterRead : p.headRefOid, ref: p.headRefName, repo: { full_name: 'thaynes43/haynes-ops' } }, body });
 }
 // story 593: the history's merged-PR scan (gh pr list --state merged)
@@ -583,10 +590,15 @@ if (cmd === 'kubectl' && argv[0] === 'get') {
     if (base === 'GARBAGE') out('not json');
     let items = [...base.items, ...(lock() ? [lock()] : []), ...(HISTF && fs.existsSync(HISTF) && !w.historyHiddenOnRead ? [JSON.parse(fs.readFileSync(HISTF, 'utf8'))] : []), ...(fs.existsSync(MARKF) && !w.markerHiddenOnRead ? [JSON.parse(fs.readFileSync(MARKF, 'utf8'))] : [])];
     const led = LEDF && fs.existsSync(LEDF) ? fs.readFileSync(LEDF, 'utf8') : (w.ledger ?? null);
-    if (led !== null || w.stateRvOnRead) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), { metadata: { name: 'upgrade-lane-state', resourceVersion: w.stateRvOnRead || stateRv() }, data: led !== null ? { retry_ledger: led } : {} }];
+    const previous = items.find(c => c.metadata.name === 'upgrade-lane-state');
+    const a = fs.existsSync(ACTF) ? fs.readFileSync(ACTF, 'utf8') : previous?.data?.activity;
+    if (led !== null || w.stateRvOnRead || a !== undefined) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), {
+      metadata: { name: 'upgrade-lane-state', resourceVersion: w.stateRvOnRead || stateRv() },
+      data: { ...previous?.data, ...(led !== null ? { retry_ledger: led } : {}), ...(a !== undefined ? { activity: a } : {}) } }];
     const reads = name === 'upgrade-lane-state' ? Number(fs.existsSync(LOCKF + '.state-reads') ? fs.readFileSync(LOCKF + '.state-reads', 'utf8') : 0) + 1 : 0;
     if (name === 'upgrade-lane-state') fs.writeFileSync(LOCKF + '.state-reads', String(reads));
-    const pz = w.pauseOnReread || (w.pauseFromRead && reads >= w.pauseFromRead ? w.pauseFromReadValue : null);
+    const pz = (fs.existsSync(LOCKF + '.pause-now') ? 'set during the final retry PR read' : null) ||
+      w.pauseOnReread || (w.pauseFromRead && reads >= w.pauseFromRead ? w.pauseFromReadValue : null);
     if (name === 'upgrade-lane-state' && w.pauseFailFromRead && reads >= w.pauseFailFromRead) fail();
     if (name === 'upgrade-lane-state' && pz) items = [...items.filter(c => c.metadata.name !== name), { metadata: { name, resourceVersion: '9' }, data: { pause: pz } }];
     out({ items: name ? items.filter(c => c.metadata?.name === name) : items });
@@ -607,6 +619,13 @@ if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=u
   const m = JSON.parse(stdin), want = m.metadata.resourceVersion;
   if (want && want !== stateRv()) fail('Error from server (Conflict): Operation cannot be fulfilled on configmaps "upgrade-lane-state": the object has been modified; please apply your changes to the latest version and try again');
   fs.writeFileSync(LEDF, m.data.retry_ledger); out({ metadata: { name: 'upgrade-lane-state', resourceVersion: bumpRv() } });
+}
+if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=upgrade-night-activity')) {
+  const m = JSON.parse(stdin);
+  if (w.failActivity || m.metadata.name !== 'upgrade-lane-state' || m.metadata.resourceVersion !== stateRv() ||
+      Object.keys(m.data).join() !== 'activity') fail();
+  fs.writeFileSync(ACTF, m.data.activity);
+  out({ metadata: { name: 'upgrade-lane-state', resourceVersion: bumpRv() }, data: m.data });
 }
 if (cmd === 'kubectl' && argv[0] === 'apply' && w.failApply) fail();
 // story 593: ConfigMap upgrade-ledger-marker (no version), then upgrade-ledger: the empty
@@ -635,7 +654,7 @@ process.exit(0);
     k8s: { ...healthy(), 'deployments.apps': { items: [] }, 'statefulsets.apps': { items: [] }, 'daemonsets.apps': { items: [] }, persistentvolumeclaims: { items: [] } },
   });
   const lockFile = join(tmp, 'lock.json'), mergedFile = join(tmp, 'merged.json'), ghFile = join(tmp, 'github.json'), ledgerFile = join(tmp, 'ledger.json'), historyFile = join(tmp, 'history.json');
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: tmp, STUB_LOG: logFile, STUB_WORLD: join(tmp, 'world.json'), GH_TOKEN_FILE: join(tmp, 'no-token'),
+  const env = { PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: tmp, STUB_LOG: logFile, STUB_WORLD: join(tmp, 'world.json'), GH_TOKEN_FILE: join(tmp, 'no-token'),
     GH_TOKEN_PERMISSIONS_FILE: join(tmp, 'no-permissions'), STUB_LOCK: lockFile, STUB_MERGED: mergedFile, STUB_GH: ghFile, STUB_LEDGER: ledgerFile, STUB_HISTORY: historyFile, HOSTNAME: 'upgrade-shepherd-upgrade-night-test',
     PROMETHEUS_URL: `http://127.0.0.1:${server.address().port}`, UPGRADE_NIGHT_NOW: NOW, UPGRADE_NIGHT_MODE: 'dryrun' };
   const calls = () => (existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []);
@@ -645,8 +664,9 @@ process.exit(0);
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
   const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
-    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${ghFile}.pull-reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
+    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${ghFile}.pull-reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
+    if (world.historySeed) writeFileSync(historyFile, JSON.stringify(History.historyManifest(world.historySeed, '500')));
     if (!world.rawSettle) {
       world = { ...world, k8s: { ...world.k8s } };
       for (const kind of ['kustomizations.kustomize.toolkit.fluxcd.io', 'helmreleases.helm.toolkit.fluxcd.io']) if (Array.isArray(world.k8s[kind]?.items)) world.k8s[kind] = { ...world.k8s[kind], items: world.k8s[kind].items.map(fillSettled) };
@@ -1181,6 +1201,11 @@ process.exit(0);
     const w1u = baseWorld([4662]); w1u.pauseFailFromRead = 2;
     const r1u = await tick(w1u, LIVE);
     ok(r1u.merges.length === 0 && /unreadable: data\.pause on upgrade-lane-state \(just before the merge call\)/.test(refs(r1u)), 'finding 1: a pause that cannot be read just before the call refuses', refs(r1u));
+    const last = baseWorld([4662]); last.pauseFromRead = 3; last.pauseFromReadValue = 'set after the merging lock write';
+    const lastResult = await tick(last, LIVE);
+    ok(lastResult.merges.length === 0 && lastResult.ghWrites.length === 0 && /paused at the merge call/.test(refs(lastResult)) &&
+      lastResult.lock?.data?.holder === '' && lastResult.lockWrites.some(c => JSON.parse(c.stdin).data.phase === 'merging'),
+    'OP754: pause after the final shepherd read prevents the call and releases the merging lock', refs(lastResult));
     // finding 8: the window, through the tick (the tick's own gate)
     const r8 = await tick(baseWorld([4662]), { ...LIVE, FAKE_NOW: '2026-11-02T10:00:00Z' });
     ok(r8.status === 0 && r8.merges.length === 0 && /outside the merge window \(01:30-04:45 America\/New_York, now 05:00\)/.test(r8.rec(4662).gates?.blockers?.join(' ') || '') && ms(r8).verdict === 'not-run', 'finding 8: live, a perfect PR outside the merge window (05:00 New York) is not merged', `${JSON.stringify(r8.rec(4662).gates?.blockers)} ${ms(r8).verdict}`);
@@ -1223,18 +1248,85 @@ process.exit(0);
   {
     const w = baseWorld([4477]); w.k8s.configmaps.items.push({ metadata: { name: 'upgrade-lane-state' }, data: { pause: 'tom 2026-11-10' } });
     const r = await tick(w);
-    ok(r.status === 0 && /PAUSED/.test(r.stderr) && r.writes.length === 0 && !r.calls.some(c => c.cmd === 'gh'), 'data.pause stops the tick before any GitHub read and writes nothing', `exit ${r.status} writes ${r.writes.length} calls ${r.calls.map(c => c.cmd).join(',')}`);
+    ok(r.status === 0 && /PAUSED/.test(r.stderr) && r.writes.length === 1 && r.summary.owed_work.paused &&
+      r.summary.owed_work.outstanding?.length === 0 && !r.calls.some(c => c.cmd === 'gh'), 'OP754: idle pause publishes a successful heartbeat and no GitHub activity', `exit ${r.status} writes ${r.writes.length} calls ${r.calls.map(c => c.cmd).join(',')}`);
+    w.k8s.configmaps.items.at(-1).data.pause = false;
+    const malformed = await tick(w, { UPGRADE_NIGHT_MODE: 'live' });
+    ok(malformed.status === 1 && malformed.writes.length === 0 && !malformed.calls.some(c => c.cmd === 'gh'), 'OP754: malformed pause control fails closed', malformed.stderr);
     const wf = baseWorld([4477]); wf.failApply = true;
     const r2 = await tick(wf);
     ok(r2.status === 2 && /ERROR upgrade-night: STATE WRITE FAILED/.test(r2.stderr), 'a failed state write exits 2 with an ERROR line', `exit ${r2.status}`);
     const wl = baseWorld([4477]); wl.failList = true;
     const r3 = await tick(wl);
-    ok(r3.status === 0 && r3.writes.length === 1 && r3.m.metadata?.name === 'upgrade-lane-state' && /failed/i.test(r3.m.data?.error || ''), 'a failed GitHub read is recorded in upgrade-lane-state and exits 0', `exit ${r3.status} error=${r3.m.data?.error}`);
+    ok(r3.status === 1 && r3.writes.length === 1 && r3.m.metadata?.name === 'upgrade-lane-state' && /failed/i.test(r3.m.data?.error || ''), 'OP754: a failed GitHub read is recorded and still exits failed', `exit ${r3.status} error=${r3.m.data?.error}`);
     const wlf = baseWorld([4477]); wlf.failList = true; wlf.failApply = true;
     ok((await tick(wlf)).status === 1, 'a failed tick whose error record cannot be written exits 1');
     const r4 = await tick(baseWorld([4477]), {}, []);
     ok(r4.status === 0 && r4.writes.length === 0 && r4.calls.length > 0, 'without --write-state the tick makes reads only');
     ok(r4.calls.every(c => L.isReadOnlyCommand(c.cmd, c.argv)), 'every call of a local run is a read');
+  }
+
+  // OP754: exercise the shipped entry point with a stateful candidate and then
+  // with the scope and history that its write and merge actually left behind.
+  {
+    const pr = 4477;
+    const head = fact(pr).head_sha;
+    const live = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: M.LANE_A_CLASSES.join(','), GH_TOKEN_PERMISSIONS_FILE: join(tmp, 'perm-write.json') };
+    const state = data => ({ metadata: { name: 'upgrade-lane-state', resourceVersion: '8' }, data });
+    const w = baseWorld([pr]);
+    const b = structuredClone(w.k8s['replicationsources.volsync.backube'].items[0]);
+    b.metadata = { namespace: 'media', name: 'canary-aws', labels: flux('plex-hw-canary', 'media') };
+    w.k8s['replicationsources.volsync.backube'].items.push(b);
+    w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items.find(x => x.metadata.name === 'plex-hw-canary')
+      .status.inventory = { entries: [{ id: 'media_plex-hw-canary_apps_Deployment' }] };
+    w.k8s['deployments.apps'].items.push({ metadata: { namespace: 'media', name: 'plex-hw-canary', generation: 1 },
+      spec: { replicas: 1 }, status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1, availableReplicas: 1 } });
+    w.k8s.configmaps.items.push(state({}));
+    const declared = await tick(w, live);
+    const writeAt = declared.calls.findIndex(c => c.argv.includes('--field-manager=upgrade-night-activity'));
+    const callAt = declared.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
+    const a = writeAt >= 0 ? JSON.parse(JSON.parse(declared.calls[writeAt].stdin).data.activity) : null;
+    const act = r => r.writes.filter(c => c.argv.includes('--field-manager=upgrade-night-activity')).map(c => JSON.parse(JSON.parse(c.stdin).data.activity));
+    ok(declared.status === 0 && declared.rec(pr).backup?.stateful && writeAt >= 0 && callAt > writeAt &&
+      declared.merges.length === 1 && a?.pr === pr && a.head === head && a.until - a.started_at === 14400 &&
+      a.scope.join() === 'Deployment/media/plex-hw-canary,Kustomization/media/plex-hw-canary' &&
+      declared.summary.activity?.head === head, 'OP754: declare exact stateful scope durably before the merge and keep it after the call',
+    JSON.stringify({ blockers: blk(declared, pr), verdict: declared.summary.merge_step, activity: a, order: [writeAt, callAt] }).slice(0, 1400));
+
+    const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const candidate = Verify.candidatesOf(doc, { practice: false }).list.find(c => c.pr === pr);
+    if (a && candidate) {
+      const owed = baseWorld([4662]);
+      owed.historySeed = doc;
+      owed.k8s.configmaps.items.push(state({ pause: 'fixture hold', activity: JSON.stringify(a) }));
+      const pending = await tick(owed, { ...live, FAKE_NOW: '2026-11-02T07:15:00Z' });
+      ok(pending.status === 0 && pending.summary.owed_work?.paused && pending.summary.verify?.evaluated?.includes(pr) &&
+        pending.summary.owed_work.outstanding?.some(x => x.pr === pr && x.state === 'merged_unverified') &&
+        pending.summary.activity?.pr === pr && !pending.lockWrites.length && !pending.ghWrites.length && !pending.merges.length &&
+        !pending.calls.some(c => c.cmd === 'gh' && c.argv[1] === 'list' && c.argv.includes('open')),
+      'OP754: a paused tick evaluates the durable merge and retains its declaration while verification is owed',
+      JSON.stringify({ verify: pending.summary.verify, owed: pending.summary.owed_work }).slice(0, 1300));
+
+      const closed = structuredClone(doc);
+      closed.events.push(...Verify.eventsFor(candidate, { verdict: 'verified', facts: [{ fact: 'stable', result: 'pass' }], why: 'fixture verified' },
+        '2026-11-02T07:15:00Z', M.REPO));
+      const complete = await tick({ ...owed, historySeed: closed }, { ...live, FAKE_NOW: '2026-11-02T07:30:00Z' });
+      ok(complete.status === 0 && act(complete).length === 1 && act(complete)[0] === null &&
+        complete.summary.activity === null && complete.summary.owed_work.outstanding?.length === 0,
+      'OP754: durable verification clears only the declaration and paused heartbeat continues', JSON.stringify(complete.summary));
+      const expired = await tick(owed, { ...live, FAKE_NOW: '2026-11-02T11:00:00Z' });
+      ok(expired.status === 0 && act(expired).length === 1 && act(expired)[0] === null && expired.summary.activity === null &&
+        N.readActivity(JSON.stringify(a), (a.until - 1) * 1000)?.pr === pr && N.readActivity(JSON.stringify(a), a.until * 1000) === null,
+      'OP754: expiry removes an abandoned declaration even while history still owes work', JSON.stringify(expired.summary.activity));
+    } else ok(false, 'OP754: the merge created durable verification debt for the declared head');
+
+    const refused = await tick({ ...w, failActivity: true }, live);
+    ok(refused.status === 2 && refused.merges.length === 0 && refused.ghWrites.length === 0 &&
+      /scoped activity could not be written/.test(refused.summary.merge_step?.why || ''),
+    'OP754: failure to declare holds the stateful merge and fails the Job', JSON.stringify(refused.summary.merge_step));
+    const dry = await tick(w, { ...live, UPGRADE_NIGHT_MODE: 'dryrun' });
+    ok(dry.status === 0 && dry.merges.length === 0 && act(dry).length === 0 && dry.summary.activity === null,
+      'OP754: a stateful dry-run does not declare or merge', JSON.stringify(dry.summary.merge_step));
   }
 
   // ── story 551: the settle gate (facts, not clocks) and F4 through the real tick ─────
@@ -1428,6 +1520,10 @@ process.exit(0);
     ok(t13.ghWrites.length === 0 && /^halted: test halt/.test(t13.summary.pr_records?.why_not), 'a halt in the ledger stops every PR write');
     const t14 = await tick({ ...failWorld([4477], [4477]), pauseFromRead: 2, pauseFromReadValue: 'tom: hold' }, W);
     ok(t14.ghWrites.length === 0 && /paused before the PR writes/.test(t14.summary.pr_records?.why_not || ''), 'a pause set during the tick stops the PR writes and the retry', JSON.stringify(t14.summary.pr_records?.why_not));
+    const lateRetry = await tick({ ...failWorld([4477], [4477]), pauseAfterRetryRecheck: true }, W);
+    ok(lateRetry.ghWrites.length === 0 && /paused .*at the retry write/.test(lateRetry.summary.retry?.attempts?.[0]?.why || '') &&
+      /paused just before a record write/.test(lateRetry.summary.pr_records?.stopped_by || ''),
+    'OP754: pause during the final retry PR read prevents both the retry PATCH and the record POST', JSON.stringify({ retry: lateRetry.summary.retry, records: lateRetry.summary.pr_records }).slice(0, 1300));
     // the token wrote as another identity: halt after one comment, and the next tick writes nothing
     const t15 = await tick({ ...baseWorld([4477, 4708]), botLogin: 'haynes-dev-bot[bot]' }, W);
     ok(t15.ghWrites.length === 1 && /written as haynes-dev-bot\[bot\]/.test(t15.summary.pr_records?.halt?.why) && /written as haynes-dev-bot/.test(ledgerNow()?.halt?.why || ''), 'identity mismatch: one comment, then a durable halt in the ledger', JSON.stringify(t15.summary.pr_records?.halt));

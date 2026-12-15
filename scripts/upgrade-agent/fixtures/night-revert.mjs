@@ -36,7 +36,7 @@ export async function runRevertFixtures({ dir = SHIPPED, selected = null } = {})
   const token = M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}');
   const tmp = mkdtempSync(join(tmpdir(), 'op753-'));
   const lockPath = join(tmp, 'lock.json'), callPath = join(tmp, 'merge.json');
-  const env = { PATH: tmp, FIXTURE_LOCK: lockPath, FIXTURE_MERGE: callPath };
+  const env = { PATH: tmp, HOME: tmp, GH_TOKEN_FILE: join(tmp, 'absent-token'), FIXTURE_LOCK: lockPath, FIXTURE_MERGE: callPath };
   const lock = () => existsSync(lockPath) ? JSON.parse(readFileSync(lockPath, 'utf8')) : null;
   const call = () => existsSync(callPath) ? JSON.parse(readFileSync(callPath, 'utf8')) : null;
   const output = (v, status = 0) => ({ status, stdout: JSON.stringify(v) });
@@ -93,6 +93,8 @@ process.stdout.write(JSON.stringify(next));
       assert.ok(cmd === 'gh' || cmd === 'kubectl', `unexpected command ${cmd}`);
       if (cmd === 'kubectl') {
         assert.equal(args[0], 'get');
+        if (args.includes('metadata.name=upgrade-lane-state')) return w.controlUnreadable ? null
+          : w.paused ? { items: [{ metadata: { name: 'upgrade-lane-state' }, data: { pause: 'fixture' } }] } : empty;
         if (args.includes('metadata.name=upgrade-change-lock')) return { items: lock() ? [lock()] : [] };
         if (args[1].startsWith('kustomizations')) return ks;
         if (args[1].startsWith('gitrepositories') && w.otherFetched) {
@@ -209,6 +211,80 @@ process.stdout.write(JSON.stringify(next));
     count++;
   };
   try {
+    test('paused-genuine-open-merge-recovery', () => {
+      const doc = initial(), failed = append(doc, failure(doc).events);
+      const w = world();
+      w.paused = true;
+      const result = phase(w, failed, { stopped: true, drill: '99' });
+      assert.equal(result.outcome, 'revert PR open');
+      assert.deepEqual(w.writes.map(x => x.name), ['git/trees', 'git/commits', 'git/refs', 'pulls']);
+      const opened = append(failed, result.events);
+      const merged = phase(w, opened, { stopped: true });
+      assert.equal(merged.step.verdict.verdict, 'merged', JSON.stringify(merged.step.verdict));
+      assert.deepEqual(call().args, M.mergeArgv(REPO, REVERT_PR, HEAD));
+      const recovery = append(opened, merged.events);
+      assert.equal(phase(w, recovery, { stopped: true }).outcome, 'night stopped: verifying recovery');
+      const candidate = V.candidatesOf(recovery, { practice: false }).list[0];
+      assert.equal(candidate.merge_commit, LANDED);
+      const healthy = { verdict: 'verified', facts: [{ fact: 'stable', result: 'pass' }], why: 'recovered' };
+      const complete = append(recovery, V.eventsFor(candidate, healthy, iso(), REPO));
+      assert.equal(H.replay(complete).items.get(itemId).item.state, 'reverted');
+      assert.equal(phase(w, complete, { stopped: true }).outcome, 'night stopped after revert');
+    });
+    test('paused-rollback-still-requires-lock-claim-and-exact-head-checks', () => {
+      const doc = initial(), failed = append(doc, failure(doc).events);
+      const setup = world();
+      const opened = append(failed, phase(setup, failed).events);
+      const held = world({ existing: true, lockData: { ...postMergeLock, merge_commit: OTHER } });
+      held.paused = true;
+      assert.match(phase(held, opened, { stopped: true }).step.lock.why, /held by/);
+      assert.equal(call(), null);
+
+      const claimed = world({ existing: true });
+      claimed.paused = true;
+      const claimDeps = deps({ bbbbbbbbbbbb: JSON.stringify({ holder: 'triage', attempted: 1, result: 'inprogress',
+        ids: ['flux/Kustomization/media/revert-fixture'] }) });
+      assert.equal(phase(claimed, opened, { claimDeps, stopped: true }).outcome, 'revert held by claim');
+      assert.equal(call(), null);
+      assert.equal(claimed.writes.length, 0);
+
+      const red = world({ existing: true });
+      red.paused = true;
+      red.checks[0].conclusion = 'failure';
+      assert.match(phase(red, opened, { stopped: true }).step.verdict.pr_refusals.join(), /missing, stale or not green/);
+      assert.equal(call(), null);
+
+      const missing = world({ existing: true });
+      missing.paused = true;
+      missing.checks.shift();
+      assert.match(phase(missing, opened, { stopped: true }).step.verdict.pr_refusals.join(), /missing, stale or not green/);
+      assert.equal(call(), null);
+    });
+    test('pause-exception-rejects-unknown-control-drills-and-fresh-verdicts', () => {
+      const doc = initial(), failed = append(doc, failure(doc).events);
+      const unknown = world();
+      unknown.controlUnreadable = true;
+      assert.equal(phase(unknown, failed).outcome, 'revert held by pause control');
+      assert.equal(unknown.writes.length, 0);
+
+      const w = world();
+      w.paused = true;
+      const fresh = failure(doc);
+      assert.match(phase(w, doc, { stopped: true, ver: { records: { [itemId]: fresh.rec } } }).outcome, /recording the failed verification first/);
+      const target = L.revertTarget(REPO, PR, w.run);
+      assert.equal(M.openRevert({ mode: 'live', token, target, rules, run: w.run, env,
+        owedRevert: { pr: PR, sha: OTHER }, authorize: () => null, spawn: w.spawn }).outcome, 'write-stopped');
+      assert.equal(w.writes.length, 0);
+      const done = initial('done');
+      assert.equal(phase(w, done, { drill: String(PR) }), null);
+      w.paused = false;
+      const drill = append(done, phase(w, done, { drill: String(PR) }).events);
+      w.paused = true;
+      assert.equal(phase(w, drill, { drill: String(PR), stopped: true }), null);
+      assert.equal(w.writes.length, 0);
+      assert.equal(phase(w, failed, { mode: 'dryrun', stopped: true }).outcome, 'would revert');
+      assert.equal(w.writes.length, 0);
+    });
     test('regression-opens-exact-revert', () => {
       const w = world(), doc = initial(), failed = failure(doc);
       const dry = phase(w, doc, { mode: 'dryrun', ver: { records: { [itemId]: failed.rec } } });

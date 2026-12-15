@@ -1,0 +1,54 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: upgrade-night
+spec:
+  groups:
+    - name: upgrade-night
+      rules:
+        - alert: UpgradeNightTickFailed
+          expr: |
+            max by (namespace, job_name) (kube_job_failed{namespace="upgrade-agent", condition="true"} == 1)
+            and on (namespace, job_name)
+            kube_job_owner{namespace="upgrade-agent", owner_kind="CronJob", owner_name="upgrade-shepherd-upgrade-night", owner_is_controller="true"}
+            and on (namespace, job_name)
+            (time() - kube_job_created{namespace="upgrade-agent"} < 86400)
+            unless on (namespace, job_name)
+            (
+              max by (namespace, job_name) (kube_job_created{namespace="upgrade-agent"})
+              < on (namespace) group_left
+              max by (namespace) (kube_cronjob_status_last_successful_time{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"})
+            )
+          labels:
+            severity: critical
+          annotations:
+            summary: "Upgrade-night Job {{ $labels.job_name }} failed."
+            description: "Read the failed Job's logs for the tick error. A failed state write cannot record itself in upgrade-lane-state."
+        - alert: UpgradeNightTickMissing
+          expr: |
+            (
+              max by (namespace, cronjob) (
+                time() - kube_cronjob_next_schedule_time{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"}
+              ) > 300
+              or absent(kube_cronjob_next_schedule_time{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"})
+            )
+            unless on (namespace, cronjob)
+            kube_cronjob_spec_suspend{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"} == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "An expected upgrade-night tick was not scheduled, or its schedule metric is missing."
+            description: "Check the upgrade-shepherd-upgrade-night CronJob, its events, and kube-state-metrics. The next schedule metric follows the CronJob's configured time zone."
+        - alert: UpgradeNightSuspended
+          expr: |
+            max by (namespace, cronjob) (
+              kube_cronjob_spec_suspend{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"}
+            ) == 1
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Upgrade-night is suspended and cannot start ticks to finish verification or rollback."
+            description: "Check upgrade-lane-state summary.owed_work and upgrade-ledger for outstanding work. The schedule metric does not report whether work is owed."

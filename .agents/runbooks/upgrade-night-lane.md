@@ -620,9 +620,8 @@ The verifier (story 553) judges a merge on the ticks after it; see
 [The verifier](#the-verifier-story-553). It does not touch the lock. A live merge therefore
 still keeps the lock, phase `merged-awaiting-verification`, for `post_merge_lease_seconds`
 (4 hours). Until it expires no tick merges, so the lane merges at most once a night.
-Releasing the hold on a verified merge, and the revert, are stories 753 and 556. Under
-pause the tick stops before the verifier runs. `owedWork()` in `night-merge.mjs` still
-records `built: false` for that pause path and for the revert.
+Releasing the hold on a verified merge, and the revert, are stories 753 and 556.
+See [Kill switch](#kill-switch) for verification and rollback under pause.
 
 The outcome of the call:
 
@@ -635,15 +634,8 @@ The outcome of the call:
 
 ### Pause and suspend in live mode
 
-- **`data.pause`** on `upgrade-lane-state` stops new merges and new lock takes.
-  - A tick reads it at its start, again just before the lock take, and again just before
-    the merge call. A pause set at any point before the call stops that tick's merge. A
-    pause it cannot read refuses.
-  - The hand run reads it at its start and, with `--merge`, again just before the call.
-  - Verification and reverts already owed for a merge would carry on through the
-    `owedWork()` hook. They are not built yet.
-- **`suspend: true`** on the controller in git stops every tick, including that owed
-  work. Use pause unless you mean that.
+See [Kill switch](#kill-switch) for the runtime pause, CronJob suspension and
+their effect on owed work.
 
 ### The hand run (rehearsal)
 
@@ -1652,7 +1644,8 @@ own merge is never given up.
 
 **When it runs.** Once per tick, after the merge step and before the history, inside a
 guarded step: a verifier that fails or does not load is an ERROR line and
-`summary.verify.error`, and the rest of the tick runs. Under pause the tick stops before it.
+`summary.verify.error`, and the rest of the tick runs. See [Kill switch](#kill-switch)
+for verification under pause.
 
 **What it judges.** Every update the history (`upgrade-ledger`) holds in `merged_unverified`
 or `awaiting_pin`:
@@ -1960,8 +1953,8 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
   merge stays awaiting its pin and ends at `NEEDS A PERSON` (L-d of the review).
 - Only `stable` stays passed once it has passed. An item kept open by another fact (a CronJob
   that has not run yet) still reads its pods, alerts and image on every tick.
-- Pause stops the tick before the verifier, and the verifier does not release the
-  post-merge hold of the change lock (stories 753 and 556).
+- The verifier does not release the post-merge hold of the change lock
+  (stories 753 and 556). See [Kill switch](#kill-switch) for paused ticks.
 
 ## Who handles a regression (story 554)
 
@@ -2582,27 +2575,31 @@ the drill version for a later night.
 Live rollback requires `night.verify.write_history_events`, `night.claim.write` and the
 usual lane token permissions. Git still sets both write switches to `false`. If the
 history cannot be written, the lane records `revert owed, cannot write history` and holds
-the night. Dry-run prevents opening or merging a revert. Git suspension prevents
-the tick from running. The runtime pause currently stops the whole tick, including
-revert and recovery work. OP754 owns continuing owed work while paused.
+the night. Dry-run prevents opening or merging a revert. See [Kill switch](#kill-switch)
+for the effect of pause and suspension on owed rollback and recovery.
 
 ## Kill switch
 
-- Set `suspend: true` on the `upgrade-night` controller in git and let Flux reconcile it.
-  A `kubectl` suspend lasts only until the next reconcile.
-- The runtime **pause** takes effect immediately and needs no git change:
+- Set `suspend: true` on the `upgrade-night` controller in git to stop scheduling
+  `upgrade-shepherd-upgrade-night` Jobs. With no new Jobs, verification and rollback
+  debt waits in `upgrade-ledger`. Use the runtime pause to let those ticks continue.
+  A `kubectl` suspend lasts until the next Flux reconcile.
+- Set the runtime **pause** in `upgrade-lane-state`:
 
   ```bash
   kubectl -n upgrade-agent patch cm upgrade-lane-state --type merge -p '{"data":{"pause":"<who> <why>"}}'
   ```
 
-  While `data.pause` is non-empty, each tick logs that it is paused and does nothing else.
-  It reads nothing from GitHub, takes no lock, merges nothing and writes nothing: no PR
-  record and no retry (story 549). The PR-write phase and the retry read the pause again
-  just before they write. To
-  resume, remove the key. The server-side apply never removes a key that another field
-  manager set. For what pause leaves running in live mode, see
-  [Pause and suspend in live mode](#pause-and-suspend-in-live-mode).
+  A nonempty `data.pause` stops new upgrades, routine comments and mirrors, retry
+  boxes, and drills. The lane rereads it before the lock take, after the final
+  merge guards, and at each PR write. An unreadable control refuses the write.
+  Idle ticks report a successful pause in `summary.owed_work`. Ticks with a
+  durable lane merge continue verification. Once history contains an attributable
+  regression, an exact owed revert can open and merge with the same claim, lock,
+  settle, time, provenance and head-bound CI checks as usual. Recovery stays owed
+  until verified or escalated. Read `summary.owed_work.outstanding` and the ledger
+  for the PR, original squash SHA and pending state. Remove `data.pause` to resume
+  ordinary work. The lane's state writes preserve the key.
 
 - **PR writes only** (story 549): a `halt` in `data.retry_ledger` stops every PR record
   and retry and nothing else. The lane sets it itself in two cases: GitHub reports that a
@@ -2619,48 +2616,41 @@ revert and recovery work. OP754 owns continuing owed work while paused.
 
 ## When a tick fails
 
-The tick uses these exit codes:
+The tick reports completion and failure with these exit codes.
 
 | Exit | When |
 |---|---|
-| 0 | The tick finished or was paused. Also when it failed but recorded the failure: it writes `data.error` (and `summary.error`) to `upgrade-lane-state`. This includes a state over the 768 KiB budget, which is caught before the write; the small error record still lands. |
-| 2 | The state write itself failed: the server-side apply was refused. The log carries `ERROR upgrade-night: STATE WRITE FAILED`. The ConfigMap cannot record its own write failure, so a Failed pod is the only signal. |
-| 1 | The tick failed and its error record could not be written either. |
+| 0 | The tick finished, including an idle runtime pause. |
+| 1 | The tick failed. It writes a best-effort `data.error` and `summary.error` for an exception. |
+| 2 | The primary tick state, activity or verifier state write failed. Look for `ERROR upgrade-night: STATE WRITE FAILED` in the Job logs. |
 | 3 | Refused before any read: an unknown `UPGRADE_NIGHT_MODE`, an unknown class in `UPGRADE_NIGHT_LIVE_CLASSES`, or `UPGRADE_NIGHT_NOW` set in live mode or with `--write-state`. |
 
-- A tick that fails after it took the change lock releases it on the way out (see
-  [The change lock](#the-change-lock)). A pod killed outright leaves it to its
-  600-second lease. Once the lock reads `merging`, nothing releases it before its
-  4-hour lease.
-- A tick still running at 600 seconds is killed by the Job's `activeDeadlineSeconds`.
-  Its Job fails (`DeadlineExceeded`) and counts as a Failed pod, as below. Ticks take
-  about 25 seconds today.
+- The Job deadline is 600 seconds. If a merge was refused before the call, the
+  step releases the lock or restores the original merge hold for a revert. A
+  process killed outright leaves its lease in place. A made or uncertain call
+  keeps the post-merge lease. See [The change lock](#the-change-lock).
+- `UpgradeNightTickFailed` uses the failed Job condition and the exact CronJob
+  controller reference for Jobs created within the last 24 hours. A subsequent
+  successful tick clears the alert. The pod's
+  `upgrade-agent.haynesnetwork.com/failure-is-the-alert` annotation sends terminal
+  Failed pods through that alert. The shared health gate and triage drop them
+  from the regression set. A genuine pod regression elsewhere remains eligible.
+- `UpgradeNightTickMissing` follows kube-state-metrics' next scheduled time in
+  the configured time zone. It fires after a tick is over five minutes late for
+  two minutes, or after the schedule metric is absent for two minutes.
+- `UpgradeNightSuspended` fires after two minutes of CronJob suspension, even
+  when suspension prevents any Job from starting. The metric carries no debt
+  information. Inspect `summary.owed_work` and `upgrade-ledger` before deciding
+  how to finish outstanding work. Runtime pause still allows a healthy tick.
 
-**How the gate and triage treat a Failed `upgrade-night` pod** (read from
-`health-gate/app/resources/coordination-lib.sh`, which this PR does not change):
-
-- `collect_regressions` takes Failed pods in every namespace from
-  `kube_pod_status_phase`, once they have persisted for 10 minutes.
-- `pod_is_stale_corpse` drops a Failed pod in three cases:
-  - rule A0: its own Job later succeeded (`backoffLimit` is 0 here, so this never applies);
-  - rule A: a newer Job of the same CronJob succeeded, so one failed tick followed by a
-    good one 15 minutes later is filtered;
-  - rule B: it is older than 24 hours.
-- `pod_failure_is_the_alert` drops pods annotated
-  `upgrade-agent.haynesnetwork.com/failure-is-the-alert`. These pods are not annotated:
-  the contract for that annotation is that a critical alert already pages for the
-  failure, and none does for this Job.
-
-As a result, a write failure on the last tick of the night (05:45), or on every tick,
-stays in the set. The gate then counts it as a regression and pages, and triage's path
-attribution can call it an upgrade regression whenever a merge touched the app's path
-in its 3-hour lookback (the library's own description of that behavior). That
-is acceptable for a write failure, which needs a person.
-
-Before the first live night, story 754 decides how a Failed `upgrade-night` pod is
-classified. One option is a covering alert plus the failure-is-the-alert annotation;
-another is an explicit exclusion in `coordination-lib.sh`. That library is mounted in
-dev-env-ops, so merge such a change only when no work order is claimed.
+The lane declares a stateful upgrade or a scoped cluster rollback in
+`upgrade-lane-state.data.activity` before calling GitHub. The record names the PR
+and head, the exact Flux objects and workload names, and a four-hour expiry.
+Verification or a terminal rollback in durable history clears it. A refused
+call restores the prior declaration or clears the new one. The responder reads
+an active declaration for alerts that started within its lifetime and match
+every object in the diagnosis unit. This adds evidence to the diagnosis. The
+regression claim still governs the autonomous handoff.
 
 ## Known limits
 

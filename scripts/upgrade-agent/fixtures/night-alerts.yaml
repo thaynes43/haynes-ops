@@ -1,0 +1,117 @@
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: failed state-write Job keeps its own alert while another CronJob's failure stays outside it
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_next_schedule_time{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '900+0x10'
+      - series: 'kube_cronjob_status_last_successful_time{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '0+0x7 480+0x2'
+      - series: 'kube_job_failed{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-123",condition="true"}'
+        values: '1+0x10'
+      - series: 'kube_job_owner{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-123",owner_kind="CronJob",owner_name="upgrade-shepherd-upgrade-night",owner_is_controller="true"}'
+        values: '1+0x10'
+      - series: 'kube_job_created{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-123"}'
+        values: '1+0x10'
+      - series: 'kube_job_failed{namespace="upgrade-agent",job_name="genuine-regression-123",condition="true"}'
+        values: '1+0x10'
+      - series: 'kube_job_owner{namespace="upgrade-agent",job_name="genuine-regression-123",owner_kind="CronJob",owner_name="genuine-regression",owner_is_controller="true"}'
+        values: '1+0x10'
+      - series: 'kube_job_created{namespace="upgrade-agent",job_name="genuine-regression-123"}'
+        values: '1+0x10'
+      - series: 'kube_job_failed{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-124",condition="true"}'
+        values: '1+0x10'
+      - series: 'kube_job_owner{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-124",owner_kind="CronJob",owner_name="upgrade-shepherd-upgrade-night",owner_is_controller="false"}'
+        values: '1+0x10'
+      - series: 'kube_job_created{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-124"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: UpgradeNightTickFailed
+        exp_alerts:
+          - exp_labels: {namespace: upgrade-agent, job_name: upgrade-shepherd-upgrade-night-123, severity: critical}
+            exp_annotations:
+              summary: "Upgrade-night Job upgrade-shepherd-upgrade-night-123 failed."
+              description: "Read the failed Job's logs for the tick error. A failed state write cannot record itself in upgrade-lane-state."
+      - eval_time: 5m
+        alertname: UpgradeNightTickMissing
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: UpgradeNightTickFailed
+        exp_alerts: []
+  - name: missing tick during its scheduled window without a Job
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_next_schedule_time{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '60+0x12'
+      - series: 'kube_cronjob_spec_suspend{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: UpgradeNightTickMissing
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: UpgradeNightTickMissing
+        exp_alerts:
+          - &missing
+            exp_labels: {namespace: upgrade-agent, cronjob: upgrade-shepherd-upgrade-night, severity: critical}
+            exp_annotations:
+              summary: "An expected upgrade-night tick was not scheduled, or its schedule metric is missing."
+              description: "Check the upgrade-shepherd-upgrade-night CronJob, its events, and kube-state-metrics. The next schedule metric follows the CronJob's configured time zone."
+      - eval_time: 9m
+        alertname: UpgradeNightTickFailed
+        exp_alerts: []
+  - name: missing schedule telemetry cannot be mistaken for an idle night
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: UpgradeNightTickMissing
+        exp_alerts: [*missing]
+  - name: completed idle pause followed by daytime before the next scheduled tick
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_next_schedule_time{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '86400+0x12'
+      - series: 'kube_cronjob_spec_suspend{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '0+0x12'
+      - series: 'kube_job_failed{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-101",condition="true"}'
+        values: '0+0x12'
+      - series: 'kube_job_owner{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-101",owner_kind="CronJob",owner_name="upgrade-shepherd-upgrade-night",owner_is_controller="true"}'
+        values: '1+0x12'
+      - series: 'kube_job_created{namespace="upgrade-agent",job_name="upgrade-shepherd-upgrade-night-101"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: UpgradeNightTickMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: UpgradeNightTickFailed
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: UpgradeNightSuspended
+        exp_alerts: []
+  - name: suspension with rollback owed in lane state and no new Job
+    # KSM exports suspension even when there is no Job. It cannot tell whether
+    # there is debt in the ConfigMap, so the same alert also covers idle suspension.
+    interval: 1m
+    input_series:
+      - series: 'kube_cronjob_spec_suspend{namespace="upgrade-agent",cronjob="upgrade-shepherd-upgrade-night"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: UpgradeNightSuspended
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: UpgradeNightSuspended
+        exp_alerts:
+          - exp_labels: {namespace: upgrade-agent, cronjob: upgrade-shepherd-upgrade-night, severity: critical}
+            exp_annotations:
+              summary: "Upgrade-night is suspended and cannot start ticks to finish verification or rollback."
+              description: "Check upgrade-lane-state summary.owed_work and upgrade-ledger for outstanding work. The schedule metric does not report whether work is owed."
+      - eval_time: 12m
+        alertname: UpgradeNightTickMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: UpgradeNightTickFailed
+        exp_alerts: []

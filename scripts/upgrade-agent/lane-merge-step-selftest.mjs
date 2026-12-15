@@ -1039,9 +1039,10 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
     const body = lm.slice(lm.indexOf('export function laneMergeStep('), lm.indexOf('export function parseCli('));
     const i = k => body.indexOf(k);
     const live0 = i("if (mode !== 'live') {");
-    const s1 = body.indexOf('settleCheck(', live0), fresh = i('const left = Date.parse(held.data.expires_at) - t;'), pz = i("pauseRefusal(readPause(rules, run), 'just before the merge call')"), bm = i('const begin = beginMerge('), f4 = body.indexOf('readMergingJobs(run)', bm), cm = i('callMerge({');
+    const s1 = body.indexOf('settleCheck(', live0), fresh = i('const left = Date.parse(held.data.expires_at) - t;'), pz = i("owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed)"), bm = i('const begin = beginMerge('), f4 = body.indexOf('readMergingJobs(run)', bm), cm = i('callMerge({');
+    const lastPause = i("owedPauseRefusal(readPause(rules, run), 'at the merge call', owed)");
     ok(i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') > 0 && i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') < live0 && i('const jobs0 = readMergingJobs(run);') < live0, 'night-merge.mjs: the step reads the settle facts and F4 before its dry-run return');
-    ok(s1 > live0 && s1 < fresh && fresh < pz && pz < bm && bm < f4 && f4 < cm, 'R5 and R1: at the call, the fact reads, then the freshness checks, then the pause, the merging write, F4, and the merge call', JSON.stringify({ s1, fresh, pz, bm, f4, cm }));
+    ok(s1 > live0 && s1 < fresh && fresh < pz && pz < bm && bm < f4 && f4 < lastPause && lastPause < cm, 'R5, R1 and OP754: fact freshness and pause before the merging write, F4 after it, and a final pause check before the call', JSON.stringify({ s1, fresh, pz, bm, f4, lastPause, cm }));
     const ev0 = i('const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause, revert });');
     ok(ev0 > 0 && ev0 < live0 && ev0 < fresh && body.indexOf('evaluate(', ev0 + 'const ev = evaluate('.length) < 0, 'story 773: the one evaluate() (and so every mergeability re-read) is among the fact reads, before the dry-run return and the freshness checks; no second PR view read before the call', JSON.stringify({ ev0, live0, fresh }));
   }

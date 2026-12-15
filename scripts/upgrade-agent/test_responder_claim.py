@@ -4,6 +4,7 @@ No inherited environment, login, network command or real wait reaches a child.
 The command stubs assert the environment at every call and reject unknown writes.
 """
 import copy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -52,12 +53,13 @@ def child_env(bin_dir, world):
     return dict(PATH=f'{bin_dir}:/usr/bin:/bin', TEST_BIN=str(bin_dir), TEST_WORLD=str(world),
                 TEST_NOW=str(NOW), TEST_DATE=shutil.which('date'), TEST_JQ=shutil.which('jq'),
                 HOME=str(world / 'home'), TMPDIR=str(world), LC_ALL='C',
+                GH_TOKEN_FILE=str(world / 'absent-token'),
                 CLAUDE_CODE_OAUTH_TOKEN='offline-fixture', PUSHOVER_TOKEN='offline-fixture',
                 PUSHOVER_USER_KEY='offline-fixture', DEV_ENV_API_REACHED='1',
                 RESPONDER_STORM_THRESHOLD='2')
 
 
-def run(state, alerts=None, *, source=SOURCE, full=False, extra=None, orders=None, late=None):
+def run(state, alerts=None, *, source=SOURCE, full=False, extra=None, orders=None, late=None, activity=None, pod=None):
     alerts = copy.deepcopy(alerts if alerts is not None else [ALERT])
     with tempfile.TemporaryDirectory(prefix='responder-claim-') as directory:
         world = Path(directory)
@@ -74,6 +76,10 @@ def run(state, alerts=None, *, source=SOURCE, full=False, extra=None, orders=Non
         (world / 'alerts').write_text(json.dumps(alerts))
         (world / 'responder-state').write_text(json.dumps(cm('alert-responder-state', {})))
         (world / 'orders').write_text(json.dumps(orders or cm('upgrade-work-orders', {})))
+        if activity is not None:
+            (world / 'activity').write_text(json.dumps(cm('upgrade-lane-state', {'activity': json.dumps(activity)})))
+        if pod is not None:
+            (world / 'pod').write_text(json.dumps(pod))
         if late is not None:
             (world / 'after-diagnosis').write_text(json.dumps(late))
         remediate = world / 'remediate.sh'
@@ -239,6 +245,48 @@ test('full responder holds after a claim appears during diagnosis',
      lambda: expect(cm('upgrade-remediation-state', {}), full=True, held=True, late=snapshot(LANE)))
 test('full responder fails open without a matching claim', lambda: expect({}, full=True))
 
+# These full-path cases check the actual diagnosis prompt and ensure an activity
+# alone leaves the existing urgent handoff in effect.
+def activity_fixture(*, patch=None, label_patch=None, starts=NOW - 60, second=None, seen=False, pod=None):
+    current = dict(schema='haynes.upgrade-night-activity/v1', action='upgrade', pr=41, head='f' * 40,
+                   original_merge=None, started_at=NOW - 120, until=NOW + 300,
+                   scope=['HelmRelease/media/plex'])
+    current.update(patch or {})
+    alert = change(ALERT, labels=change(ALERT['labels'], **(label_patch or {})),
+                   startsAt=datetime.fromtimestamp(starts, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.125Z'))
+    alerts = [alert] if second is None else [alert, change(alert, labels=change(alert['labels'], name=second))]
+    result = run({}, alerts, full=True, activity=current, pod=pod)
+    diagnosis = [e for e in result['events'] if e['kind'] == 'diagnose']
+    assert len(diagnosis) == 1 and diagnosis[0]['has_night_activity'] == seen, result['log']
+    assert result['filed'] == 1 and result['pages'] == 0, result['log']
+    assert ('activity context (' in result['log']) == seen, result['log']
+
+
+test('OP754: responder receives a live declaration for the exact matching Flux object', lambda: activity_fixture(seen=True))
+test('OP754: responder receives rollback context for an exact workload label',
+     lambda: activity_fixture(patch=dict(action='rollback', original_merge='a' * 40, scope=['StatefulSet/media/plex']),
+                              label_patch=dict(alertname='KubeStatefulSetReplicasMismatch', namespace='media', statefulset='plex'),
+                              seen=True))
+pod_scope = dict(scope=['StatefulSet/media/plex'])
+pod_labels = dict(alertname='KubePodCrashLooping', namespace='media', pod='plex-abcde')
+owner_ref = dict(kind='StatefulSet', name='plex', controller=True)
+pod_meta = dict(namespace='media', name='plex-abcde', ownerReferences=[owner_ref])
+test('OP754: a pod-only alert matches its exact StatefulSet controller',
+     lambda: activity_fixture(patch=pod_scope, label_patch=pod_labels, pod=dict(metadata=pod_meta), seen=True))
+test('OP754: a non-controller Pod reference cannot match the declaration',
+     lambda: activity_fixture(patch=pod_scope, label_patch=pod_labels,
+                              pod=dict(metadata=change(pod_meta, ownerReferences=[change(owner_ref, controller=False)]))))
+test('OP754: same namespace, different object receives no context', lambda: activity_fixture(label_patch=dict(name='other')))
+test('OP754: same object name in a different namespace receives no context',
+     lambda: activity_fixture(label_patch=dict(exported_namespace='other')))
+test('OP754: a storm containing an unrelated object receives no context', lambda: activity_fixture(second='other'))
+test('OP754: an alert older than the declaration receives no context', lambda: activity_fixture(starts=NOW - 121))
+test('OP754: expiry boundary disables the context', lambda: activity_fixture(patch=dict(until=NOW)))
+test('OP754: future-dated or unbounded declarations give no context',
+     lambda: activity_fixture(patch=dict(started_at=NOW + 1, until=NOW + 14401)))
+test('OP754: an overlong declaration gives no context', lambda: activity_fixture(patch=dict(until=NOW + 14400)))
+test('OP754: a cleared declaration gives no context', lambda: activity_fixture(patch=dict(schema=None)))
+
 
 def multiple_holders():
     state = snapshot(LANE)
@@ -294,7 +342,7 @@ test('an open old-key order is preserved when the corrected key is filed', legac
 # Each mutant is valid shell and weakens one independent hold condition. The
 # matching negative fixture must detect the unwanted silence. No live commands.
 MUTATIONS = [
-    ('object identity', 'index($id) != null', 'true', 'different object name'),
+    ('object identity', 'and index($id) != null', 'and true', 'different object name'),
     ('holder', '.holder == "lane"', 'true', 'different holder'),
     ('class', '.class != "upgrade"', 'false', 'not upgrade'),
     ('attempted', '(.attempted | tostring) != "1"', 'false', 'not attempted'),
