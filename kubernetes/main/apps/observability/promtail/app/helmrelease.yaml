@@ -44,7 +44,7 @@ spec:
           # sessionkey/session_key, passkey, nzbkey, ticket, otp, hmac, assertion,
           # samlresponse or authorization (X-Plex-Token, access_token, flow_token,
           # itoken, ical_token, client_secret, X-Amz-Signature, authSig, apiKey, ...),
-          # also percent-encoded or bracketed (auth[token]); plus the exact names code
+          # also percent-encoded or bracketed (user[auth][token]); plus the exact names code
           # (OAuth), jwt, auth, pass and id_token_hint. Stage 2: key= when the value is
           # an opaque 32+ char [A-Za-z0-9_-] string (Immich share key, OpenProject RSS
           # key). Kept on purpose: X-Plex-Client-Identifier, X-Plex-Session-Id,
@@ -53,12 +53,13 @@ spec:
           # writes for &, or a URL-encoded ? or & (single or double encoded, as in
           # authentik ?next=, ?query= and forward-auth ?rd=). A value runs to the next
           # & / backslash-u0026, the closing quote or whitespace; percent and JSON
-          # escapes inside it are consumed (fail closed).
+          # escapes (backslash-uXXXX, \\, \", \t ...) inside it are consumed (fail closed).
           #
           # Paths: the credential segment after these prefixes. RequestPath is gated by
           # a match on RequestHost (blocks below), and matches the //, /./ forms
           # Traefik's path sanitising still routes; absolute URLs (Referer, encoded
-          # rd= values, user:pass@ userinfo) are matched in the first block by host.
+          # rd= values, also double-encoded) are matched in the first block by host,
+          # and any userinfo (user, user:pass or a bare token before @) is masked whole.
           #   Immich (immich.haynes{network,ops}.com): /share/<key>, /s/<slug>; ?key=, ?slug=
           #   Kavita (kavita.haynes{network,ops}.com): /api/opds/<apiKey>, /api/koreader/<apiKey>
           #   cigar-journal (cigars.haynes{network,ops}.com): /d/, /u/, /invite/,
@@ -67,14 +68,16 @@ spec:
           #   Paperless-ngx (paperless.haynes{network,ops}.com): /share/<slug>, /accounts/confirm-email/<key>,
           #     /accounts/password/reset/key/<uidb36>-<key>
           #   Audiobookshelf (audiobookshelf.haynes{network,ops}.com, base /audiobookshelf):
-          #     /share/, /public/share/, /feed/ <slug>
+          #     /share/, /public/share/, /feed/ <slug>; /public/session/, /hls/ <stream id>
           #   Open WebUI (ai.haynes{network,ops}.com): /s/<id>, /api/v1/chats/share/<id>
           #   Outline (wiki.sigoalumni.org): /s/<shareId>, /share/<shareId>
           #   Seerr (overseerr.haynesnetwork.com, seerr.haynesops.com): /resetpassword/<guid>,
           #     /api/v1/auth/reset-password/<guid>
-          #   Tautulli: /newsletter/<uuid> (16+ chars, so /newsletter/image stays); ?key=
-          #   Any host: /api/webhook/<id> (Home Assistant), /dashboard/snapshot/<key>,
-          #     /public-dashboards/<token> (Grafana)
+          #   Tautulli: /newsletter/<id> (8+ hex, so /newsletter/image stays); ?key=
+          #   Any host: Home Assistant /api/webhook/<id>, /api/hls/<token>; Grafana
+          #     /dashboard/snapshot/<key>, /api/snapshots/<key>,
+          #     /api/snapshots-delete/<deleteKey>, /public-dashboards/<token>,
+          #     /api/public/dashboards/<token>
           # Shapes come from each app's source at the deployed version; the survey and
           # the promtail 3.5.1 -dry-run tests are on OP1235, OP1241 and OP1243.
           - match:
@@ -87,13 +90,13 @@ spec:
                     expression: '(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+opds|api(?:(?:/|%2f|%252f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:d|u|invite|api(?:(?:/|%2f|%252f))+photo-drops|api(?:(?:/|%2f|%252f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|accounts(?:(?:/|%2f|%252f))+confirm-email|accounts(?:(?:/|%2f|%252f))+password(?:(?:/|%2f|%252f))+reset(?:(?:/|%2f|%252f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:(?:audiobookshelf(?:(?:/|%2f|%252f))+)?share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+session|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?feed|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?hls)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+chats(?:(?:/|%2f|%252f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:resetpassword|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+auth(?:(?:/|%2f|%252f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+webhook|api(?:(?:/|%2f|%252f))+hls|dashboard(?:(?:/|%2f|%252f))+snapshot|api(?:(?:/|%2f|%252f))+snapshots|public-dashboards|api(?:(?:/|%2f|%252f))+public(?:(?:/|%2f|%252f))+dashboards))(?:(?:/|%2f|%252f))+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
+                    expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+opds|api(?:(?:/|%2f|%252f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:d|u|invite|api(?:(?:/|%2f|%252f))+photo-drops|api(?:(?:/|%2f|%252f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|accounts(?:(?:/|%2f|%252f))+confirm-email|accounts(?:(?:/|%2f|%252f))+password(?:(?:/|%2f|%252f))+reset(?:(?:/|%2f|%252f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:(?:audiobookshelf(?:(?:/|%2f|%252f))+)?share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+session|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?feed|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?hls)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+chats(?:(?:/|%2f|%252f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:resetpassword|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+auth(?:(?:/|%2f|%252f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+webhook|api(?:(?:/|%2f|%252f))+hls|dashboard(?:(?:/|%2f|%252f))+snapshot|api(?:(?:/|%2f|%252f))+snapshots|api(?:(?:/|%2f|%252f))+snapshots-delete|public-dashboards|api(?:(?:/|%2f|%252f))+public(?:(?:/|%2f|%252f))+dashboards))(?:(?:/|%2f|%252f))+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
                 - replace:
                     expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?tautulli[a-z0-9-]*\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:newsletter)(?:(?:/|%2f|%252f))+([0-9a-f]{8,})'
                     replace: REDACTED
                 - replace:
-                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*webhook|api/+(?:\./+)*hls|dashboard/+(?:\./+)*snapshot|api/+(?:\./+)*snapshots|public-dashboards|api/+(?:\./+)*public/+(?:\./+)*dashboards)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
+                    expression: '(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*webhook|api/+(?:\./+)*hls|dashboard/+(?:\./+)*snapshot|api/+(?:\./+)*snapshots|api/+(?:\./+)*snapshots-delete|public-dashboards|api/+(?:\./+)*public/+(?:\./+)*dashboards)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)'
                     replace: REDACTED
                 - replace:
                     expression: '(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)((?:[^/@"\\\s%]|%(?:[0135-9a-f][0-9a-f]|2[0-9a-e]|4[1-9a-f]))+)(?:@|%40)'
