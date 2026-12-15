@@ -33,9 +33,9 @@
 // MODES (story 752, https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/752).
 // UPGRADE_NIGHT_MODE is "dryrun" (what git ships) or "live"; anything else, or an
 // UPGRADE_NIGHT_LIVE_CLASSES naming a class that does not exist, is refused before any
-// read. Live mode merges only a PR whose class is in UPGRADE_NIGHT_LIVE_CLASSES, which is
-// empty by default, so live mode with no class merges nothing. The merge step and the
-// change lock live in night-merge.mjs.
+// read. OP1236 keeps the broad class comparison for dry-run. An ordinary live merge
+// requires the stateless-leaf class alone and an explicit PR and head. The merge step
+// and the change lock live in night-merge.mjs.
 //
 // DRY-RUN GUARANTEE. In dry-run nothing reaches the merge call: night-merge.mjs's
 // callMerge() throws unless its mode is live, and laneMergeStep() calls it only in live
@@ -62,7 +62,7 @@
 // say what it did.
 //
 // STORY 593 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/593):
-// after the merge step (the lock is released by then), upgrade-history.mjs appends this
+// after the merge step, upgrade-history.mjs appends this
 // tick's events to the history, ConfigMap upgrade-agent/upgrade-ledger: an item first seen,
 // a new state, lane or class, a close, a merge by someone else, and once, with no marker,
 // the backfill of the last 30 days of merges with its count compared against GitHub. Its
@@ -70,7 +70,8 @@
 // summary.history, and changes no verdict and no other write. A PR that left the open list
 // with a terminal event gets its record's terminal field after the open-PR records, with
 // its own stop and halt. The module is loaded inside the guarded step: one that does not
-// load is an ERROR line, and the tick goes on.
+// load is an ERROR line, and the tick goes on. OP1236 reserves an ordinary live
+// attempt in the same history before the merge call.
 //
 // STORY 553 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/553):
 // before selection and before the history write, night-verify.mjs judges, read-only, each
@@ -103,9 +104,10 @@ const MODES = ['dryrun', 'live'];
 const MODE = process.env.UPGRADE_NIGHT_MODE || 'dryrun';
 const LIVE = M.parseLiveClasses(process.env.UPGRADE_NIGHT_LIVE_CLASSES);
 const DRILL = process.env.UPGRADE_NIGHT_REVERT_DRILL_PR || '';
+const PILOT = M.pilotPin(process.env.UPGRADE_NIGHT_PILOT_PR, process.env.UPGRADE_NIGHT_PILOT_HEAD);
 if (!MODES.includes(MODE) || LIVE.unknown.length) {
   // REFUSAL before any read: a mistyped switch must not run as something else.
-  const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${M.LANE_A_CLASSES.join(', ')})`;
+  const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${[...M.LANE_A_CLASSES, M.PILOT_CLASS].join(', ')})`;
   console.error(`upgrade-night: REFUSED: ${what}; nothing was read or changed.`);
   process.exit(3);
 }
@@ -496,6 +498,180 @@ export function stateEvidence(k, hr, rs, pods, cronjobs, controllers, pvcs) {
   return { ks: ksId(k), namespace: ns, evidence: [...new Set(evidence)].slice(0, 6), sources };
 }
 
+const leafKinds = new Set(['ConfigMap', 'Service', 'ServiceAccount', 'Deployment', 'HelmRelease', 'HTTPRoute',
+  'Ingress', 'NetworkPolicy', 'PodDisruptionBudget']);
+const transientVolumes = new Set(['name', 'emptyDir', 'configMap', 'secret', 'downwardAPI', 'projected']);
+const ephemeralOnly = spec => Array.isArray(spec?.containers) && spec.containers.length > 0 &&
+  (spec.volumes || []).every(v => Object.keys(v).length === 2 && Object.keys(v).every(k => transientVolumes.has(k)));
+const leafPath = /^kubernetes\/main\/apps\/[a-z0-9-]+\/[a-z0-9-]+$/;
+
+export function pilotRecordRefusal(rec, pin) {
+  if (!pin) return 'an explicit pilot PR and full head SHA are required';
+  if (rec?.head !== pin.head || rec.pr !== pin.pr) return 'the pinned PR or exact head is unavailable or moved';
+  if (rec.lane !== 'LANE-A') return `the pinned PR is ${rec.lane}/${rec.class}: ${rec.reason}`;
+  if (rec.commit_count !== 1) return 'the pinned PR requires exactly one commit to prove its complete change';
+  const target = rec.targets[0];
+  if (rec.class !== 'cluster-change' || rec.cluster_effect !== 'immediate' || rec.targets.length !== 1 || !leafPath.test(target) ||
+      rec.cluster_wide.length || rec.via_components.length || rec.own_images.length || rec.files.length !== 1 ||
+      rec.files[0] !== `${target}/app/helmrelease.yaml`) return 'the pinned change does not name one private leaf HelmRelease path';
+  if (rec.backup?.stateful) return 'the pinned target has durable state or a backup dependency';
+  return null;
+}
+
+// Runtime evidence of one namespaced leaf. The inventory is a positive boundary
+// on what Flux manages; controller and pod lists corroborate what actually runs.
+export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, controllers }, nsFacts, rules, V, image) {
+  if (![ks, hr, rs, backups, schedules, ceph, ...Object.values(M.CONTROLLERS).map(k => controllers?.[k])].every(l => Array.isArray(l?.items))) {
+    return { why: 'unreadable: leaf Flux, workload or storage lists' };
+  }
+  if (!ceph.items.length || ceph.items.some(c => c.status?.ceph?.health !== 'HEALTH_OK')) return { why: 'Ceph is not proved healthy' };
+  const target = rec.targets[0];
+  if (rules.cnpg_clients.some(c => c.paths.some(p => L.matchGlob(`${target}/x`, p) || p.startsWith(target + '/')))) {
+    return { why: 'the leaf has a known CNPG storage dependency' };
+  }
+  const own = ks.items.filter(k => scope?.own?.includes(ksId(k)));
+  const k = own[0], id = k && ksId(k);
+  if (own.length !== 1 || String(k.spec?.path).replace(/^\.\//, '') !== `${target}/app` ||
+      ks.items.some(o => (o.spec?.dependsOn || []).some(d => `${d.namespace || o.metadata.namespace}/${d.name}` === id))) {
+    return { why: 'the target must be one Flux leaf without downstream Kustomizations' };
+  }
+  const ns = k.spec?.targetNamespace || k.metadata.namespace;
+  const releases = V.workloadsOf(scope, ks, hr);
+  const h = hr.items.filter(h => releases.helmreleases.includes(`${h.metadata.namespace}/${h.metadata.name}`));
+  if (h.length !== 1 || releases.helmreleases.length !== 1 || releases.unread.length ||
+      ![k, h[0]].every(o => {
+        const inv = V.inventoryOf(o);
+        return inv?.length && inv.length === o.status.inventory.entries.length && inv.every(e => e.ns === ns && leafKinds.has(e.kind));
+      })) return { why: 'the leaf inventories must be complete and contain only supported namespaced objects' };
+  const [w] = releases.workloads, live = M.scopeControllers(scope, ks, hr, controllers);
+  if (releases.workloads.length !== 1 || w.kind !== 'Deployment' || w.ns !== ns || live.length !== 1 ||
+      live[0].kind !== w.kind || live[0].ns !== w.ns || live[0].name !== w.name) return { why: 'the inventory and live ownership must agree on exactly one Deployment' };
+  const f = nsFacts(ns);
+  if (![f.pods, f.cronjobs, f.pvcs].every(l => Array.isArray(l?.items))) return { why: 'unreadable: leaf pods, CronJobs or persistent volume claims' };
+  const storage = stateEvidence(k, hr, rs, f.pods, f.cronjobs, controllers, f.pvcs);
+  const pods = V.podsOf(w, f.pods.items);
+  const deployments = controllers.deployments.items.filter(o => o.metadata?.namespace === ns && o.metadata?.name === w.name);
+  const d = deployments[0];
+  if (deployments.length !== 1 || !d.metadata?.uid || !ephemeralOnly(d.spec?.template?.spec) ||
+      !pods.every(p => ephemeralOnly(p.spec)) || storage.sources.length || storage.evidence.length) {
+    return { why: 'the Deployment or its pods have durable or unverifiable storage' };
+  }
+  const templatePins = d.spec.template.spec.containers.map(c => V.parseImage(c.image)).filter(c => c?.repo === image.repo);
+  if (templatePins.length !== 1 || templatePins[0].tag !== image.from.tag || templatePins[0].digest !== image.from.digest) {
+    return { why: 'the Deployment template does not prove one matching previous digest pin' };
+  }
+  const rollout = V.factRollout([w], { pods: nsFacts, controllers: () => controllers });
+  if (rollout.fact.result !== 'pass' || rollout.noPodRan) return { why: 'the leaf Deployment is not proved running, Ready and rolled out' };
+  if (V.pilotImageFact(w, pods, image, image.from).result !== 'pass') return { why: 'the currently running image does not prove the previous digest pin' };
+  return { ks: id, workload: { ns, name: w.name, uid: d.metadata.uid } };
+}
+
+const NIGHT_CONTROLLER = 'upgrade-shepherd-upgrade-night';
+export function pilotControllerRefusal(run, rules) {
+  const ns = rules.night.namespace;
+  const jobs = M.readKubeList(run, ['cronjobs', '-n', ns, '--field-selector', `metadata.name=${NIGHT_CONTROLLER}`]);
+  const c = jobs?.items?.length === 1 ? jobs.items[0] : null;
+  return c?.metadata?.name === NIGHT_CONTROLLER && c.metadata.namespace === ns && typeof c.metadata.uid === 'string' && !!c.metadata.uid && !c.metadata.deletionTimestamp &&
+    c.spec?.concurrencyPolicy === 'Forbid' && c.spec.suspend === false ? null : 'the night CronJob is suspended or its controller state is unreadable';
+}
+
+export function pilotRecoveryRefusal({ rules, V, C, token, write, verifier }) {
+  if (!write || !V?.verifyConfig(rules).ok || rules.night.verify.write_history_events !== true ||
+      !C?.claimConfig(rules).write || !token?.can_merge || !token.names?.includes('checks:read') || verifier?.completed !== true) {
+    return 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
+  }
+  return null;
+}
+
+const strictCheckRefusal = (rec, facts, now, rules) => {
+  const checks = L.evaluateChecks(L.expectedChecks(rec.files, rules).expected, facts?.checks, now, rules.check_max_age_days, { strict: true });
+  return [...checks.failing, ...checks.missing, ...checks.pending, ...checks.stale].length ? 'the exact head has failed, missing or stale checks' : null;
+};
+
+const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
+  packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
+
+async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
+  const blockers = [];
+  const add = why => { if (why) blockers.push(why); };
+  const now = clock(), { pr, head } = rec;
+  const image = V.pilotImageChange(rec, L.githubJson(REPO, `commits/${head}`, run), rules);
+  const cfg = V.verifyConfig(rules);
+  add(strictCheckRefusal(rec, facts, now, rules));
+  add(pilotControllerRefusal(run, rules));
+  add(H.pilotHistoryRefusal(snapshot, now, rules));
+  add(pilotRecoveryRefusal({ rules, V, C, token, write, verifier }));
+  if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) add('live selection requires the stateless-leaf class alone');
+  if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
+  const pinHold = image && imagePinHold(rec, image, holdRules);
+  if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
+  const leaf = image ? pilotLeaf(rec, scope, initial, nsFacts, rules, V, image) : null;
+  add(leaf?.why);
+  if (!leaf || leaf.why || !cfg.ok) return { blockers, leaf: null, app: null, guard: null };
+  const witnessAt = clock();
+  const app = V.pilotAppWitness(scope, initial.ks, await httpGetJson(V.gatusQuery(PROM, witnessAt, cfg.gatus_sample_max_age_seconds)), witnessAt, cfg.gatus_sample_max_age_seconds);
+  add(app.why);
+  const recoverable = at => {
+    const occupied = M.pilotRevertRefusal(pr, run);
+    if (occupied) return occupied;
+    if (!claimDeps) return 'the rollback claim backend is unavailable';
+    const recScope = { pr, scope: { own: scope.own, hr: scope.own_hr }, workloads: [`Deployment ${leaf.workload.ns}/${leaf.workload.name}`] };
+    return C.pilotClaimRefusal(claimDeps.read(), recScope, claimDeps.signature(), at, run);
+  };
+  if (!blockers.length) add(recoverable(clock()));
+  const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
+  const guard = {
+    pin: { pr, head }, fresh,
+    priorMergeKnown(old) {
+      const slot = H.pilotSlot(snapshot?.saved.doc).slot;
+      return (slot && slot.state !== 'reserved' && String(slot.pr) === old.pr && slot.head === old.head) ||
+        [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
+          item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
+    },
+    recheck() {
+      const ctl = pilotControllerRefusal(run, rules);
+      if (ctl) return ctl;
+      const read = M.readNamedConfigMap(rules.night.state_configmap, run);
+      if (!read?.cm?.metadata?.resourceVersion) return 'unreadable: the ordinary lane control';
+      const orders = M.readNamedConfigMap(rules.night.work_orders_configmap, run);
+      if (!orders) return 'unreadable: work orders at the merge call';
+      try {
+        if (Object.values(orders.cm?.data || {}).some(v => JSON.parse(v)?.status === 'claimed')) return 'another work order is claimed';
+        const next = H.readReplay(run);
+        const debt = H.pilotHistoryRefusal(next, clock(), rules);
+        if (debt) return debt;
+        const holds = L.fetchHoldRules(REPO, run);
+        const facts = L.gatherFacts(REPO, pr, run, rules);
+        const current = L.classify(facts, rules, { now: clock(), holdRules: holds, historyItems: H.historyItems(next.saved.doc) });
+        const changed = pilotRecordRefusal(current, { pr, head }) ?? strictCheckRefusal(current, facts, clock(), rules);
+        if (changed) return changed;
+        if (current.package !== rec.package || current.from !== rec.from || current.to !== rec.to || current.update_type !== rec.update_type) {
+          return 'the pinned change no longer matches the package evidence selected by the tick';
+        }
+        const held = imagePinHold(current, image, holds);
+        if (held) return `the pinned image tag is held: ${held.why}`;
+        const flux = M.readSettleFacts(REPO, rules, run);
+        const sc = M.settleScope(current, flux.ks, flux.hr);
+        const settled = M.settleVerdict(flux, sc, rules);
+        if (!settled.settled) return `settle gate at the pilot boundary: ${settled.blockers[0]}`;
+        const storage = { rs: kget(['replicationsources.volsync.backube', '-A']), backups: kget(['backups.postgresql.cnpg.io', '-A']),
+          schedules: kget(['scheduledbackups.postgresql.cnpg.io', '-A']), ceph: kget(['cephclusters.ceph.rook.io', '-A']) };
+        const perNs = ns => ({ pods: kget(['pods', '-n', ns]), cronjobs: kget(['cronjobs', '-n', ns]), pvcs: kget(['persistentvolumeclaims', '-n', ns]) });
+        const actual = pilotLeaf(current, sc, { ...flux, ...storage }, perNs, rules, V, image);
+        if (actual.why) return actual.why;
+        if (JSON.stringify(actual) !== JSON.stringify(leaf)) return 'the leaf identity changed after selection';
+        const mapping = V.gatusEndpoints(sc, flux.ks, { unique: true });
+        if (mapping.unread.length || mapping.names.length !== 1 || mapping.names[0] !== app.name) return 'the leaf Gatus endpoint changed after selection';
+        return recoverable(clock());
+      } catch { return 'the ordinary pilot preflight could not be read at the merge boundary'; }
+    },
+    reserve() {
+      return H.reservePilot({ snapshot: H.readReplay(run), rec, proof: { ...leaf, app, image }, repo: REPO, now: clock(), startedAt, rules, env: childEnv });
+    },
+  };
+  return { blockers, leaf, app, guard };
+}
+
 // ── the tick ─────────────────────────────────────────────────────────────────
 const isDrillAttempt = it => it.attempts.at(-1)?.drill === true;
 const rollbackStates = ['failed', 'reverting', 'reverted_unverified'];
@@ -774,23 +950,18 @@ async function tick() {
   if (!control) { log(`ERROR upgrade-night: ${hold}`); return 1; }
   if (hold) log(`upgrade-night: PAUSED; ${hold}`);
 
-  let H = null, savedHistory = null, history = null, historyItems = [];
+  let H = null, snapshot = null, savedHistory = null, history = null, historyItems = [];
   try {
     H = await import('./upgrade-history.mjs');
-    const marker = M.readNamedConfigMap(H.MARKER.name, run);
-    const ledgerRead = M.readNamedConfigMap(H.HISTORY.name, run);
-    const saved = H.parseDoc(ledgerRead?.cm);
-    const mk = H.parseMarker(marker?.cm);
-    if (marker && ledgerRead && mk.ok && saved.ok && !(mk.marker && saved.empty)) {
-      const replay = H.replay(saved.doc);
-      if (!replay.errors.length) { savedHistory = saved; history = replay; historyItems = H.historyItems(saved.doc); }
-    }
+    snapshot = H.readReplay(run);
+    if (snapshot) { savedHistory = snapshot.saved; history = snapshot.history; historyItems = H.historyItems(savedHistory.doc); }
   } catch (e) { log(`ERROR upgrade-night: reading revert history: ${M.publicDetail(e.message)}`); }
 
   const activity = activityTracker({ rules, run, clock, write: WRITE_STATE, stateVersion: stateCm?.metadata?.resourceVersion ?? null });
   const existingActivity = stateCm?.data?.activity ? activity.prune(stateCm, savedHistory?.doc, history) : null;
   const outstanding = owedItems(history);
-  if (control?.pause && !outstanding?.length) {
+  const pendingPilot = H?.pilotSlot(savedHistory?.doc).slot?.state === 'reserved';
+  if (control?.pause && !outstanding?.length && !pendingPilot) {
     const at = new Date(now).toISOString();
     const owed_work = { ...M.owedWork({ mode: MODE, paused: true }), outstanding, control: 'paused' };
     const error = outstanding ? null : 'paused with unreadable history: owed verification and rollback are unknown';
@@ -801,11 +972,15 @@ async function tick() {
     return !ok || activity.failed ? 2 : error ? 1 : 0;
   }
 
-  const holdRules = control?.pause ? null : L.fetchHoldRules(REPO, run);
+  let holdRules = null;
+  if (!control.pause) {
+    try { holdRules = L.fetchHoldRules(REPO, run); }
+    catch { log('ERROR upgrade-night: .renovate/holds.json5 could not be read'); }
+  }
   const nums = control?.pause ? [] : L.listRenovatePrs(REPO, rules, run);
   const factsByPr = new Map(); // story 549: the record comments and the retry box of each PR
   const records = nums.map(n => {
-    try { const f = L.gatherFacts(REPO, n, run); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules, historyItems }); }
+    try { const f = L.gatherFacts(REPO, n, run, rules); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules, historyItems }); }
     catch (e) { return { schema: 'haynes.upgrade-lane/v1', pr: n, lane: 'BLOCKED', class: 'facts-incomplete', reason: `read failed: ${e.message}`, update_type: 'unknown', rules: [], checks: {}, targets: [] }; }
   });
 
@@ -927,9 +1102,6 @@ async function tick() {
   const effOrder = { none: 0, delayed: 1, immediate: 2 };
   const order = (a, b) => (effOrder[a.cluster_effect] - effOrder[b.cluster_effect]) || (a.backup.stateful - b.backup.stateful) || (a.pr - b.pr);
   const eligible = lanes.filter(r => r.gates.would_be_eligible).sort(order);
-  // Live mode prefers a PR of an allowlisted class; with none, the first eligible PR goes
-  // to the merge step, which refuses it for its class (so the refusal is recorded).
-  const ordinaryPick = (MODE === 'live' ? eligible.find(r => LIVE.classes.includes(r.class)) : null) || eligible[0] || null;
   const holder = `upgrade-night/${process.env.HOSTNAME || 'local'}/${randomBytes(4).toString('hex')}`;
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
 
@@ -964,12 +1136,31 @@ async function tick() {
     log(`ERROR upgrade-night: revert or claim phase: ${M.publicDetail(e.message)}`);
     rollback ??= { stop: true, outcome: 'revert or claim phase could not finish', events: [], writes: 0 };
   }
+  const noSelection = rollback?.outcome ?? hold;
+  const candidate = records.find(r => r.pr === PILOT?.pr);
+  const pilot = { pin: PILOT, blockers: [], leaf: null, app: null };
+  let pilotGuard = null;
+  if (noSelection) pilot.blockers.push(noSelection);
+  else {
+    const reason = pilotRecordRefusal(candidate, PILOT);
+    if (reason) pilot.blockers.push(reason);
+    else {
+      pilot.blockers.push(...candidate.gates.blockers);
+      try {
+        const proof = await assessPilot({ rec: candidate, scope: scopes.get(candidate.pr), initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts,
+          snapshot, V, H, C, rules, run, clock, startedAt: now, token, claimDeps, write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary,
+          facts: factsByPr.get(candidate.pr), holdRules });
+        pilot.blockers.push(...proof.blockers);
+        pilot.leaf = proof.leaf; pilot.app = proof.app; pilotGuard = proof.guard;
+      } catch (e) { pilot.blockers.push(`pilot preflight failed: ${M.publicDetail(e.message)}`); }
+    }
+  }
+  const ordinaryPick = MODE === 'live' ? (pilotGuard && !pilot.blockers.length ? candidate : null) : eligible[0] ?? null;
   const pick = hold || rollback?.stop ? null : ordinaryPick;
   const nearest = !rollback?.stop && !pick && MODE === 'dryrun' ? [...lanes].sort(order)[0] || null : null;
   const subjectRec = pick || nearest;
   const subject = rollback?.subject ?? (subjectRec ? { pr: subjectRec.pr, head: subjectRec.head, class: subjectRec.class, chosen: !!pick,
     scope: subjectRec.cluster_effect === 'immediate' ? (scopes.get(subjectRec.pr) ?? { unreadable: 'the target scope (not computed)' }) : null } : null);
-  const noSelection = rollback?.outcome ?? hold;
   let proposedActivity = null;
   if (!noSelection && MODE === 'live' && WRITE_STATE && token.can_merge && pick?.backup.stateful &&
       pick.cluster_effect === 'immediate' && LIVE.classes.includes(pick.class)) {
@@ -977,9 +1168,11 @@ async function tick() {
     proposedActivity = { action: 'upgrade', pr: subject.pr, head: subject.head, original_merge: null,
       scope: activityScope(subject.scope, workloads?.workloads || [], workloads?.helmreleases || []) };
   }
-  const step = rollback?.step ?? (noSelection
-    ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: noSelection }, verdict: { verdict: 'not-run', why: noSelection } }
-    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now }, proposedActivity));
+  const stepHold = noSelection ?? (MODE === 'live' && !pick ? pilot.blockers[0] : null);
+  const step = rollback?.step ?? (stepHold
+    ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: stepHold }, verdict: { verdict: 'not-run', why: stepHold } }
+    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
+      pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
   const verdict = step.verdict;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
@@ -991,14 +1184,14 @@ async function tick() {
       critical_alerts: (alerts || []).map(m => `${m.alertname || '(unnamed)'} @ ${nsOf(m)}${(alertScope.subject_labels || []).filter(k => m[k]).slice(0, 1).map(k => ` ${k}=${m[k]}`).join('')}`).slice(0, 40),
       flux_warnings: fluxWarnings },
     token_permissions: { names: token.names, can_merge: token.can_merge, why: token.why },
-    live_classes: LIVE.classes,
+    live_classes: LIVE.classes, pilot,
     settle: settleFacts ? { read: true, source_revision: settleFacts.source?.status?.artifact?.revision ?? null, unapplied_complete: !!settleFacts.range?.complete, unapplied_why: settleFacts.range?.why ?? null,
       unapplied_commits: (settleFacts.range?.commits || []).map(c => ({ sha: c.sha, pr: c.pr, subject: c.subject })).slice(0, 20) } : { read: false, why: 'no lane-A candidate with an immediate cluster effect' },
     change_lock: step.lock, merge_step: verdict, merge_step_settle: step.settle || null, merge_step_shepherd_jobs: step.shepherd_jobs || null, owed_work: { ...M.owedWork({ mode: MODE, paused: !!control?.pause, revert: rollback ? { pr: revert.pr, outcome: revert.outcome } : null }), outstanding },
     revert: rollback ? revert : null, verify: ver.summary, claims, activity: null,
     work_orders_claimed: claimed, counts, lane_a_candidates: lanes.map(r => r.pr),
     would_merge: pick ? { pr: pick.pr, head: pick.head, class: pick.class, reason: MODE === 'live' ? `LIVE: merge step ${verdict.verdict}` : 'DRY-RUN: nothing was merged' } : null,
-    why_none: pick ? null : noSelection ?? (lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
+    why_none: pick ? null : noSelection ?? (MODE === 'live' ? pilot.blockers[0] : lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
   };
   for (const r of records) { r.updated = summary.at; r.preapproval = {}; r.schedule = {}; r.last_attempt = {}; }
   if (subjectRec) subjectRec.last_attempt = { at: summary.at, mode: MODE, chosen: subject.chosen, verdict: verdict.verdict, pr_refusals: verdict.pr_refusals || [], lane_refusals: verdict.lane_refusals || [], merge_call: verdict.merge_call || null };
@@ -1021,7 +1214,8 @@ async function tick() {
     .filter(s => H.OPEN.includes(s.item.state)).map(s => s.item.carrier?.pr).filter(Number.isInteger))] : nums;
   try {
     hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at, records, openPrs,
-      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now });
+      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now,
+      reconcilePilot: MODE === 'live' && WRITE_STATE && night.verify.write_history_events === true });
   } catch (e) { hist = { summary: { error: M.publicDetail(e.message), written: false, write: 'failed' }, terminals: [] }; }
   if (rollback && MODE === 'live' && revertEvents.length && !['written', 'not-needed'].includes(hist.summary.write) && !hist.summary.written) {
     summary.revert.reason = `${revert.outcome}; ${hist.summary.why_not || 'history write could not be confirmed'}`;

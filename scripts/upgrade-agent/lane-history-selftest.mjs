@@ -676,11 +676,90 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   H.historyPhase({ rules, run: runB, env: {}, repo: REPO, at: at(0), records: [], openPrs: [], verdict: null, write: false, apply: fb.apply, clock: () => tnow, startedAt: Date.parse(at(0)) });
   ok(reads === 0, 'L3: the read budget runs from the tick\'s start (startedAt): a phase that begins 400s into the tick reads nothing', `${reads} reads`);
   const night = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
-  ok(/H\.historyPhase\(\{[^}]*clock, startedAt: now \}\)/.test(night), 'L3: run-night.mjs passes the tick\'s start to the history phase');
+  ok(/H\.historyPhase\(\{[^}]*clock, startedAt: now\b[^}]*\}\)/.test(night), 'L3: run-night.mjs passes the tick\'s start to the history phase');
 
   // L6: evidence.url and actor.login pass the shape check too
   const u = H.cleanEvent({ ...refused, actor: { kind: 'lane', login: fake }, evidence: { ...refused.evidence, url: 'https://user:secret@example.com/x' } }, { redacted: [], cut: [] });
   ok(u.actor.login === H.REDACTED && u.evidence.url === H.REDACTED_URL && RF.checkEvent(u).length === 0, 'L6: evidence.url and actor.login are checked like the other free text, and the event stays valid (a URL-shaped placeholder for the url)', RF.checkEvent(u)[0]);
+}
+
+// OP1236: the ordinary merge budget and prior debt come from durable replay,
+// including compacted items. No lock or last tick summary supplies this proof.
+{
+  const x = rec(6101), other = rec(6102);
+  const base = withMarker(H.emptyDoc());
+  base.meta.backfill.compare = { match: true };
+  const ready = plan(base, { records: [x, other], openPrs: [x.pr, other.pr], at: at(-5) }).doc;
+  const snap = doc => ({ history: H.replay(doc), saved: { doc, rv: '500' }, marker: { backfilled_at: at(-1440) } });
+  const time = t => Date.parse(at(t));
+  const check = (doc, t = 0) => H.pilotHistoryRefusal(snap(doc), time(t), rules);
+  const proof = { ks: 'fixture/leaf', workload: { ns: 'fixture', name: 'leaf', uid: 'fixture-uid' },
+    app: { name: 'leaf', key: 'internal_leaf', sample_at: time(-1) },
+    image: { repo: x.package, from: { tag: x.from, digest: `sha256:${'b'.repeat(64)}` }, to: { tag: x.to, digest: `sha256:${'c'.repeat(64)}` } } };
+  let manifest;
+  const stored = H.reservePilot({ snapshot: snap(ready), rec: x, proof, repo: REPO, now: time(0), rules,
+    apply: m => { manifest = m; return { ok: true }; } });
+  const reserved = H.parseDoc(manifest).doc;
+  ok(stored.slot?.head === x.head && manifest.metadata.resourceVersion === '500' &&
+    reserved.items[itemOf(x)].pilot.app.key === 'internal_leaf', 'OP1236 reserves the exact PR, SHA and witness at the durable ledger version');
+  ok(/no proved outcome/.test(check(reserved, 1440)), 'a killed or ambiguous attempt blocks a different choice even on the next night');
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, () => JSON.stringify({ number: x.pr, head: { sha: x.head }, state: 'open' }), time(1)) === null,
+    'OPEN alone cannot resolve an unknown merge reply');
+  const main = sha('f'), parent = sha('e'), before = sha('d'), after = sha('c');
+  const tree = t => ({ sha: t, truncated: false, tree: [{ path: x.files[0], type: 'blob', mode: '100644', sha: t }] });
+  const merged = { number: x.pr, head: { sha: x.head }, base: { ref: 'main', repo: { full_name: REPO } }, merged: true,
+    merged_at: at(5), merge_commit_sha: main, merged_by: { login: 'haynes-ops-bot[bot]' } };
+  const api = {
+    [`pulls/${x.pr}`]: merged,
+    [`compare/${main}...main?per_page=1`]: { status: 'identical', behind_by: 0, base_commit: { sha: main } },
+    [`git/commits/${main}`]: { sha: main, tree: { sha: after }, parents: [{ sha: parent }] },
+    [`git/commits/${parent}`]: { sha: parent, tree: { sha: before }, parents: [{ sha: sha('a') }] },
+    [`git/trees/${before}?recursive=1`]: tree(before),
+    [`git/trees/${after}?recursive=1`]: tree(after),
+  };
+  const run = (cmd, argv) => {
+    if (cmd !== 'gh' || argv[0] !== 'api') throw new Error('unexpected read');
+    return JSON.stringify(api[argv[1].slice(`repos/${REPO}/`.length)] ?? null);
+  };
+  const result = H.pilotOutcome(stored.slot, null, REPO, rules, run, time(6));
+  ok(result?.state === 'merged' && result.at === at(5), 'an exact merge late in the bounded preflight and call interval can be recovered after a lost reply');
+  merged.merged_at = at(8);
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, run, time(9)) === null, 'a merge after the reserved deadline is not attributed to the lane');
+  merged.merged_at = at(5);
+  api[`git/trees/${after}?recursive=1`].tree[0].path = 'unrelated';
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, run, time(6)) === null, 'a squash that changes anything outside the reserved file is not attributed to the lane');
+  const shadow = plan(reserved, { at: at(2), scan: scanOf([mergedPr(x.pr, 1, { headRefOid: x.head })]) });
+  ok(stateOf(shadow.doc, itemOf(x)) === 'needed' && shadow.doc.meta.pilot.state === 'reserved',
+    'ordinary catch-up cannot attribute a reserved PR to Renovate or the shepherd');
+
+  const landed = plan(reserved, { at: at(2), pilotResult: { state: 'merged', sha: sha('f'), at: at(1) } }).doc;
+  const verify = H.makeEvent({ item_id: itemOf(x), type: 'verified', from: 'merged_unverified', to: 'done', at: at(15),
+    actor: { kind: 'lane' }, recorded_by: 'lane', attempt: 1, carrier: { repo: REPO, pr: x.pr }, evidence: { merge_commit: sha('f') } });
+  const complete = plan(landed, { at: at(15), verifyEvents: [verify] }).doc;
+  ok(stateOf(landed, itemOf(x)) === 'merged_unverified' && /still needs verification/.test(check(landed, 1440)),
+    'a proved crash recovery records lane verification debt and the debt blocks the next night');
+  ok(stateOf(complete, itemOf(x)) === 'done' && /already used/.test(check(complete, 20)) && check(complete, 1440) === null,
+    'a verified merge spends the current night and releases the next night');
+  const legacy = structuredClone(complete); delete legacy.meta.pilot; delete legacy.items[itemOf(x)].pilot;
+  ok(/lane merge already occurred/.test(check(legacy, 20)), 'a verified lane merge also spends the night without a pilot slot');
+  const compact = structuredClone(legacy);
+  compact.items[itemOf(x)].base = H.baseOf(H.replay(legacy).items.get(itemOf(x)));
+  compact.events = compact.events.filter(e => e.item_id !== itemOf(x));
+  ok(/lane merge already occurred/.test(check(compact, 20)), 'a compacted merge anchor also spends the night after every event rotates out');
+  const uncertain = structuredClone(compact);
+  uncertain.items[itemOf(x)].base = { state: 'merge_unknown', at: at(-15), by: 'lane', attempts: 1, pr: x.pr };
+  ok(/earlier lane attempt cannot be proved/.test(check(uncertain, 1440)), 'an old unknown lane outcome holds the next night without a merge SHA');
+  const failed = structuredClone(compact);
+  failed.items[itemOf(x)].base.state = 'escalated';
+  failed.items[itemOf(x)].base.rollback.recovery = 'failed';
+  ok(/needs verification or recovery/.test(check(failed, 1440)), 'an escalated, unrecovered upgrade continues to hold the next night');
+  failed.items[itemOf(x)].base.state = 'reverted';
+  failed.items[itemOf(x)].base.rollback.recovery = 'verified';
+  ok(check(failed, 1440) === null, 'verified rollback recovery leaves a later night eligible');
+  ok(/history is unreadable/.test(H.pilotHistoryRefusal({ ...snap(ready), marker: {} }, time(0), rules)),
+    'an unreadable history marker does not give a new night a slot');
+  const badSlot = structuredClone(reserved); badSlot.meta.pilot.head = 'short';
+  ok(/unreadable pilot reservation/.test(check(badSlot)), 'an unparseable slot cannot authorize a new upgrade');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

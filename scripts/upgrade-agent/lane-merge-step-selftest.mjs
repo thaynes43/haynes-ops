@@ -722,38 +722,47 @@ fail('stub: unexpected call ' + cmd + ' ' + argv.join(' '));
   const OPEN = () => ({ open: true, local: '02:00' });
   const base = { rules, env, clock: () => NOW, liveClasses: [], token: M.tokenPermissions('{"contents":"read"}'), holder: 'upgrade-night/test/lane', takeAllowed: true, windowOpen: OPEN, tickStartedAt: NOW };
   const subject = { pr: 3915, head: HEAD, class: 'no-cluster-effect', chosen: true };
+  // Unit seam for the gate owned by run-night. Its real fact, replay and CAS checks
+  // are exercised by the tick and history selftests.
+  const liveSubject = { ...subject, class: 'cluster-change' };
+  const pilot = { pin: { pr: liveSubject.pr, head: HEAD }, recheck: () => null, fresh: () => true,
+    reserve: () => ({ slot: { at: new Date(NOW).toISOString() } }) };
+  world();
+  const broad = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['cluster-change'], subject: liveSubject, run });
+  ok(broad.verdict.verdict === 'refused' && !lockNow() && !calls().some(c => c.argv[1] === 'merge'), 'live refuses a broad class without the exact pilot guard');
+
   world();
   const s1 = M.laneMergeStep({ ...base, mode: 'dryrun', subject, run });
   ok(s1.lock.outcome === 'taken-and-released' && s1.verdict.verdict === 'refused' && s1.verdict.pr_ready === true && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'dry-run step on PR 3915: PR ready, refused for the lane (class, token), lock taken and released, no merge', JSON.stringify(s1.verdict.lane_refusals));
   world();
   // a crash after the take and the PR reads (here: inside the class check)
-  const boom = { includes() { throw new Error('simulated crash in the merge step'); } };
+  const boom = { 0: M.PILOT_CLASS, length: 1, includes() { throw new Error('simulated crash in the merge step'); } };
   let threw = null;
-  try { M.laneMergeStep({ ...base, mode: 'live', liveClasses: boom, subject, run }); } catch (e) { threw = e.message; }
+  try { M.laneMergeStep({ ...base, mode: 'live', liveClasses: boom, subject: liveSubject, run, pilot }); } catch (e) { threw = e.message; }
   ok(threw === 'simulated crash in the merge step' && lockNow()?.data.holder === '' && lockNow().data.phase === 'released', 'an exception inside the merge step still releases the lock (finally)', `${threw} ${JSON.stringify(lockNow()?.data)}`);
   world();
-  const s2 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], subject, run });
+  const s2 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], subject: liveSubject, run, pilot });
   ok(s2.verdict.verdict === 'refused' && has(s2.verdict.lane_refusals, /token cannot merge/) && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'live with a read-only token: refused, released, no merge call');
   world();
   const tokW = M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}');
-  const s3 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
+  const s3 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
   const mc = calls().filter(c => c.cmd === 'gh' && c.argv[1] === 'merge');
   ok(s3.verdict.verdict === 'merged' && mc.length === 1 && JSON.stringify(mc[0].argv) === JSON.stringify(M.mergeArgv(M.REPO, 3915, HEAD)) && lockNow().data.phase === 'merged-awaiting-verification' && lockNow().data.holder === 'upgrade-night/test/lane' && lockNow().data.expires_at === '2026-11-11T20:00:00.000Z', 'live, clean: one pinned merge call; the lock stays held for the 4h post-merge lease', JSON.stringify(lockNow()?.data));
   world();
-  const s4 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run, clock: (() => { let n = 0; return () => NOW + (n++ > 1 ? 400e3 : 0); })() });
+  const s4 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot, clock: (() => { let n = 0; return () => NOW + (n++ > 1 ? 400e3 : 0); })() });
   ok(s4.verdict.verdict === 'refused' && has(s4.verdict.lane_refusals, /has 200s of lease left, under 240s/) && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'live: not merging on a lease about to lapse', JSON.stringify(s4.verdict.lane_refusals));
   world({ cms: [{ metadata: { name: 'upgrade-lane-state', resourceVersion: '3' }, data: { pause: 'tom testing' } }] });
-  const s5 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
+  const s5 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
   ok(s5.verdict.verdict === 'refused' && has(s5.verdict.pr_refusals, /^paused before the lock take: data\.pause is set$/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'a set pause: no lock take and no merge');
   world({ cmFail: true });
-  const s6 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
+  const s6 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
   ok(s6.verdict.verdict === 'refused' && has(s6.verdict.pr_refusals, /unreadable: data\.pause/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'an unreadable pause fails closed: no lock take and no merge');
   world();
-  const s7 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run, takeAllowed: false });
+  const s7 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot, takeAllowed: false });
   ok(s7.verdict.verdict === 'refused' && has(s7.verdict.pr_refusals, /no change lock held: a local run \(no --write-state\) never takes it/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'a local live run never takes the lock and so never merges');
 
   // the independent review of PR 4827, in process: each guard refuses without help from the others
-  const live = { ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject };
+  const live = { ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, pilot };
   const noMerge = () => !calls().some(c => c.cmd === 'gh' && c.argv[1] === 'merge');
   // finding 1: pause set while the step reads the PR (the reviewer's probe)
   world();
@@ -907,8 +916,9 @@ if (!t.taken) { console.log('NOT TAKEN ' + t.why); process.exit(9); }`;
     const script = `const M = await import(process.env.M_PATH); const L = await import(process.env.L_PATH);
 const run = (c, a, o = {}) => L.runReadOnly(c, a, { env: process.env, ...o });
 const rules = L.loadRules(process.env.RULES_PATH);
-M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no-cluster-effect', chosen: true }, rules, run, env: process.env, clock: () => ${NOW},
-  liveClasses: ['no-cluster-effect'], token: M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}'), holder: 'child-merge', takeAllowed: true,
+M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cluster-change', chosen: true }, rules, run, env: process.env, clock: () => ${NOW},
+  pilot: { pin: { pr: 3915, head: '${HEAD}' }, recheck: () => null, fresh: () => true, reserve: () => ({ slot: { at: new Date(${NOW}).toISOString() } }) },
+  liveClasses: [M.PILOT_CLASS], token: M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}'), holder: 'child-merge', takeAllowed: true,
   windowOpen: () => ({ open: true, local: '02:00' }), tickStartedAt: ${NOW} });`;
     const p = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...env, M_PATH: join(RES, 'night-merge.mjs'), L_PATH: join(RES, 'lane-classify.mjs'), RULES_PATH: join(RES, 'upgrade-rules.json') }, detached: true });
     const stop = setTimeout(() => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }, 30000);
@@ -1011,10 +1021,10 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
   ok(g2n.settle?.applicable === false && !g2n.verdict.lane_refusals.some(x => /settle gate/.test(x)), 'a subject with no immediate cluster effect: the settle gate does not apply');
   // live: held at the step read
   world(onTarget);
-  const g3 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run });
+  const g3 = M.laneMergeStep({ ...live, subject: subjT, run });
   ok(g3.verdict.verdict === 'refused' && has(g3.verdict.lane_refusals, /^settle gate: F1 /) && noMerge() && lockNow().data.holder === '', 'live: unsettled at the step: refused, no merge call, lock released', JSON.stringify(g3.verdict.lane_refusals));
   world();
-  const g3c = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run });
+  const g3c = M.laneMergeStep({ ...live, subject: subjT, run });
   ok(g3c.verdict.verdict === 'merged', 'live: the same subject on settled facts merges (the facts are what held it)', JSON.stringify(g3c.verdict.lane_refusals));
   // live: settled at the step, then another actor's change reaches main before the call
   world();
@@ -1025,14 +1035,14 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
     if (cmd === 'gh' && api.endsWith(`/commits/${C1}`)) return JSON.stringify(onTarget.commitFiles[C1]);
     return run(cmd, argv, o);
   };
-  const g4 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run: lateMerge });
+  const g4 = M.laneMergeStep({ ...live, subject: subjT, run: lateMerge });
   ok(g4.verdict.verdict === 'refused' && cmpReads === 2 && has(g4.verdict.lane_refusals, /^settle gate at the merge call: F1 .*plex-hw-canary/) && g4.verdict.settle_at_merge_call?.settled === false && noMerge() && lockNow().data.holder === '', "live: a change to the target that reaches main between the step's read and the call is caught at the call", JSON.stringify(g4.verdict.lane_refusals));
   // R5: at the call the fact reads come first, then the freshness checks
   world();
   let cmpAt = null;
   const slowFacts = (cmd, argv, o) => { if (cmd === 'gh' && /\/compare\/[0-9a-f]{40}\.\.\.main/.test(argv.find(a => String(a).startsWith('repos/')) || '')) cmpAt = (cmpAt ?? 0) + 1; return run(cmd, argv, o); };
   let tick = NOW;
-  const g5 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run: (c, a, o) => { const r = slowFacts(c, a, o); if (cmpAt === 2) tick = NOW + 301e3; return r; }, clock: () => tick });
+  const g5 = M.laneMergeStep({ ...live, subject: subjT, run: (c, a, o) => { const r = slowFacts(c, a, o); if (cmpAt === 2) tick = NOW + 301e3; return r; }, clock: () => tick });
   ok(g5.verdict.verdict === 'refused' && has(g5.verdict.lane_refusals, /^the tick's gates are 301s old at the merge call, over 300s$/) && noMerge(), 'R5: a fact re-read that takes the gates past their age limit is caught by the freshness check after it', JSON.stringify(g5.verdict.lane_refusals));
   {
     const lm = readFileSync(join(RES, 'night-merge.mjs'), 'utf8').replace(/^\s*\/\/.*$/gm, '');

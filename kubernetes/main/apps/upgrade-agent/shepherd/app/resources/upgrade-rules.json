@@ -149,6 +149,18 @@
         ]
       },
       {
+        "id": "flux-local-codex-stop-installer",
+        "source": ".github/workflows/flux-local.yaml",
+        "workflow": "Flux Local",
+        "filter": "job",
+        "paths": ["scripts/tests/codex-stop-installer/**"],
+        "checks": ["Flux Local - Codex stop installer", "Flux Local - Codex stop installer dry evidence"],
+        "pr_run_steps": {
+          "Flux Local - Codex stop installer": ["Render the base and merge result with Flux Local", "Require qualification for every selected digest"],
+          "Flux Local - Codex stop installer dry evidence": ["Test the offline Git policy and Diff Scope workflow", "Test rendered decisions and probe wiring without pulling agent images"]
+        }
+      },
+      {
         "id": "audio-authoring-build",
         "source": ".github/workflows/audio-authoring-build.yml",
         "workflow": "Build and Push Audio Authoring Image",
@@ -1135,6 +1147,15 @@
     }
   ],
   "night": {
+    "manual_holds": {
+      "4943": "38aadb3ed1c15e43d29b3964f434ffa5236f71eb",
+      "5134": "b4adfe5df094bcfb810aade41e4a2eeae9d34788",
+      "5138": "c81832067ea59c64849f479605821a6ddbbc44f6",
+      "5161": "e8a1e6e9db08f05e16b0cc6134803cdea7a40da9",
+      "5166": "84747889fbc8dc5e00d33aa57c3fd6d4c4c77a35",
+      "5221": "d66431e8de54dc32795689634b5aea2545a76a54",
+      "5238": "777d1b6ac64090254b59a1415b527244b20ec146"
+    },
     "timezone": "America/New_York",
     "merge_window_local": {
       "first": "01:30",

@@ -266,6 +266,119 @@ export function replay(doc) {
   }
   return { items, ids, errors, dups };
 }
+
+export function readReplay(run) {
+  const markerRead = M.readNamedConfigMap(MARKER.name, run);
+  const ledgerRead = M.readNamedConfigMap(HISTORY.name, run);
+  const saved = parseDoc(ledgerRead?.cm), mk = parseMarker(markerRead?.cm);
+  if (!markerRead || !ledgerRead || !mk.ok || !saved.ok || (mk.marker && saved.empty)) return null;
+  const history = replay(saved.doc);
+  return history.errors.length ? null : { saved, history, marker: mk.marker };
+}
+
+export function pilotSlot(doc) {
+  const slot = doc?.meta?.pilot;
+  if (slot === undefined) return { ok: true, slot: null };
+  const proof = doc.items[slot?.item]?.pilot;
+  const pin = M.pilotPin(String(slot?.pr), slot?.head);
+  const at = Date.parse(slot?.at || ''), deadline = Date.parse(slot?.deadline || '');
+  const file = /^kubernetes\/main\/apps\/[a-z0-9-]+\/[a-z0-9-]+\/app\/helmrelease\.yaml$/;
+  const ok = !!pin && Number.isFinite(at) && deadline >= at && deadline - at < 900e3 + M.MERGE_CALL_TIMEOUT_MS &&
+    file.test(slot?.file || '') && ['reserved', 'merged', 'no-merge'].includes(slot?.state) &&
+    (slot.state !== 'merged' || SHA.test(slot.sha || '')) && proof?.pr === pin.pr && proof.head === pin.head &&
+    validPilotProof(proof) && proof.app.sample_at <= at;
+  return ok ? { ok, slot } : { ok: false, slot: null };
+}
+
+export function validPilotProof(p) {
+  const name = /^[a-z0-9][a-z0-9.-]*$/;
+  return typeof p?.ks === 'string' && p.ks.split('/').length === 2 && p.ks.split('/').every(n => name.test(n)) &&
+    name.test(p.workload?.ns || '') && name.test(p.workload?.name || '') && name.test(p.workload?.uid || '') &&
+    /^[a-z0-9][a-z0-9-]*$/.test(p.app?.name || '') && [`internal_${p.app.name}`, `external_${p.app.name}`].includes(p.app.key) &&
+    Number.isFinite(p.app.sample_at) && /^[a-z0-9][a-z0-9./_-]*$/.test(p.image?.repo || '') &&
+    [p.image.from, p.image.to].every(pin => /^v?\d+\.\d+\.\d+$/.test(pin?.tag || '') && /^sha256:[a-f0-9]{64}$/.test(pin?.digest || ''));
+}
+
+// The merge/recovery debt outlives the change lock, a process restart and event rotation.
+// A single reservation consumes that local night's ordinary attempt even if GitHub
+// refuses it. An unknown result holds subsequent nights until it can be established.
+export function pilotHistoryRefusal(snapshot, now, rules) {
+  const { saved, marker, history } = snapshot || {};
+  if (!saved?.rv || !history || !marker?.backfilled_at || !Number.isFinite(Date.parse(marker.backfilled_at)) ||
+      saved.doc.meta.backfill?.compare?.match !== true || saved.doc.meta.catch_up_mismatch || !historyConfig(rules).ok || history.dups) {
+    return 'ordinary upgrade held: durable history is unreadable or incomplete';
+  }
+  const night = at => M.nightOf(at, rules.night.timezone);
+  const sameNight = at => night(at) === night(now);
+  const p = pilotSlot(saved.doc);
+  if (!p.ok) return 'ordinary upgrade held: unreadable pilot reservation';
+  const slot = p.slot;
+  if (slot && (Date.parse(slot.at) > now || slot.state === 'reserved')) return 'ordinary upgrade held: an earlier pilot attempt has no proved outcome';
+  if (slot && sameNight(Date.parse(slot.at))) return 'ordinary upgrade held: the nightly pilot slot was already used';
+  if (slot?.state === 'merged' && history.items.get(slot.item)?.item.rollback?.sha !== slot.sha) {
+    return 'ordinary upgrade held: the pilot merge is missing from durable replay';
+  }
+  for (const { item } of history.items.values()) {
+    const anchor = item.rollback;
+    if (!anchor && item.attempts.at(-1)?.actor?.kind !== 'lane') continue;
+    if (!anchor || !SHA.test(anchor.sha || '') || !Number.isSafeInteger(anchor.pr) ||
+        !Number.isFinite(Date.parse(anchor.at)) || Date.parse(anchor.at) > now) {
+      if (anchor || !['needed', 'held', 'blocked', 'closed'].includes(item.state)) return 'ordinary upgrade held: an earlier lane attempt cannot be proved';
+      continue;
+    }
+    if (sameNight(Date.parse(anchor.at))) return 'ordinary upgrade held: a lane merge already occurred this night';
+    if (item.state !== 'done' && !(item.state === 'reverted' && anchor.recovery === 'verified')) {
+      return 'ordinary upgrade held: an earlier lane merge still needs verification or recovery';
+    }
+  }
+  if (saved.doc.events.some(e => e.type === 'merged' && e.actor.kind === 'lane' && sameNight(Date.parse(e.at)))) {
+    return 'ordinary upgrade held: a lane merge already occurred this night';
+  }
+  return null;
+}
+
+export function reservePilot({ snapshot, rec, proof, repo, now, startedAt = now, rules, env, apply = applyHistory }) {
+  const why = pilotHistoryRefusal(snapshot, now, rules);
+  if (why) return { why };
+  const lock = M.lockConfig(rules);
+  if (!lock.ok || !Number.isFinite(startedAt) || now < startedAt || now - startedAt > lock.max_gate_age_seconds * 1000) {
+    return { why: 'ordinary upgrade held: its preflight time bound elapsed before reservation' };
+  }
+  const { saved, history } = snapshot;
+  const at = iso(now);
+  const item = RF.fromLaneRecord(rec, { repo, observed_at: at });
+  const prior = history.items.get(item.id);
+  if (prior?.item.state !== 'needed' || prior.item.carrier?.pr !== rec.pr || prior.item.rollback ||
+      prior.desc?.from !== rec.from || prior.desc?.to !== rec.to || prior.desc?.type !== rec.update_type) {
+    return { why: 'ordinary upgrade held: the exact proposed change has no ready history item' };
+  }
+  const doc = structuredClone(saved.doc);
+  doc.items[item.id].pilot = { ...proof, pr: rec.pr, head: rec.head };
+  const deadline = iso(startedAt + lock.max_gate_age_seconds * 1000 + M.MERGE_CALL_TIMEOUT_MS);
+  doc.meta.pilot = { pr: rec.pr, head: rec.head, item: item.id, file: rec.files[0], at, deadline, state: 'reserved' };
+  const manifest = historyManifest(doc, saved.rv);
+  if (!pilotSlot(doc).ok || sizeOf(manifest) > historyConfig(rules).max_bytes) return { why: 'ordinary upgrade held: the pilot proof cannot be recorded in history' };
+  return apply(manifest, MANAGER, env).ok ? { slot: doc.meta.pilot }
+    : { why: 'ordinary upgrade held: the pilot reservation could not be written at the history resourceVersion' };
+}
+
+// Resolve a lost reply only with the exact PR/head, a squash on main, and the
+// lane's bot inside the reserved call interval. OPEN after an unknown reply is
+// insufficient: GitHub might still finish the merge.
+export function pilotOutcome(slot, verdict, repo, rules, run, now) {
+  if (!slot || slot.state !== 'reserved') return null;
+  if (verdict?.reservation === slot.at && verdict.pr === slot.pr && verdict.head === slot.head &&
+      (verdict.verdict === 'refused' || (verdict.verdict === 'merge-failed' && verdict.merge_denied))) return { state: 'no-merge' };
+  const pull = M.readPull(repo, slot.pr, run);
+  const at = Date.parse(pull?.merged_at || '');
+  const start = Math.floor(Date.parse(slot.at) / 1000) * 1000;
+  if (pull?.number !== slot.pr || pull.head?.sha !== slot.head || pull.merged !== true ||
+      actorOf(pull.merged_by?.login, historyConfig(rules))?.kind !== 'shepherd' ||
+      !(at >= start && at <= Math.min(now, Date.parse(slot.deadline)))) return null;
+  const target = L.revertTarget(repo, slot.pr, run);
+  if (!target || target.sha !== pull.merge_commit_sha || target.paths.length !== 1 || target.paths[0] !== slot.file) return null;
+  return { state: 'merged', sha: target.sha, at: pull.merged_at };
+}
 export function prIndex(st) {
   const by = new Map();
   for (const [id, s] of st.items) for (const pr of new Set([s.item.carrier?.pr, s.desc?.pr].filter(Number.isInteger))) by.set(pr, [...(by.get(pr) || []), id]);
@@ -403,7 +516,7 @@ export function catchUpSince(doc, cfg) {
 // fates: Map pr -> PR (readFate) | null (unreadable); a gone PR missing from it was not
 // read this tick (the budget). reverts: Map revert pr -> { targets: [pr] | null, titles:
 // Map pr -> title }.
-export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rules, scan, fates = new Map(), reverts = new Map(), backfilling, renovateAuthors, recount = null, triedFates = [], verifyEvents = [] }) {
+export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rules, scan, fates = new Map(), reverts = new Map(), backfilling, renovateAuthors, recount = null, triedFates = [], verifyEvents = [], pilotResult = null }) {
   const st = replay(doc);
   if (st.errors.length) return { ok: false, why: `the history does not replay (${st.errors.length} event(s) refused): ${st.errors[0]}` };
   const out = [];
@@ -428,10 +541,24 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
   const close = (s, id, pr, when, actor, reason, recordedAt, extra = []) => add(s, makeEvent({ item_id: id, type: 'closed', from: s.item.state, to: 'closed', at: later(when, s.item.observed_at), actor, recorded_by: 'lane',
     recorded_at: recordedAt && Date.parse(recordedAt) > Date.parse(later(when, s.item.observed_at)) ? recordedAt : undefined, reason: reasonOf(reason, cfg), carrier: { repo, pr } }), pr, extra);
 
+  const slot = pilotSlot(doc).slot;
+  let pilotState = slot?.state;
+  if (pilotState === 'reserved' && pilotResult?.state === 'merged') {
+    const s = st.items.get(slot.item);
+    if (s?.item.state !== 'needed' || s.item.carrier?.pr !== slot.pr) return { ok: false, why: 'the reserved pilot history item changed before its merge was recorded' };
+    const events = RF.eventsFromMergeStep(s.item, { mode: 'live', verdict: 'merged', pr: slot.pr, head: slot.head,
+      merged: { merge_commit: pilotResult.sha, merged_at: pilotResult.at }, merge_call: 'pinned pilot merge confirmed on main' }, { repo, at: slot.at });
+    if (!events.every(e => add(s, e, slot.pr))) return { ok: false, why: 'the exact pilot merge could not be replayed' };
+    pilotState = 'merged';
+  } else if (pilotState === 'reserved' && pilotResult?.state === 'no-merge') pilotState = 'no-merge';
+  // While the result is unknown, catch-up must not relabel the lane's merge as the
+  // shepherd's or replace the observed item with a later head of the same PR.
+  const pendingPilot = pilotState === 'reserved' ? slot.pr : null;
+
   // 1. open PRs. One record per item: the lowest PR that carries it speaks for it, and a PR
   // whose facts were not read keeps the items it carries (an unreadable record changes nothing).
   const seen = new Map();
-  const sorted = [...records].sort((a, b) => a.pr - b.pr);
+  const sorted = records.filter(r => r.pr !== pendingPilot).sort((a, b) => a.pr - b.pr);
   for (const r of sorted.filter(x => x.class === 'facts-incomplete')) {
     notes.unread.push({ pr: r.pr, why: 'facts incomplete this tick: the item cannot be named; nothing written' });
     for (const id of byPr0.get(r.pr) || []) if (OPEN.includes(st.items.get(id).item.state) && !seen.has(id)) seen.set(id, r.pr);
@@ -460,7 +587,7 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
   }
 
   // 2. the merge step's own events (live only)
-  if (verdict?.mode === 'live' && Number.isInteger(verdict.pr)) {
+  if (verdict?.mode === 'live' && !verdict.reservation && Number.isInteger(verdict.pr)) {
     const r = records.find(x => x.pr === verdict.pr);
     let item = null;
     try { item = r && r.class !== 'facts-incomplete' ? RF.fromLaneRecord(r, { repo, observed_at: at }) : null; } catch { item = null; }
@@ -509,7 +636,7 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
   const scanByPr = new Map((scan?.ok ? scan.list : []).map(e => [e.number, e]));
   for (const [id, s] of [...st.items]) {
     const pr = s.item.carrier?.pr;
-    if (!OPEN.includes(s.item.state) || !Number.isInteger(pr) || openSet.has(pr)) continue;
+    if (!OPEN.includes(s.item.state) || !Number.isInteger(pr) || pr === pendingPilot || openSet.has(pr)) continue;
     const f = scanByPr.has(pr) ? { state: 'MERGED', ...scanByPr.get(pr) } : fates.get(pr);
     if (f === undefined) { notes.deferred.push({ pr, item: id, why: 'the PR left the open list; its state is read on a later tick (budget)' }); continue; }
     if (f === null) { notes.unread.push({ pr, item: id, why: 'the PR left the open list and its state could not be read; nothing written' }); continue; }
@@ -539,7 +666,7 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
   // 4. merged Renovate PRs the history does not hold (the backfill, and each tick's catch-up)
   const byPr = prIndex(st);
   for (const e of [...scanByPr.values()].sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt) || a.number - b.number)) {
-    if (!(renovateAuthors || []).includes(e.author?.login) || isRevertTitle(e.title) || byPr.has(e.number)) continue;
+    if (!(renovateAuthors || []).includes(e.author?.login) || isRevertTitle(e.title) || byPr.has(e.number) || e.number === pendingPilot) continue;
     let li;
     try { li = laneItem(e, repo, rules, at); } catch (err) { notes.unrecorded.push({ pr: e.number, why: `its item could not be named: ${err.message}` }); continue; }
     const fresh = state(li.id).item.state === null;
@@ -569,7 +696,8 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
 
   // the new document
   const next = { meta: structuredClone(doc.meta), items: structuredClone(doc.items), events: [...doc.events, ...out] };
-  for (const [id, d0] of descs) { const d = cleanDesc(id, d0, notes); next.items[id] = { ...Object.fromEntries(Object.entries(d).filter(([, v]) => v !== null && v !== undefined)), ...(next.items[id]?.base ? { base: next.items[id].base } : {}), ...(next.items[id]?.mirrored ? { mirrored: next.items[id].mirrored } : {}) }; }
+  if (slot && pilotState !== slot.state) next.meta.pilot = { ...slot, state: pilotState, ...(pilotState === 'merged' ? { sha: pilotResult.sha } : {}) };
+  for (const [id, d0] of descs) { const d = cleanDesc(id, d0, notes), prior = next.items[id]; next.items[id] = { ...Object.fromEntries(Object.entries(d).filter(([, v]) => v !== null && v !== undefined)), ...(prior?.base ? { base: prior.base } : {}), ...(prior?.mirrored ? { mirrored: prior.mirrored } : {}), ...(prior?.pilot ? { pilot: prior.pilot } : {}) }; }
   for (const ev of out) if (next.items[ev.item_id] && Number.isInteger(ev.carrier?.pr)) next.items[ev.item_id].pr = ev.carrier.pr;
   delete next.meta.remembered_merges; // the event records such a merge now (merged, from reverted)
   const compare = scan?.ok ? compareCounts({ scan, st, events: next.events, renovateAuthors, rules, repo, at }) : null;
@@ -692,7 +820,7 @@ export function rotate(doc, maxBytes) {
     }
     for (const id of touched) {
       const s = st.get(id);
-      if (left.get(id) === 0 && forgettable(s.item)) { if (items[id]) forgotten++; delete items[id]; continue; }
+      if (left.get(id) === 0 && id !== doc.meta.pilot?.item && forgettable(s.item)) { if (items[id]) forgotten++; delete items[id]; continue; }
       items[id] = { ...(items[id] || { pr: s.item.carrier?.pr ?? null }), base: baseOf(s) };
     }
     touched.clear();
@@ -733,7 +861,7 @@ export function applyHistory(manifest, manager, env) {
 // ── the phase ───────────────────────────────────────────────────────────────────
 // write = false (a local run): plans and writes nothing. Returns { summary, terminals, ctx }:
 // ctx (the document and version written) lets commitMirrors() mark mirrored terminals.
-export function historyPhase({ rules, run, env, repo, at, records, openPrs, verdict, write, apply = applyHistory, clock = Date.now, startedAt = null, verifyEvents = [] }) {
+export function historyPhase({ rules, run, env, repo, at, records, openPrs, verdict, write, apply = applyHistory, clock = Date.now, startedAt = null, verifyEvents = [], reconcilePilot = false }) {
   const sum = { configmap: `${HISTORY.namespace}/${HISTORY.name}`, read: null, written: false, write: 'not-attempted', why_not: null, events: 0, derived: 0, by_type: {}, total: null, backfill: null, catch_up: null, rotation: null, notes: null, terminals: [], reads: null, elapsed_ms: null };
   const t0 = clock();
   const stuck = why => ({ summary: { ...sum, write: 'stuck', why_not: why, elapsed_ms: clock() - t0 }, terminals: [] });
@@ -751,6 +879,8 @@ export function historyPhase({ rules, run, env, repo, at, records, openPrs, verd
   sum.read = !read.found ? 'absent' : p.ok ? (p.empty ? `empty at resourceVersion ${p.rv}` : `read at resourceVersion ${p.rv}`) : 'refused';
   if (!p.ok) return stuck(`${p.why}; nothing written (a history this tick cannot read is not overwritten)`);
   if (mk.marker && p.empty) return { summary: { ...sum, write: 'stuck', lost: { marker: mk.marker }, why_not: `the history was lost: upgrade-ledger-marker says a history exists (created ${mk.marker.created_at}${mk.marker.backfilled_at ? `, backfilled ${mk.marker.backfilled_at}` : ''}), but upgrade-ledger is ${read.found ? 'empty' : 'absent'}. Nothing is written until a person restores upgrade-ledger or deletes upgrade-ledger-marker (runbook: "The history was lost")`, elapsed_ms: clock() - t0 }, terminals: [] };
+  const slot = pilotSlot(p.doc).slot;
+  const pilotResult = reconcilePilot && slot?.state === 'reserved' && budget.pr() ? pilotOutcome(slot, verdict, repo, rules, run, clock()) : null;
   const backfilling = !p.doc.meta.backfill;
   const since = backfilling ? iso(Date.parse(at) - cfg.backfill_days * 864e5) : catchUpSince(p.doc, cfg);
   const scan = readMerged(repo, since, at, cfg, run, budget, rules.renovate_pr_authors || []);
@@ -785,7 +915,7 @@ export function historyPhase({ rules, run, env, repo, at, records, openPrs, verd
     const counts = (rules.renovate_pr_authors || []).map(a => readCount(repo, `author:${a} merged:${s0}..${u0}`, run));
     recount = counts.every(Number.isInteger) ? counts.reduce((x, y) => x + y, 0) : null;
   }
-  const plan = planHistory({ doc: p.doc, records, openPrs, verdict, at, repo, cfg, rules, scan, fates, reverts, backfilling, renovateAuthors: rules.renovate_pr_authors || [], recount, triedFates: [...fates.keys()], verifyEvents });
+  const plan = planHistory({ doc: p.doc, records, openPrs, verdict, at, repo, cfg, rules, scan, fates, reverts, backfilling, renovateAuthors: rules.renovate_pr_authors || [], recount, triedFates: [...fates.keys()], verifyEvents, pilotResult });
   sum.reads = { per_pr: budget.reads, cap: cfg.max_pr_reads_per_tick, stopped: budget.stopped };
   if (!plan.ok) return stuck(`${plan.why}; nothing written`);
   for (const ev of plan.events) sum.by_type[ev.type] = (sum.by_type[ev.type] || 0) + 1;
