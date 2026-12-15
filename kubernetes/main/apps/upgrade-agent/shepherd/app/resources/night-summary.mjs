@@ -75,9 +75,10 @@ export function parsePendingApproval(body) {
   const namesByBranch = new Map();
   for (const line of lines.slice(start + 1, end)) {
     const row = line.trim();
+    // Renovate can start the label immediately after the checkbox marker.
     if (!row || /^The following branches are pending approval\./.test(row) || /^### [^#]/.test(row)
-      || /^- \[[ xX]\] <!-- approve-all-pending-prs --> .+$/.test(row)) continue;
-    const match = /^- \[[ xX]\] <!-- approve-branch=(renovate\/[\w./@+-]+) --> ([^<>]+)$/.exec(row);
+      || /^- \[[ xX]\] <!-- approve-all-pending-prs -->[ \t]*.+$/.test(row)) continue;
+    const match = /^- \[[ xX]\] <!-- approve-branch=(renovate\/[\w./@+-]+) -->[ \t]*([^<>]+)$/.exec(row);
     if (!match) return null;
     const [, branch, title] = match;
     if (/^\[.+\]\(\.\.\/pull\/\d+\)(?: \(.+\))?$/.test(title)) {
@@ -87,7 +88,11 @@ export function parsePendingApproval(body) {
     const name = clean(title.replaceAll('`', ''))
       .replace(/^[a-z]+(?:\([^)]+\))?!?: /i, '')
       .replace(/^(?:update|pin) (?:(?:docker )?image |chart |dependency )?/i, '')
-      .replace(/^\S+/, word => shortName(word, 0));
+      .replace(/^\S+/, word => {
+        // The namespace identifies an image such as goauthentik/server.
+        const server = /(?:^|\/)([^/]+\/server(?:[:@][^/]*)?)$/.exec(word);
+        return server?.[1] ?? shortName(word, 0);
+      });
     if (!name) return null;
     // Membership is a dashboard observation. Both checkbox states describe the same row.
     if (!namesByBranch.has(branch)) namesByBranch.set(branch, name);

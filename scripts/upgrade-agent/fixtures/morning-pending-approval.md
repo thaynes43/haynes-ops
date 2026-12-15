@@ -6,9 +6,9 @@
 
 The following branches are pending approval. To create them, click on a checkbox below.
 
- - [ ] <!-- approve-branch=renovate/home-assistant --> fix(container): update image ghcr.io/home-assistant/home-assistant to v2026.12.2
- - [ ] <!-- approve-branch=renovate/example --> Update Example server to v2.3.4
- - [ ] <!-- approve-all-pending-prs --> 🔐 **Create all pending approval PRs at once** 🔐
+ - [ ] <!-- approve-branch=renovate/home-assistant -->fix(container): update image ghcr.io/home-assistant/home-assistant to v2026.12.2
+ - [ ] <!-- approve-branch=renovate/authentik -->Update ghcr.io/goauthentik/server to 2026.11.0
+ - [ ] <!-- approve-all-pending-prs -->🔐 **Create all pending approval PRs at once** 🔐
 
 ## Awaiting Schedule
 

@@ -536,26 +536,36 @@ section('11. Renovate pre-PR dashboard facts and bounded delivery (OP1230)');
 const dashboardFixtures = join(ROOT, 'scripts/upgrade-agent/fixtures');
 const dashboardBody = readFileSync(join(dashboardFixtures, 'morning-pending-approval.md'), 'utf8');
 const haTitle = 'fix(container): update image ghcr.io/home-assistant/home-assistant to v2026.12.2';
-const pendingNames = ['home-assistant to v2026.12.2', 'Example server to v2.3.4'];
+const authentikTitle = 'Update ghcr.io/goauthentik/server to 2026.11.0';
+const pendingNames = ['home-assistant to v2026.12.2', 'goauthentik/server to 2026.11.0'];
 const dashboardClear = dashboardBody.replace(/^## Pending Approval\n[\s\S]+?(?=^## Awaiting Schedule)/m, '');
-const haRow = ` - [ ] <!-- approve-branch=renovate/home-assistant --> ${haTitle}`;
+const haRow = ` - [ ] <!-- approve-branch=renovate/home-assistant -->${haTitle}`;
 const dupAndChecked = dashboardBody.replace(haRow, `${haRow}\n${haRow.replace('[ ]', '[x]')}`)
-  .replace('[ ] <!-- approve-branch=renovate/example', '[x] <!-- approve-branch=renovate/example')
+  .replace('[ ] <!-- approve-branch=renovate/authentik', '[x] <!-- approve-branch=renovate/authentik')
   .replace('[ ] <!-- approve-all-pending-prs', '[x] <!-- approve-all-pending-prs');
 {
   const names = body => JSON.stringify(S.parsePendingApproval(body));
   const expected = JSON.stringify(pendingNames);
-  ok(names(dashboardBody) === expected, 'real dashboard task syntax, mixed sections and bulk row yield just the two pending names');
+  const spaced = body => body.replace(/(<!-- approve-[^>]+-->)/g, '$1  ');
+  ok(names(dashboardBody) === expected, 'no-gap branch and bulk markers yield both pending names from the mixed dashboard');
+  ok(names(spaced(dashboardBody)) === expected, 'spaced branch and bulk markers yield the same pending names');
+  const tagged = dashboardBody.replace(authentikTitle, 'Update ghcr.io/goauthentik/server:2026.8.5 Docker digest to 0123abc');
+  ok(names(tagged) === JSON.stringify([pendingNames[0], 'goauthentik/server:2026.8.5 Docker digest to 0123abc']),
+    'a tagged server image retains its identifying namespace');
   ok(names(dupAndChecked.replaceAll('\n', '\r\n')) === expected, 'checked rows remain observations, CRLF works and repeated branch counts once');
   ok(names(dashboardBody.replace(haRow, `### Home automation\n\n${haRow}\n\n### Others`)) === expected,
     'categorized dashboard headings preserve branch membership');
-  ok(names(dashboardBody.replace(haRow, haRow.replace(haTitle, `[${haTitle}](../pull/123)`)))
-    === JSON.stringify([pendingNames[1]]), 'a pending-section row with a PR link is outside the pre-PR count');
+  const linked = dashboardBody.replace(haRow, haRow.replace(haTitle, `[${haTitle}](../pull/123)`));
+  ok([linked, spaced(linked)].every(body => names(body) === JSON.stringify([pendingNames[1]])),
+    'linked PR rows stay outside the pre-PR count with or without a gap');
   ok(names(dashboardClear) === '[]', 'recognized dashboard without the Pending Approval section has a clear queue');
   const cutAtInnerClose = body => body.slice(0, body.indexOf('</details>') + '</details>'.length);
   ok([dashboardBody, dashboardClear].every(body => S.parsePendingApproval(cutAtInnerClose(body)) === null),
     'an inner closing tag does not mask a truncated inventory, with or without pending rows');
   ok(S.parsePendingApproval(dashboardBody.replace(haRow, ' - [ ] broken row')) === null
+    && S.parsePendingApproval(dashboardBody.replace(haRow, haRow.replace('renovate/', 'other/'))) === null
+    && S.parsePendingApproval(dashboardBody.replace(haRow, haRow.replace(haTitle, ''))) === null
+    && S.parsePendingApproval(dashboardBody.replace(/-->🔐[^\n]+/, '-->')) === null
     && S.parsePendingApproval(dashboardBody.replace('## Pending Approval', '### Pending Approval')) === null
     && S.parsePendingApproval(dashboardBody.slice(0, dashboardBody.indexOf('## Awaiting Schedule'))) === null
     && S.parsePendingApproval(dashboardClear.replace('</details>', '').replace('</details>', '')) === null
@@ -565,7 +575,7 @@ const dupAndChecked = dashboardBody.replace(haRow, `${haRow}\n${haRow.replace('[
   const multibyteDashboard = dashboardBody.replace('example v2.3.3', '火'.repeat(30_000));
   ok(bytes(multibyteDashboard) > 64 * 1024 && names(multibyteDashboard) === expected,
     'multibyte inventory within GitHub’s body length limit still yields the pending rows');
-  const status = S.parsePendingApproval(dashboardBody.replace('Example server', 'Example\u202e ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'));
+  const status = S.parsePendingApproval(dashboardBody.replace(authentikTitle, `${authentikTitle}\u202e ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`));
   ok(status?.[1].includes('[redacted]') && !/[\p{Cc}\p{Cf}]/u.test(status[1]) && !status[1].includes('ghp_'), 'pending labels use the existing outside-text sanitation');
 
   const records = Array.from({ length: 70 }, (_, i) => ({ pr: 6000 + i, lane: 'BLOCKED', class: 'check-failing', package: `package-${i}` }));
