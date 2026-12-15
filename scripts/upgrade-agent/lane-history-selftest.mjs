@@ -676,11 +676,179 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   H.historyPhase({ rules, run: runB, env: {}, repo: REPO, at: at(0), records: [], openPrs: [], verdict: null, write: false, apply: fb.apply, clock: () => tnow, startedAt: Date.parse(at(0)) });
   ok(reads === 0, 'L3: the read budget runs from the tick\'s start (startedAt): a phase that begins 400s into the tick reads nothing', `${reads} reads`);
   const night = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
-  ok(/H\.historyPhase\(\{[^}]*clock, startedAt: now \}\)/.test(night), 'L3: run-night.mjs passes the tick\'s start to the history phase');
+  ok(/H\.historyPhase\(\{[^}]*clock, startedAt: now\b[^}]*\}\)/.test(night), 'L3: run-night.mjs passes the tick\'s start to the history phase');
 
   // L6: evidence.url and actor.login pass the shape check too
   const u = H.cleanEvent({ ...refused, actor: { kind: 'lane', login: fake }, evidence: { ...refused.evidence, url: 'https://user:secret@example.com/x' } }, { redacted: [], cut: [] });
   ok(u.actor.login === H.REDACTED && u.evidence.url === H.REDACTED_URL && RF.checkEvent(u).length === 0, 'L6: evidence.url and actor.login are checked like the other free text, and the event stays valid (a URL-shaped placeholder for the url)', RF.checkEvent(u)[0]);
+}
+
+// OP1236: the ordinary merge budget and prior debt come from durable replay,
+// including compacted items. No lock or last tick summary supplies this proof.
+{
+  const x = rec(6101), other = rec(6102);
+  const base = withMarker(H.emptyDoc());
+  base.meta.backfill.compare = { match: true };
+  const ready = plan(base, { records: [x, other], openPrs: [x.pr, other.pr], at: at(-5) }).doc;
+  const snap = doc => ({ history: H.replay(doc), saved: { doc, rv: '500' }, marker: { backfilled_at: at(-1440) } });
+  const time = t => Date.parse(at(t));
+  const check = (doc, t = 0) => H.pilotHistoryRefusal(snap(doc), time(t), rules);
+  const proof = { ks: 'fixture/leaf', workload: { ns: 'fixture', name: 'leaf', uid: 'fixture-uid' },
+    app: { name: 'leaf', key: 'internal_leaf', sample_at: time(-1) },
+    image: { repo: x.package, from: { tag: x.from, digest: `sha256:${'b'.repeat(64)}` }, to: { tag: x.to, digest: `sha256:${'c'.repeat(64)}` } } };
+  let manifest;
+  const stored = H.reservePilot({ snapshot: snap(ready), rec: x, proof, repo: REPO, now: time(0), rules,
+    apply: m => { manifest = m; return { ok: true }; } });
+  const reserved = H.parseDoc(manifest).doc;
+  ok(stored.slot?.head === x.head && manifest.metadata.resourceVersion === '500' &&
+    reserved.items[itemOf(x)].pilot.app.key === 'internal_leaf', 'OP1236 reserves the exact PR, SHA and witness at the durable ledger version');
+  ok(H.pilotHistoryRefusal(snap(reserved), time(1), rules, stored.slot) === null &&
+    /exact pilot reservation changed/.test(H.pilotHistoryRefusal(snap(reserved), time(1), rules, { ...stored.slot, at: at(-1) })) &&
+    /exact pilot reservation changed/.test(H.pilotHistoryRefusal(snap(reserved), time(8), rules, stored.slot)),
+  'OP1245 the final preflight can use only its exact and unexpired reservation');
+  ok(/no proved outcome/.test(check(reserved, 1440)), 'a killed or ambiguous attempt blocks a different choice even on the next night');
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, () => JSON.stringify({ number: x.pr, head: { sha: x.head }, state: 'open' }), time(1)) === null,
+    'OPEN alone cannot resolve an unknown merge reply');
+  const deadline = Date.parse(stored.slot.deadline);
+  const unmerged = { number: x.pr, node_id: 'PR_fixture_6101', state: 'open', merged: false, merged_at: null,
+    head: { sha: x.head, repo: { full_name: REPO } }, base: { ref: 'main', repo: { full_name: REPO } } };
+  const idle = { id: unmerged.node_id, number: x.pr, headRefOid: x.head, baseRefName: 'main', state: 'OPEN', merged: false, mergedAt: null,
+    repository: { nameWithOwner: REPO }, headRepository: { nameWithOwner: REPO },
+    autoMergeRequest: null, isInMergeQueue: false, mergeQueueEntry: null };
+  const queueResponse = node => ({ data: { node } });
+  const ending = (pull, response, now = deadline + 1, verdict = null, budget = () => true) => {
+    const run = (cmd, argv) => {
+      if (cmd === 'gh' && argv[0] === 'api' && argv[1] === `repos/${REPO}/pulls/${x.pr}`) return JSON.stringify(pull);
+      if (cmd === 'gh' && argv[0] === 'api' && argv[1] === 'graphql' && argv.at(-1) === `id=${unmerged.node_id}`) {
+        if (!L.isReadOnlyCommand(cmd, argv)) throw new Error('query is not allowed');
+        return JSON.stringify(response);
+      }
+      throw new Error('unexpected read');
+    };
+    return H.pilotOutcome(stored.slot, verdict, REPO, rules, run, now, budget);
+  };
+  const release = ending(unmerged, queueResponse(idle));
+  ok(release?.state === 'no-merge', 'OP1245 exact open PR proves nonmerge after the deadline');
+  ok(ending({ ...unmerged, merge_commit_sha: sha('f') }, queueResponse(idle))?.state === 'no-merge',
+    'OP1245 REST test merge commit is compatible with affirmative nonmerge');
+  ok(ending({ ...unmerged, state: 'closed' }, queueResponse({ ...idle, state: 'CLOSED' }))?.state === 'no-merge',
+    'OP1245 exact closed unmerged PR can release a reservation after expiry');
+  const denial = { pr: x.pr, head: x.head, reservation: stored.slot.at, verdict: 'merge-failed', merge_denied: true };
+  const unknown = { ...denial, verdict: 'merge-unknown', merge_denied: false };
+  for (const now of [deadline - 1, deadline]) {
+    for (const verdict of [null, denial, unknown]) {
+      ok(ending(unmerged, queueResponse(idle), now, verdict) === null,
+        `OP1245 ${verdict?.verdict ?? 'missing verdict'} stays held at deadline offset ${now - deadline}`);
+    }
+  }
+  for (const [label, pull] of [
+    ['missing PR', null],
+    ['wrong PR number', { ...unmerged, number: other.pr }],
+    ['wrong head', { ...unmerged, head: { ...unmerged.head, sha: other.head } }],
+    ['wrong head repository', { ...unmerged, head: { ...unmerged.head, repo: { full_name: 'elsewhere/project' } } }],
+    ['wrong base branch', { ...unmerged, base: { ...unmerged.base, ref: 'other' } }],
+    ['wrong base repository', { ...unmerged, base: { ...unmerged.base, repo: { full_name: 'elsewhere/project' } } }],
+    ['missing node ID', { ...unmerged, node_id: undefined }],
+    ['unknown state', { ...unmerged, state: 'unknown' }],
+    ['missing merged flag', { ...unmerged, merged: undefined }],
+    ['string merged flag', { ...unmerged, merged: 'false' }],
+    ['missing merged timestamp', { ...unmerged, merged_at: undefined }],
+    ['contradictory merged timestamp', { ...unmerged, merged_at: at(1) }],
+    ['ambiguous merge', { ...unmerged, merged: true, state: 'closed' }],
+    ['REST auto-merge enabled', { ...unmerged, auto_merge: {} }],
+  ]) {
+    ok(ending(pull, queueResponse(idle)) === null, `OP1245 ${label} holds the expired reservation`);
+  }
+  for (const [label, response] of [
+    ['denied or missing queue read', null],
+    ['partial GraphQL result', { ...queueResponse(idle), errors: [{ message: 'forbidden' }] }],
+    ['wrong GraphQL node', queueResponse({ ...idle, id: 'PR_other' })],
+    ['wrong GraphQL PR number', queueResponse({ ...idle, number: other.pr })],
+    ['wrong GraphQL base repository', queueResponse({ ...idle, repository: { nameWithOwner: 'elsewhere/project' } })],
+    ['GraphQL changed base', queueResponse({ ...idle, baseRefName: 'other' })],
+    ['GraphQL moved head', queueResponse({ ...idle, headRefOid: other.head })],
+    ['conflicting state', queueResponse({ ...idle, state: 'CLOSED' })],
+    ['a merge between reads', queueResponse({ ...idle, state: 'MERGED', merged: true, mergedAt: at(8) })],
+    ['GraphQL auto-merge enabled', queueResponse({ ...idle, autoMergeRequest: { enabledAt: at(0) } })],
+    ['missing auto-merge field', queueResponse({ ...idle, autoMergeRequest: undefined })],
+    ['pending queue entry', queueResponse({ ...idle, mergeQueueEntry: { id: 'queue-fixture' } })],
+    ['queued PR without visible entry', queueResponse({ ...idle, isInMergeQueue: true })],
+    ['unreadable queue membership', queueResponse({ ...idle, isInMergeQueue: undefined })],
+    ['missing queue entry field', queueResponse({ ...idle, mergeQueueEntry: undefined })],
+  ]) {
+    ok(ending(unmerged, response) === null, `OP1245 ${label} holds the expired reservation`);
+  }
+  ok(ending(unmerged, queueResponse(idle), deadline + 1, null, () => false) === null,
+    'OP1245 exhausted read budget leaves the reservation held');
+  const abandoned = plan(reserved, { at: at(8), pilotResult: release }).doc;
+  ok(abandoned.meta.pilot.state === 'no-merge' && abandoned.meta.pilot.at === stored.slot.at &&
+    /already used/.test(check(abandoned, 20)) && check(abandoned, 1440) === null,
+    'OP1245 affirmative nonmerge still spends the reserved night and permits an ordinary attempt next night');
+  const conflicting = plan(reserved, { at: at(8), pilotResult: release, scan: scanOf([mergedPr(x.pr, 7)]) }).doc;
+  ok(conflicting.meta.pilot.state === 'reserved' && stateOf(conflicting, itemOf(x)) === 'needed',
+    'OP1245 a conflicting merge from catch-up keeps the slot and leaves the item untouched');
+  const main = sha('f'), parent = sha('e'), before = sha('d'), after = sha('c');
+  const tree = t => ({ sha: t, truncated: false, tree: [{ path: x.files[0], type: 'blob', mode: '100644', sha: t }] });
+  const merged = { ...unmerged, state: 'closed', merged: true,
+    merged_at: at(5), merge_commit_sha: main, merged_by: { login: 'haynes-ops-bot[bot]' } };
+  const api = {
+    [`pulls/${x.pr}`]: merged,
+    [`compare/${main}...main?per_page=1`]: { status: 'identical', behind_by: 0, base_commit: { sha: main } },
+    [`git/commits/${main}`]: { sha: main, tree: { sha: after }, parents: [{ sha: parent }] },
+    [`git/commits/${parent}`]: { sha: parent, tree: { sha: before }, parents: [{ sha: sha('a') }] },
+    [`git/trees/${before}?recursive=1`]: tree(before),
+    [`git/trees/${after}?recursive=1`]: tree(after),
+  };
+  const run = (cmd, argv) => {
+    if (cmd !== 'gh' || argv[0] !== 'api') throw new Error('unexpected read');
+    return JSON.stringify(api[argv[1].slice(`repos/${REPO}/`.length)] ?? null);
+  };
+  const result = H.pilotOutcome(stored.slot, null, REPO, rules, run, time(6));
+  ok(result?.state === 'merged' && result.at === at(5), 'an exact merge late in the bounded preflight and call interval can be recovered after a lost reply');
+  merged.merged_at = at(8);
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, run, time(9)) === null, 'a merge after the reserved deadline is not attributed to the lane');
+  merged.merged_at = at(5);
+  api[`git/trees/${after}?recursive=1`].tree[0].path = 'unrelated';
+  ok(H.pilotOutcome(stored.slot, null, REPO, rules, run, time(6)) === null, 'a squash that changes anything outside the reserved file is not attributed to the lane');
+  const shadow = plan(reserved, { at: at(2), scan: scanOf([mergedPr(x.pr, 1, { headRefOid: x.head })]) });
+  ok(stateOf(shadow.doc, itemOf(x)) === 'needed' && shadow.doc.meta.pilot.state === 'reserved',
+    'ordinary catch-up cannot attribute a reserved PR to Renovate or the shepherd');
+
+  const landed = plan(reserved, { at: at(6), pilotResult: result }).doc;
+  const verify = H.makeEvent({ item_id: itemOf(x), type: 'verified', from: 'merged_unverified', to: 'done', at: at(15),
+    actor: { kind: 'lane' }, recorded_by: 'lane', attempt: 1, carrier: { repo: REPO, pr: x.pr }, evidence: { merge_commit: sha('f') } });
+  const complete = plan(landed, { at: at(15), verifyEvents: [verify] }).doc;
+  ok(stateOf(landed, itemOf(x)) === 'merged_unverified' && /still needs verification/.test(check(landed, 1440)),
+    'a proved crash recovery records lane verification debt and the debt blocks the next night');
+  ok(stateOf(complete, itemOf(x)) === 'done' && /already used/.test(check(complete, 20)) && check(complete, 1440) === null,
+    'a verified merge spends the current night and releases the next night');
+  const legacy = structuredClone(complete); delete legacy.meta.pilot; delete legacy.items[itemOf(x)].pilot;
+  ok(/lane merge already occurred/.test(check(legacy, 20)), 'a verified lane merge also spends the night without a pilot slot');
+  const compact = structuredClone(legacy);
+  compact.items[itemOf(x)].base = H.baseOf(H.replay(legacy).items.get(itemOf(x)));
+  compact.events = compact.events.filter(e => e.item_id !== itemOf(x));
+  ok(/lane merge already occurred/.test(check(compact, 20)), 'a compacted merge anchor also spends the night after every event rotates out');
+  const uncertain = structuredClone(compact);
+  uncertain.items[itemOf(x)].base = { state: 'merge_unknown', at: at(-15), by: 'lane', attempts: 1, pr: x.pr };
+  ok(/earlier lane attempt cannot be proved/.test(check(uncertain, 1440)), 'an old unknown lane outcome holds the next night without a merge SHA');
+  const failed = structuredClone(compact);
+  failed.items[itemOf(x)].base.state = 'escalated';
+  failed.items[itemOf(x)].base.rollback.recovery = 'failed';
+  ok(/needs verification or recovery/.test(check(failed, 1440)), 'an escalated, unrecovered upgrade continues to hold the next night');
+  const withAbandonment = { ...failed, meta: { ...failed.meta, pilot: abandoned.meta.pilot },
+    items: { ...failed.items, [itemOf(x)]: { ...failed.items[itemOf(x)], pilot: reserved.items[itemOf(x)].pilot } } };
+  ok(/needs verification or recovery/.test(check(withAbandonment, 1440)),
+    'OP1245 terminal nonmerge status cannot remove a durable unverified merge or failed recovery');
+  const withOwnSlot = { ...withAbandonment, meta: { ...withAbandonment.meta, pilot: stored.slot } };
+  ok(/lane merge already occurred/.test(H.pilotHistoryRefusal(snap(withOwnSlot), time(6), rules, stored.slot)),
+    'OP1245 checking the current reservation still enforces independent lane merge debt');
+  failed.items[itemOf(x)].base.state = 'reverted';
+  failed.items[itemOf(x)].base.rollback.recovery = 'verified';
+  ok(check(failed, 1440) === null, 'verified rollback recovery leaves a later night eligible');
+  ok(/history is unreadable/.test(H.pilotHistoryRefusal({ ...snap(ready), marker: {} }, time(0), rules)),
+    'an unreadable history marker does not give a new night a slot');
+  const badSlot = structuredClone(reserved); badSlot.meta.pilot.head = 'short';
+  ok(/unreadable pilot reservation/.test(check(badSlot)), 'an unparseable slot cannot authorize a new upgrade');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

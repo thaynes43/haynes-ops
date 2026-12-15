@@ -254,13 +254,19 @@ export function versionAllowed(allowed, to) {
 export function holdMatches(facts, holdRules) {
   const out = [];
   for (const [idx, r] of (holdRules || []).entries()) {
-    const holdLike = r.enabled === false || typeof r.allowedVersions === 'string';
-    if (!holdLike || !Array.isArray(r.matchPackageNames)) continue;
+    const holdLike = r.enabled === false || r.automerge === false || typeof r.allowedVersions === 'string';
+    if (!holdLike) continue;
     const title = Array.isArray(r.description) ? r.description[0] : (r.description || `holds.json5 rule ${idx}`);
     if (r.matchFileNames && !facts.files.some(p => anyGlob(p, r.matchFileNames))) continue;
+    if (r.matchFileNames && r.matchPackageNames === undefined && (r.enabled === false || r.automerge === false)) {
+      out.push({ id: `hold:${idx}`, title, package: 'changed file', why: 'automatic updates are held for this path' });
+      continue;
+    }
+    if (!Array.isArray(r.matchPackageNames)) continue;
     for (const pkg of facts.packages || []) {
       if (!nameVariants(pkg.name).some(nm => r.matchPackageNames.some(p => nameMatches(p, nm)))) continue;
       if (r.enabled === false) { out.push({ id: `hold:${idx}`, title, package: pkg.name, why: 'disabled for this package' }); continue; }
+      if (r.automerge === false) { out.push({ id: `hold:${idx}`, title, package: pkg.name, why: 'automatic merge is held for this package' }); continue; }
       if (pkg.update === 'digest' || (isDigestLike(pkg.to) && !isVersionLike(pkg.to))) continue; // the tag did not move
       const ok = versionAllowed(r.allowedVersions, pkg.to);
       if (ok === true) continue;
@@ -268,6 +274,16 @@ export function holdMatches(facts, holdRules) {
     }
   }
   return out;
+}
+
+export function manualHold(pr, head, rules) {
+  const holds = rules.night?.manual_holds;
+  if (!holds || typeof holds !== 'object' || Array.isArray(holds) ||
+      Object.entries(holds).some(([n, sha]) => !/^[1-9]\d*$/.test(n) || !GIT_SHA.test(sha))) return 'unreadable: exact-head manual holds';
+  const held = holds[pr];
+  if (!held) return null;
+  return head === held ? `manual hold for #${pr} at ${held}`
+    : `manual hold for #${pr} at ${held}. The current head differs or is unreadable. The hold remains.`;
 }
 
 // ── patch fingerprint (OP512 step 2) ────────────────────────────────────────────
@@ -309,7 +325,7 @@ export function patchFingerprint(diffText) {
 }
 
 // ── the check map ─────────────────────────────────────────────────────────────
-export function expectedChecks(paths, rules) {
+export function expectedChecks(paths, rules, { revert = false } = {}) {
   const cm = rules.check_map;
   const expected = new Map();
   const add = (workflow, check, why) => { const k = `${workflow}\u0000${check}`; if (!expected.has(k)) expected.set(k, { workflow, check, why }); };
@@ -319,6 +335,7 @@ export function expectedChecks(paths, rules) {
     let validated = false;
     for (const e of cm.entries) {
       if (!anyGlob(p, e.paths)) continue;
+      if (revert && e.pr_run_steps) continue;
       validated = true;
       for (const c of e.checks) add(e.workflow, c, `${e.id}: ${p}`);
     }
@@ -327,8 +344,51 @@ export function expectedChecks(paths, rules) {
   return { expected: [...expected.values()], unvalidated };
 }
 
+const exactCheckEntries = (files, rules) => rules.check_map.entries.filter(e => e.pr_run_steps && files.some(p => anyGlob(p, e.paths)));
+
+// Jobs are read from the latest pull_request attempt of the named workflow on this
+// branch and SHA. When Actions omits pull_requests, bind the head and branch to
+// one PR through the commit's associated PRs. Multiple carriers are ambiguous.
+export function readModuleChecks(repo, { files, number, head, branch }, rules, run) {
+  return Object.fromEntries(exactCheckEntries(files, rules).map(e => {
+    if (!GIT_SHA.test(head || '') || !branch) return [e.id, null];
+    const list = githubJson(repo, `actions/workflows/${e.source.split('/').at(-1)}/runs?event=pull_request&head_sha=${head}&per_page=100`, run);
+    if (!Array.isArray(list?.workflow_runs) || list.total_count !== list.workflow_runs.length || list.total_count >= 100) return [e.id, null];
+    const workflow = list.workflow_runs.sort((a, b) => b.id - a.id)[0];
+    if (!Number.isSafeInteger(workflow?.id) || !Number.isSafeInteger(workflow.run_attempt) || workflow.status !== 'completed' ||
+        workflow.event !== 'pull_request' || workflow.name !== e.workflow || workflow.path !== e.source ||
+        workflow.head_sha !== head || workflow.head_branch !== branch || workflow.head_repository?.full_name !== repo ||
+        workflow.repository?.full_name !== repo || !Array.isArray(workflow.pull_requests)) return [e.id, null];
+    const carried = workflow.pull_requests.length ? workflow.pull_requests : githubJson(repo, `commits/${head}/pulls?per_page=100`, run);
+    if (!Array.isArray(carried) || carried.length >= 100) return [e.id, null];
+    const owners = carried.filter(p => p.head?.ref === branch && p.head?.sha === head);
+    if (owners.length !== 1 || owners[0].number !== number || owners[0].base?.ref !== 'main') return [e.id, null];
+    const listJobs = githubJson(repo, `actions/runs/${workflow.id}/attempts/${workflow.run_attempt}/jobs?per_page=100`, run);
+    if (!Array.isArray(listJobs?.jobs) || listJobs.total_count !== listJobs.jobs.length || listJobs.total_count >= 100) return [e.id, null];
+    return [e.id, { run: workflow.id, attempt: workflow.run_attempt, head, jobs: listJobs.jobs }];
+  }));
+}
+
+export function moduleCheckProblems(files, head, rules, evidence, now) {
+  return exactCheckEntries(files, rules).flatMap(e => {
+    const batch = evidence?.[e.id];
+    return Object.entries(e.pr_run_steps).flatMap(([name, steps]) => {
+      const matches = batch?.head === head && batch.jobs?.filter(job => job.name === name);
+      const job = matches?.length === 1 ? matches[0] : null;
+      const age = now - Date.parse(job?.completed_at || '');
+      const passed = job && job.head_sha === head && job.run_id === batch.run && job.run_attempt === batch.attempt &&
+        job.status === 'completed' && job.conclusion === 'success' && age >= 0 && age <= rules.check_max_age_days * 864e5 &&
+        Array.isArray(job.steps) && steps.every(step => {
+          const matches = job.steps.filter(s => s.name === step);
+          return matches.length === 1 && matches[0].status === 'completed' && matches[0].conclusion === 'success';
+        });
+      return passed ? [] : [`${e.workflow} / ${name}: requires fresh success on the exact pull_request head, including its applicable steps`];
+    });
+  });
+}
+
 const FAIL = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR']);
-export function evaluateChecks(expected, runs, now, maxAgeDays) {
+export function evaluateChecks(expected, runs, now, maxAgeDays, { strict = false } = {}) {
   const res = { expected: [], missing: [], failing: [], pending: [], stale: [], ran_at: null };
   let first = Infinity;
   for (const e of expected) {
@@ -341,10 +401,11 @@ export function evaluateChecks(expected, runs, now, maxAgeDays) {
     // R7: when the head's checks ran (the earliest start, else completion, of the counted attempts)
     const t = Date.parse(r.started_at || r.completed_at || '');
     if (Number.isFinite(t) && t < first) first = t;
-    if (r.status && r.status !== 'COMPLETED') { res.pending.push(`${label} (${r.status})`); continue; }
+    if ((strict || r.status) && r.status !== 'COMPLETED') { res.pending.push(`${label} (${r.status || 'unreadable status'})`); continue; }
     if (r.conclusion === 'SUCCESS') {
       const t = Date.parse(r.completed_at || '');
-      if (Number.isFinite(t) && now - t > maxAgeDays * 86400e3) res.stale.push(`${label} (${r.completed_at})`);
+      if (strict && (!Number.isFinite(t) || t > now)) res.missing.push(`${label} (unreadable completion time)`);
+      else if (Number.isFinite(t) && now - t > maxAgeDays * 86400e3) res.stale.push(`${label} (${r.completed_at})`);
       continue;
     }
     if (FAIL.has(r.conclusion)) res.failing.push(`${label} (${r.conclusion})`);
@@ -561,6 +622,9 @@ export function classify(facts, rules, opts = {}) {
   if (preHit.length) add('LANE-B-OWNER', 'prerelease', `prerelease target ${preHit.map(p => `${p.name} ${p.to}`).join(', ')}`);
   if (!(facts.packages || []).length) add('LANE-B-AGENT', 'package-unknown', 'no package table in the PR body; the update cannot be checked against holds and rules');
   // 4. holds
+  const held = manualHold(facts.number, facts.head_sha, rules);
+  if (held) add('LANE-B-OWNER', 'hold', held, 'manual-hold');
+  if (opts.holdRules === null) add('BLOCKED', 'facts-incomplete', 'unreadable: .renovate/holds.json5 on main');
   for (const h of holdMatches(facts, opts.holdRules)) add('LANE-B-OWNER', 'hold', `${h.package}: ${h.why} — ${h.title}`, h.id);
   // 5. per-package rules (path matches see the shared-component consumers too)
   const ruleFacts = reach.via.length ? { ...facts, files: scopePaths } : facts;
@@ -591,6 +655,7 @@ export function classify(facts, rules, opts = {}) {
   const unval = cm.unvalidated.filter(p => !p.startsWith('kubernetes/'));
   if (unval.length) add('LANE-B-AGENT', 'no-pr-validation', `no PR-triggered validation for ${unval.join(', ')}`);
   const ev = evaluateChecks(cm.expected, facts.checks, now, rules.check_max_age_days);
+  ev.missing.push(...moduleCheckProblems(files, facts.head_sha, rules, facts.module_checks, now));
   // R7: the time main is compared with (the tick reads main; see checksPredateMain)
   ev.reference_time = checksReferenceTime(facts.head_committed_at, ev.ran_at);
   if (ev.failing.length) add('BLOCKED', 'check-failing', `failing: ${ev.failing.join('; ')}`);
@@ -647,23 +712,54 @@ export function classify(facts, rules, opts = {}) {
 // ── facts from gh (READ-ONLY) ────────────────────────────────────────────────
 // The one place this file starts a process. Anything that is not a read is refused
 // before it runs; scripts/upgrade-agent/lane-classify-selftest.mjs proves the refusals.
+// REST has no authoritative per-PR merge queue membership. Allow exactly this
+// GraphQL read, with the REST node ID passed as a bound variable.
+const PILOT_QUEUE_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      id number state merged mergedAt baseRefName headRefOid
+      repository { nameWithOwner }
+      headRepository { nameWithOwner }
+      autoMergeRequest { enabledAt }
+      isInMergeQueue
+      mergeQueueEntry { id }
+    }
+  }
+}`;
+const PILOT_NODE_ARG = /^id=[A-Za-z0-9_+\/=-]+$/;
+
+export function readPilotQueue(nodeId, run) {
+  const id = `id=${nodeId}`;
+  if (typeof nodeId !== 'string' || !PILOT_NODE_ARG.test(id)) return null;
+  try {
+    const result = JSON.parse(run('gh', ['api', 'graphql', '-f', `query=${PILOT_QUEUE_QUERY}`, '-f', id],
+      { allowFail: true, timeoutMs: 15000 }));
+    return result && !Object.hasOwn(result, 'errors') ? result.data?.node ?? null : null;
+  } catch { return null; }
+}
+
 export function isReadOnlyCommand(cmd, argv) {
   if (cmd === 'gh') {
     if (argv[0] === 'pr') return ['list', 'view', 'checks', 'diff'].includes(argv[1]);
     if (argv[0] === 'api') {
+      if (argv[1] === 'graphql') {
+        return argv.length === 6 && argv[2] === '-f' && argv[3] === `query=${PILOT_QUEUE_QUERY}` &&
+          argv[4] === '-f' && PILOT_NODE_ARG.test(argv[5]);
+      }
       for (let i = 1; i < argv.length; i++) {
         const a = argv[i];
         if (['-X', '--method'].includes(a)) { if (String(argv[i + 1]).toUpperCase() !== 'GET') return false; i++; continue; }
         if (/^--method=/.test(a) && a.slice(9).toUpperCase() !== 'GET') return false;
         if (/^-X./.test(a) && a.slice(2).toUpperCase() !== 'GET') return false;
         if (['-f', '-F', '--field', '--raw-field', '--input'].includes(a) || /^--(raw-)?field=|^--input=|^-[fF]./.test(a)) return false;
-        if (a === 'graphql') return false; // mutations ride graphql; reads here use REST
+        if (a === 'graphql') return false; // all other GraphQL shapes are refused
       }
       return true;
     }
     return false;
   }
   if (cmd === 'kubectl') {
+    if (argv[0] === 'auth') return /^auth can-i (?:create configmaps|update configmaps\/upgrade-remediation-state) -n upgrade-agent$/.test(argv.join(' '));
     const valued = new Set(['-n', '--namespace', '-o', '--output', '-l', '--selector', '--field-selector', '--request-timeout', '--context', '--kubeconfig', '--chunk-size']);
     for (let i = 0; i < argv.length; i++) {
       const a = argv[i];
@@ -748,7 +844,7 @@ export function recordComments(comments) {
     .map(c => ({ id: c.id ?? null, author: c.user?.login ?? null, author_type: c.user?.type ?? null, body: String(c.body) }));
 }
 
-export function gatherFacts(repo, number, run = runReadOnly) {
+export function gatherFacts(repo, number, run = runReadOnly, rules = loadRules()) {
   const v = JSON.parse(run('gh', ['pr', 'view', String(number), '-R', repo, '--json',
     'number,headRefOid,headRefName,title,author,isDraft,labels,files,commits,statusCheckRollup,body,changedFiles']));
   // Comments over REST: user.login carries the [bot] suffix a person cannot register,
@@ -782,6 +878,7 @@ export function gatherFacts(repo, number, run = runReadOnly) {
     packages: parsePackageTable(v.body),
     checks: (v.statusCheckRollup || []).filter(c => c.__typename === 'CheckRun').map(c => ({
       workflow: c.workflowName, name: c.name, status: c.status, conclusion: c.conclusion, completed_at: c.completedAt, started_at: c.startedAt })),
+    module_checks: readModuleChecks(repo, { files, number, head: v.headRefOid, branch: v.headRefName }, rules, run),
     vet_markers: parseVetMarkers(comments.map(c => ({ author: c.user?.login, body: c.body }))),
     patch_fingerprint: fp.fingerprint,
     patch_basis: fp.basis,
@@ -799,7 +896,9 @@ export function listRenovatePrs(repo, rules, run = runReadOnly) {
 
 export function fetchHoldRules(repo, run = runReadOnly) {
   const meta = JSON.parse(run('gh', ['api', `repos/${repo}/contents/.renovate/holds.json5?ref=main`]));
-  return parseJson5(Buffer.from(meta.content, 'base64').toString('utf8')).packageRules || [];
+  const holds = parseJson5(Buffer.from(meta.content, 'base64').toString('utf8')).packageRules;
+  if (!Array.isArray(holds)) throw new Error('unreadable: packageRules in .renovate/holds.json5');
+  return holds;
 }
 
 export function loadRules(path) {
@@ -830,7 +929,7 @@ async function main(argv) {
   const nums = opt.prs.length ? opt.prs : listRenovatePrs(opt.repo, rules);
   const now = Date.now();
   const records = nums.map(n => {
-    try { return classify(gatherFacts(opt.repo, n), rules, { now, holdRules }); }
+    try { return classify(gatherFacts(opt.repo, n, runReadOnly, rules), rules, { now, holdRules }); }
     catch (e) { return { schema: 'haynes.upgrade-lane/v1', pr: n, lane: 'BLOCKED', class: 'facts-incomplete', reason: `read failed: ${e.message}`, update_type: 'unknown', rules: [], checks: {} }; }
   });
   process.stdout.write(opt.json ? JSON.stringify(records, null, 2) + '\n' : formatTable(records) + '\n');

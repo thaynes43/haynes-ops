@@ -154,6 +154,8 @@ ok(!/--admin|--auto\b|'--force'/.test(merge.replace(/BYPASS_FLAGS = Object\.free
   const hrl = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/helmrelease.yaml'), 'utf8');
   const nightCtl = hrl.slice(hrl.indexOf('      upgrade-night:'), hrl.indexOf('    defaultPodOptions:'));
   ok(/\n\s+UPGRADE_NIGHT_MODE: dryrun\n/.test(nightCtl) && /\n\s+UPGRADE_NIGHT_LIVE_CLASSES: ""\n/.test(nightCtl), 'helmrelease: git ships UPGRADE_NIGHT_MODE dryrun and an empty UPGRADE_NIGHT_LIVE_CLASSES');
+  ok(/\n\s+UPGRADE_NIGHT_REVERT_DRILL_PR: ""\n/.test(nightCtl) && !/UPGRADE_NIGHT_PILOT_(PR|HEAD)/.test(nightCtl) &&
+    rules.night.verify.write_history_events === false && rules.night.claim.write === false, 'OP1236: production has no drill, pilot pin, verdict writes or claim writes');
   const perms = [...nightCtl.matchAll(/GITHUB_BOT_TOKEN_PERMISSIONS: '([^']*)'/g)].map(m => m[1]);
   const shepherdCtl = hrl.slice(hrl.indexOf('      upgrade-shepherd:'), hrl.indexOf('      triage:'));
   ok(perms.length === 1 && perms[0] === '{"contents":"write","pull_requests":"write","checks":"read"}' && shepherdCtl.includes(`GITHUB_BOT_TOKEN_PERMISSIONS: '${perms[0]}'`), "helmrelease: the upgrade-night token has exactly the shepherd's rights: contents and pull_requests write, checks read (ruling Q-548-02)", JSON.stringify(perms));
@@ -199,6 +201,15 @@ const allowed = [
   ['kubectl', ['-n', 'x', 'get', 'pods']], ['kubectl', ['get', 'kustomizations.kustomize.toolkit.fluxcd.io', '-A', '-o', 'json']],
 ];
 for (const [c, a] of allowed) ok(L.isReadOnlyCommand(c, a), `allowlist allows: ${c} ${a.join(' ')}`);
+L.readPilotQueue('PR_fixture', (cmd, argv) => {
+  ok(L.isReadOnlyCommand(cmd, argv), 'allowlist admits the fixed pilot queue query with a bound node ID');
+  for (const changed of [
+    argv.map((arg, i) => i === 3 ? 'query=mutation{}' : arg),
+    argv.map((arg, i) => i === 5 ? 'id=@other-file' : arg),
+    [...argv, '--input', '-'],
+  ]) ok(!L.isReadOnlyCommand(cmd, changed), 'allowlist rejects changes to the fixed pilot queue request');
+  return '{}';
+});
 let threw = false;
 try { L.runReadOnly('gh', ['pr', 'merge', '1']); } catch (e) { threw = /refused non-read command/.test(e.message); }
 ok(threw, 'runReadOnly throws before running a refused command');
@@ -456,7 +467,11 @@ ok(threw, 'runReadOnly throws before running a refused command');
 const NOW = '2026-11-02T07:00:00Z'; // 02:00 New York, inside the merge window
 const tmp = mkdtempSync(join(tmpdir(), 'lane-night-'));
 let prom = { code: 200, body: { status: 'success', data: { result: [] } } };
-const server = createServer((_, res) => { res.writeHead(prom.code, { 'content-type': 'application/json' }); res.end(JSON.stringify(prom.body)); });
+let pilotGatus;
+const server = createServer((req, res) => {
+  const body = req.url.includes('gatus_results_endpoint_success') && pilotGatus !== undefined ? pilotGatus : prom.body;
+  res.writeHead(prom.code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
+});
 await new Promise(r => server.listen(0, '127.0.0.1', r));
 try {
   const bin = join(tmp, 'bin'); mkdirSync(bin);
@@ -528,6 +543,11 @@ const bumpRv = () => { const v = String(Number(stateRv()) + 1); fs.writeFileSync
 const ghs = () => (GHF && fs.existsSync(GHF) ? JSON.parse(fs.readFileSync(GHF, 'utf8')) : { comments: w.comments || {}, pulls: {}, next: 9000 });
 const ghsSave = s => fs.writeFileSync(GHF, JSON.stringify(s));
 if (cmd === 'gh' && argv[0] === 'api' && Object.hasOwn(w.revertApi || {}, argv[1])) out(w.revertApi[argv[1]]);
+if (cmd === 'gh' && argv[0] === 'api' && argv[1] === 'graphql' && argv[5] === 'id=PR_fixture_' + w.pilotPr) {
+  const node = w.pilotQueue;
+  if (!node) fail('gh: Resource not accessible by integration (HTTP 403)');
+  out({ data: { node } });
+}
 if (cmd === 'gh' && argv[0] === 'api' && argv[1] === '--method') {
   if (w.ghWriteFail) fail(w.ghWriteFailLine || 'gh: Resource not accessible by integration (HTTP 403)');
   const s = ghs(), body = JSON.parse(stdin).body, p = argv[3]; let m;
@@ -545,7 +565,9 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/pulls\\/\\d+$/.test(
   if (w.pauseAfterRetryRecheck && fs.existsSync(LEDF) && JSON.parse(fs.readFileSync(LEDF, 'utf8')).retries?.[n]?.at(-1)?.status === 'intent') {
     fs.writeFileSync(LOCKF + '.pause-now', '1');
   }
-  out({ number: Number(n), state: 'open', draft: false, base: { ref: 'main' }, user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, head: { sha: (w.headAfterRead && k >= 2) ? w.headAfterRead : p.headRefOid, ref: p.headRefName, repo: { full_name: 'thaynes43/haynes-ops' } }, body });
+  const pilotMerged = w.pilotPr === Number(n) && merged()[n];
+  out({ number: Number(n), node_id: 'PR_fixture_' + n, state: pilotMerged ? 'closed' : 'open', draft: false, base: { ref: 'main', repo: { full_name: 'thaynes43/haynes-ops' } }, user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, head: { sha: (w.headAfterRead && k >= 2) ? w.headAfterRead : p.headRefOid, ref: p.headRefName, repo: { full_name: 'thaynes43/haynes-ops' } }, body,
+    ...(pilotMerged ? { merged: true, merged_at: w.pilotMergedAt, merge_commit_sha: 'f'.repeat(40), merged_by: { login: 'haynes-ops-bot[bot]' } } : { merged: false, merged_at: null, auto_merge: null }) });
 }
 // story 593: the history's merged-PR scan (gh pr list --state merged)
 if (cmd === 'gh' && argv[0] === 'pr' && argv[1] === 'list' && argv.includes('merged')) { if (w.failMergedList) fail(); const q = argv[argv.indexOf('--search') + 1] || ''; out((w.mergedList || []).filter(e => (q.startsWith('Revert') ? /^Revert "/.test(e.title) : !/^Revert "/.test(e.title)))); }
@@ -560,8 +582,13 @@ if (cmd === 'gh' && argv[0] === 'pr' && argv[1] === 'merge') {
 }
 if (cmd === 'gh' && argv[0] === 'pr' && argv[1] === 'view') {
   const n = argv[2], f = argv[argv.indexOf('--json') + 1] || '', p = w.prs[n] && ghs().pulls[n] ? { ...w.prs[n], body: ghs().pulls[n] } : w.prs[n];
-  if (f.includes('mergedAt')) out(merged()[n] ? { ...p, state: 'MERGED', mergedAt: '2026-11-02T07:00:30Z', headRefOid: p.headRefOid, mergeCommit: { oid: 'f'.repeat(40) } } : p.state === 'CLOSED' ? { ...p, state: 'CLOSED', mergedAt: null, closedAt: '2026-11-02T06:30:00Z', headRefOid: p.headRefOid, mergeCommit: null } : { ...p, state: 'OPEN', mergedAt: null, headRefOid: p.headRefOid, mergeCommit: null });
+  if (f.includes('mergedAt')) out(merged()[n] ? { ...p, state: 'MERGED', mergedAt: w.pilotMergedAt || '2026-11-02T07:00:30Z', headRefOid: p.headRefOid, mergeCommit: { oid: 'f'.repeat(40) } } : p.state === 'CLOSED' ? { ...p, state: 'CLOSED', mergedAt: null, closedAt: '2026-11-02T06:30:00Z', headRefOid: p.headRefOid, mergeCommit: null } : { ...p, state: 'OPEN', mergedAt: null, headRefOid: p.headRefOid, mergeCommit: null });
   if (f.includes('mergeStateStatus')) { const o = (w.mergeViews || {})[n]; if (o === 'FAIL') fail(); out({ ...p, author: { ...p.author, is_bot: true }, isCrossRepository: false, state: 'OPEN', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', ...(o || {}) }); }
+  if (w.pilotPr === Number(n) && w.pilotHeadMovesOnRecheck) {
+    const f = LOCKF + '.pilot-gather';
+    if (fs.existsSync(f)) out({ ...p, headRefOid: w.pilotHeadMovesOnRecheck });
+    fs.writeFileSync(f, '');
+  }
   out(p);
 }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/pulls\\/\\d+\\/commits/.test(a))) {
@@ -580,20 +607,24 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/commits\\?sha=main&/
   if (v === 'FAIL') fail(); out((v || []).map(c => (c.commit ? c : { sha: c.sha, parents: c.parents ?? [{ sha: 'e'.repeat(40) }], commit: { committer: { date: c.at }, author: { date: c.author_at ?? c.at }, message: c.message ?? '' } })));
 }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /issues\\/\\d+\\/comments/.test(a))) { const n = argv.find(a => /issues\\/\\d+\\/comments/.test(a)).match(/issues\\/(\\d+)/)[1]; out([ghs().comments[n] || []]); }
+if (cmd === 'kubectl' && argv[0] === 'auth' && argv[1] === 'can-i') out(w.claimUnauthorized && argv[2] === 'update' ? 'no' : 'yes');
 if (cmd === 'kubectl' && argv[0] === 'get') {
   const ns = argv[argv.indexOf('-n') + 1], name = fsel();
   if (argv[1] === 'configmaps' && ns === 'upgrade-agent') {
     if (!name && w.configMapsListTimeout) fail('Error from server (Timeout): ConfigMap LIST timed out');
     if (name === 'upgrade-change-lock' && w.lockRead) fail();
+    if (name === 'upgrade-ledger' && w.historyFailsAtRead) {
+      const f = HISTF + '.reads', n = Number(fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : 0) + 1;
+      fs.writeFileSync(f, String(n)); if (n === w.historyFailsAtRead) fail();
+    }
     const base = w.k8s['configmaps@upgrade-agent'] ?? w.k8s.configmaps;
     if (base === 'FAIL' || base === undefined) fail();
     if (base === 'GARBAGE') out('not json');
     let items = [...base.items, ...(lock() ? [lock()] : []), ...(HISTF && fs.existsSync(HISTF) && !w.historyHiddenOnRead ? [JSON.parse(fs.readFileSync(HISTF, 'utf8'))] : []), ...(fs.existsSync(MARKF) && !w.markerHiddenOnRead ? [JSON.parse(fs.readFileSync(MARKF, 'utf8'))] : [])];
     const led = LEDF && fs.existsSync(LEDF) ? fs.readFileSync(LEDF, 'utf8') : (w.ledger ?? null);
-    if (name === 'upgrade-lane-state' && w.externalStateBeforeActivity && !fs.existsSync(RVF)) bumpRv();
     const previous = items.find(c => c.metadata.name === 'upgrade-lane-state');
     const a = fs.existsSync(ACTF) ? fs.readFileSync(ACTF, 'utf8') : previous?.data?.activity;
-    if (led !== null || w.stateRvOnRead || a !== undefined || (w.externalStateBeforeActivity && fs.existsSync(RVF))) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), {
+    if (led !== null || w.stateRvOnRead || a !== undefined) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), {
       metadata: { name: 'upgrade-lane-state', resourceVersion: w.stateRvOnRead || stateRv() },
       data: { ...previous?.data, ...(led !== null ? { retry_ledger: led } : {}), ...(a !== undefined ? { activity: a } : {}) } }];
     const reads = name === 'upgrade-lane-state' ? Number(fs.existsSync(LOCKF + '.state-reads') ? fs.readFileSync(LOCKF + '.state-reads', 'utf8') : 0) + 1 : 0;
@@ -601,8 +632,13 @@ if (cmd === 'kubectl' && argv[0] === 'get') {
     const pz = (fs.existsSync(LOCKF + '.pause-now') ? 'set during the final retry PR read' : null) ||
       w.pauseOnReread || (w.pauseFromRead && reads >= w.pauseFromRead ? w.pauseFromReadValue : null);
     if (name === 'upgrade-lane-state' && w.pauseFailFromRead && reads >= w.pauseFailFromRead) fail();
+    if (name === 'upgrade-remediation-state' && w.claimUnreadable) fail();
     if (name === 'upgrade-lane-state' && pz) items = [...items.filter(c => c.metadata.name !== name), { metadata: { name, resourceVersion: '9' }, data: { pause: pz } }];
     out({ items: name ? items.filter(c => c.metadata?.name === name) : items });
+  }
+  if (argv[1] === 'ocirepositories.source.toolkit.fluxcd.io' && ns === 'fixture' && name === 'app-template' &&
+      lock()?.data.holder && w.pilotChartOnRecheck) {
+    out(w.pilotChartOnRecheck);
   }
   const v = w.k8s[argv[1] + '@' + ns] ?? w.k8s[argv[1]]; if (v === 'FAIL' || v === undefined) fail(); out(v === 'GARBAGE' ? 'not json' : v);
 }
@@ -623,6 +659,7 @@ if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=u
 }
 if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=upgrade-night-activity')) {
   const m = JSON.parse(stdin);
+  if (w.externalActivityCleanup) bumpRv();
   if (w.failActivity || m.metadata.name !== 'upgrade-lane-state' || m.metadata.resourceVersion !== stateRv() ||
       Object.keys(m.data).join() !== 'activity') fail();
   fs.writeFileSync(ACTF, m.data.activity);
@@ -640,6 +677,10 @@ if (cmd === 'kubectl' && argv[0] === 'apply' && /^--field-manager=upgrade-night-
   const m = JSON.parse(stdin), cur = fs.existsSync(HISTF) ? JSON.parse(fs.readFileSync(HISTF, 'utf8')) : null;
   if (argv[2].endsWith('-init')) { const o = cur || { metadata: { name: 'upgrade-ledger', resourceVersion: '500' }, data: {} }; fs.writeFileSync(HISTF, JSON.stringify(o)); out(o); }
   if (!cur || w.historyConflict || m.metadata.resourceVersion !== cur.metadata.resourceVersion) fail('Error from server (Conflict): Operation cannot be fulfilled on configmaps "upgrade-ledger": the object has been modified; please apply your changes to the latest version and try again');
+  if (JSON.parse(m.data.meta).pilot?.state === 'reserved') {
+    if (w.killBeforePilotReserve) { process.kill(process.ppid, 'SIGKILL'); process.exit(0); }
+    if (w.pauseAfterPilotReserve) fs.writeFileSync(LOCKF + '.pause-now', '');
+  }
   const o = { metadata: { name: 'upgrade-ledger', resourceVersion: String(Number(cur.metadata.resourceVersion) + 1) }, data: m.data }; fs.writeFileSync(HISTF, JSON.stringify(o)); out(o);
 }
 if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=upgrade-night')) out({ metadata: { name: 'upgrade-lane-state', resourceVersion: bumpRv() } });
@@ -665,7 +706,8 @@ process.exit(0);
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
   const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
-    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${ghFile}.pull-reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
+    pilotGatus = world.pilotGatus;
+    for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${lockFile}.pilot-gather`, `${ghFile}.pull-reads`, `${historyFile}.reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
     if (world.historySeed) writeFileSync(historyFile, JSON.stringify(History.historyManifest(world.historySeed, '500')));
     if (!world.rawSettle) {
@@ -695,6 +737,108 @@ process.exit(0);
     });
   });
   const blk = (r, n) => (r.rec(n).gates?.blockers || []).join(' | ');
+
+  // Synthetic replay and app evidence. The only sockets in these fixtures are
+  // local to the test's Prometheus stub above.
+  const PILOT_PR = 60123, PILOT_HEAD = '1'.repeat(40), PILOT_PATH = 'kubernetes/main/apps/fixture/leaf/app/helmrelease.yaml';
+  const SOURCE_KIND = 'ocirepositories.source.toolkit.fluxcd.io';
+  const SOURCE_ID = 'fixture_app-template_source.toolkit.fluxcd.io_OCIRepository';
+  const chartRevision = `5.4.0@sha256:${'4'.repeat(64)}`;
+  const PILOT_REVERT_PULLS = `repos/${M.REPO}/pulls?state=all&head=${encodeURIComponent(`thaynes43:night/revert-${PILOT_PR}`)}&per_page=2`;
+  const PILOT_REVERT_REFS = `repos/${M.REPO}/git/matching-refs/heads/night`;
+  const PRIOR_AT = '2026-11-02T06:30:00Z';
+  const OLD_DIGEST = `sha256:${'2'.repeat(64)}`, NEW_DIGEST = `sha256:${'3'.repeat(64)}`, IMAGE = 'ghcr.io/fixture/leaf';
+  const PILOT_RULES = structuredClone(rules);
+  PILOT_RULES.night.verify.write_history_events = true;
+  PILOT_RULES.night.claim.write = true;
+  const pilotRulesFile = join(tmp, 'pilot-rules.json'), pilotToken = join(tmp, 'pilot-permissions.json'), pilotLib = join(tmp, 'pilot-coordination.sh');
+  writeFileSync(pilotRulesFile, JSON.stringify(PILOT_RULES));
+  writeFileSync(pilotToken, '{"contents":"write","pull_requests":"write","checks":"read"}');
+  writeFileSync(pilotLib, 'collect_regressions() { SIG_PODS_STATUS=ok; REG_IDS=""; }\n');
+  const PILOT_LIVE = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: M.PILOT_CLASS, UPGRADE_NIGHT_PILOT_PR: String(PILOT_PR),
+    UPGRADE_NIGHT_PILOT_HEAD: PILOT_HEAD, UPGRADE_RULES: pilotRulesFile, GH_TOKEN_PERMISSIONS_FILE: pilotToken, COORD_LIB: pilotLib };
+  const health = (...rows) => ({ status: 'success', data: { resultType: 'matrix', result: rows } });
+  const healthRow = (value = '1', age = 30, group = 'internal', name = 'fixture-leaf') => ({
+    metric: { group, name, key: `${group}_${name}` }, values: [[T(NOW) / 1000 - age, value]],
+  });
+  function pilotWorld() {
+    const w = baseWorld([PILOT_PR]);
+    const f = { ...fact(4477), number: PILOT_PR, branch: 'renovate/fixture-leaf', title: 'fix(container): update image ghcr.io/fixture/leaf to 1.2.4',
+      head_sha: PILOT_HEAD, head_committed_at: PRIOR_AT, files: [PILOT_PATH], labels: ['type/patch'],
+      commits: [{ sha: PILOT_HEAD, authors: ['renovate[bot]'] }],
+      packages: [{ name: IMAGE, update: 'patch', from: '1.2.3', to: '1.2.4' }],
+      checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED',
+        conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })),
+    };
+    w.prs[PILOT_PR] = toGh(f);
+    w.pilotGatus = health(healthRow());
+    w.pilotPr = PILOT_PR;
+    w.pilotMergedAt = NOW;
+    // Sanitized OP1236/12694 layout, with the same ownership and group/kind pairs
+    // as the live shape. PR, Flux artifacts, replicas and health samples are fake.
+    const neighbor = ks('fixture', 'neighbor', './kubernetes/main/apps/fixture/neighbor/app');
+    neighbor.status.inventory = { entries: [{ id: SOURCE_ID }] };
+    const k = ks('fixture', 'leaf', './kubernetes/main/apps/fixture/leaf/app');
+    k.status.inventory = { entries: [
+      'fixture_leaf_helm.toolkit.fluxcd.io_HelmRelease',
+      'fixture_leaf-configmap__ConfigMap',
+      SOURCE_ID,
+      'fixture_fixture-leaf-gatus-ep__ConfigMap',
+    ].map(id => ({ id })) };
+    w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items.push(neighbor, k);
+    w.k8s['helmreleases.helm.toolkit.fluxcd.io'].items.push({ metadata: { namespace: 'fixture', name: 'leaf', labels: flux('leaf', 'fixture') },
+      spec: { chartRef: { kind: 'OCIRepository', name: 'app-template' } }, status: { ...ready(true), inventory: { entries: [
+        'fixture_leaf__ServiceAccount',
+        'fixture_leaf__Service',
+        'fixture_leaf_apps_Deployment',
+        'fixture_leaf_networking.k8s.io_Ingress',
+      ].map(id => ({ id })) } } });
+    w.k8s[`${SOURCE_KIND}@fixture`] = { items: [{
+      apiVersion: 'source.toolkit.fluxcd.io/v1', kind: 'OCIRepository',
+      metadata: { namespace: 'fixture', name: 'app-template', labels: flux('neighbor', 'fixture'), generation: 1, uid: 'fixture-chart' },
+      spec: { url: 'oci://ghcr.io/bjw-s-labs/helm/app-template', ref: { tag: '5.4.0' } },
+      status: { ...ready(true), observedGeneration: 1, artifact: { revision: chartRevision } },
+    }] };
+    const image = `${IMAGE}:1.2.3@${OLD_DIGEST}`, containers = [{ name: 'main', image }];
+    const spec = { containers, volumes: [{ name: 'config', configMap: { name: 'leaf-configmap' } }, { name: 'scratch', emptyDir: {} }] };
+    w.k8s['deployments.apps'].items.push({
+      metadata: { namespace: 'fixture', name: 'leaf', uid: 'fixture-deployment', generation: 1,
+        labels: { 'app.kubernetes.io/name': 'leaf', 'app.kubernetes.io/instance': 'leaf' } },
+      spec: { replicas: 1, template: { spec } },
+      status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1, availableReplicas: 1 },
+    });
+    w.k8s['pods@fixture'] = { items: [{ metadata: { namespace: 'fixture', name: 'leaf-aabbccddee-pqrst', uid: 'fixture-pod', labels: { 'pod-template-hash': 'aabbccddee' },
+      ownerReferences: [{ kind: 'ReplicaSet', name: 'leaf-aabbccddee' }] }, spec: { ...spec }, status: { phase: 'Running',
+      conditions: [{ type: 'Ready', status: 'True' }], containerStatuses: [{ name: 'main', ready: true, imageID: `${IMAGE}@${OLD_DIGEST}` }] } }] };
+    w.k8s['cronjobs@upgrade-agent'] = { items: [{ metadata: { namespace: 'upgrade-agent', name: 'upgrade-shepherd-upgrade-night', uid: 'fixture-cron' },
+      spec: { concurrencyPolicy: 'Forbid', suspend: false } }] };
+    w.k8s.configmaps.items.push({ metadata: { name: 'upgrade-lane-state', resourceVersion: '8' }, data: {} }, {
+      metadata: { name: 'upgrade-ledger-marker', resourceVersion: '10' }, data: { marker: JSON.stringify({
+        schema: History.MARKER_SCHEMA, created_at: PRIOR_AT, backfilled_at: PRIOR_AT,
+      }) },
+    });
+    const item = History.laneItem(w.prs[PILOT_PR], M.REPO, rules, PRIOR_AT);
+    w.historySeed = History.emptyDoc();
+    w.historySeed.meta.backfill = { at: PRIOR_AT, window: { since: '2026-10-30T06:30:00Z', until: PRIOR_AT }, compare: { match: true } };
+    w.historySeed.items[item.id] = item.desc;
+    w.historySeed.events.push(History.makeEvent({ item_id: item.id, type: 'observed', from: null, to: 'needed', at: PRIOR_AT,
+      actor: { kind: 'lane' }, recorded_by: 'lane', carrier: { repo: M.REPO, pr: PILOT_PR, head: PILOT_HEAD }, lane: 'A-night', class: 'cluster-change', reason: 'isolated leaf fixture' }));
+    w.commitFiles = { [PILOT_HEAD]: { sha: PILOT_HEAD, parents: [{ sha: K8S0.sha }],
+      files: [{ filename: PILOT_PATH, status: 'modified', additions: 1, deletions: 1, patch:
+        `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: 1.2.3@${OLD_DIGEST}\n+          tag: 1.2.4@${NEW_DIGEST}` }] } };
+    const merged = 'f'.repeat(40), bt = 'b'.repeat(40), mt = 'c'.repeat(40);
+    const tree = sha => ({ sha, truncated: false, tree: [{ path: PILOT_PATH, type: 'blob', mode: '100644', sha }] });
+    w.revertApi = {
+      [PILOT_REVERT_PULLS]: [],
+      [PILOT_REVERT_REFS]: [],
+      [`repos/${M.REPO}/compare/${merged}...main?per_page=1`]: { status: 'identical', behind_by: 0, base_commit: { sha: merged } },
+      [`repos/${M.REPO}/git/commits/${merged}`]: { sha: merged, parents: [{ sha: K8S0.sha }], tree: { sha: mt } },
+      [`repos/${M.REPO}/git/commits/${K8S0.sha}`]: { sha: K8S0.sha, parents: [{ sha: 'd'.repeat(40) }], tree: { sha: bt } },
+      [`repos/${M.REPO}/git/trees/${bt}?recursive=1`]: tree(bt),
+      [`repos/${M.REPO}/git/trees/${mt}?recursive=1`]: tree(mt),
+    };
+    return w;
+  }
 
   // OP753: even with write permissions and an ordinary candidate, a dry-run drill
   // records its exact target in the ConfigMap and makes no GitHub write of any kind.
@@ -1102,8 +1246,8 @@ process.exit(0);
     writeFileSync(permWrite, '{"contents":"write","pull_requests":"write","checks":"read"}');
     writeFileSync(permRead, '{"contents":"read","pull_requests":"read","checks":"read"}');
     writeFileSync(permWide, '{"contents":"write","pull_requests":"write","checks":"read","administration":"write"}');
-    const head = fact(4662).head_sha;
-    const LIVE = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: 'delayed-cluster-change', GH_TOKEN_PERMISSIONS_FILE: permWrite };
+    const head = PILOT_HEAD;
+    const LIVE = PILOT_LIVE;
     const ms = r => r.summary.merge_step || {};
     const refs = r => [...(ms(r).pr_refusals || []), ...(ms(r).lane_refusals || [])].join(' | ');
     const lockOf = (data, rv = '41') => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'upgrade-change-lock', namespace: 'upgrade-agent', resourceVersion: rv }, data });
@@ -1126,15 +1270,30 @@ process.exit(0);
     ok(ms(dr).lane_refusals?.some(x => /the token cannot merge: minted with checks:read, contents:read, pull_requests:read/.test(x)) && /token permissions: checks:read, contents:read, pull_requests:read/.test(dr.stderr), "dry-run with a read-only token: the verdict and the log name it", refs(dr));
 
     // live, everything clean: one merge call pinned to the head, no bypass flag; the lock stays held
-    const lv = await tick(baseWorld([4662]), LIVE);
+    const lv = await tick(pilotWorld(), LIVE);
     ok(lv.status === 0 && lv.merges.length === 1, 'live, clean: exactly one gh pr merge call', `exit ${lv.status} merges=${lv.merges.length} ${refs(lv)}`);
-    ok(JSON.stringify(lv.merges[0]?.argv) === JSON.stringify(['pr', 'merge', '4662', '--repo', 'thaynes43/haynes-ops', '--squash', '--match-head-commit', head]), 'the merge call is a squash merge pinned to the head SHA', JSON.stringify(lv.merges[0]?.argv));
+    ok(JSON.stringify(lv.merges[0]?.argv) === JSON.stringify(['pr', 'merge', String(PILOT_PR), '--repo', 'thaynes43/haynes-ops', '--squash', '--match-head-commit', head]), 'the merge call is a squash merge pinned to the head SHA', JSON.stringify(lv.merges[0]?.argv));
     ok(!lv.merges[0]?.argv.some(a => /^--(admin|auto|force|delete-branch)/.test(a)), 'the merge call carries no admin, auto, force or other flag');
     ok(ms(lv).verdict === 'merged' && ms(lv).merged?.merged === true && lv.summary.would_merge?.reason === 'LIVE: merge step merged', 'live: the verdict is merged, verified by a read', JSON.stringify(ms(lv)).slice(0, 400));
     const cmIdx = lv.calls.findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'create'), mIdx = lv.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
     ok(cmIdx >= 0 && cmIdx < mIdx && lv.calls.slice(cmIdx, mIdx).some(c => c.cmd === 'gh' && c.argv[1] === 'view' && c.argv.join(' ').includes('mergeStateStatus')), 'live: the lock is taken before the merge step reads the PR, and both come before the merge');
-    ok(lv.lock?.data?.holder && lv.lock.data.phase === 'merged-awaiting-verification' && Date.parse(lv.lock.data.expires_at) - Date.parse(NOW) === 14400e3 && lv.summary.change_lock?.outcome === 'held after merge (merged-awaiting-verification)', 'after a live merge the lock stays held (verification not built): phase merged-awaiting-verification, 4h lease', JSON.stringify(lv.lock?.data));
+    const chartRead = c => c.cmd === 'kubectl' &&
+      JSON.stringify(c.argv) === JSON.stringify(['get', SOURCE_KIND, '-n', 'fixture', '--field-selector', 'metadata.name=app-template', '-o', 'json']);
+    ok(lv.calls.filter(chartRead).length === 2 && lv.calls.slice(0, cmIdx).some(chartRead) && lv.calls.slice(cmIdx, mIdx).some(chartRead) &&
+      lv.summary.pilot.leaf?.chartSource?.revision === chartRevision,
+    'OP1246: the real-layout tick proves its inventory membership and the same source at selection and locked live preflight');
+    ok(lv.lock?.data?.holder && lv.lock.data.phase === 'merged-awaiting-verification' && Date.parse(lv.lock.data.expires_at) - Date.parse(NOW) === 14400e3 && lv.summary.change_lock?.outcome === 'held after merge (merged-awaiting-verification)', 'after a live merge the lock stays held through verification with a 4h lease', JSON.stringify(lv.lock?.data));
     ok(lv.summary.owed_work?.built === true && lv.summary.owed_work?.paused === false, 'OP753: the verifier and revert phase are built for the unpaused tick');
+    const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const reservedAt = lv.calls.findIndex(c => c.argv.includes('--field-manager=upgrade-night-history') && JSON.parse(JSON.parse(c.stdin).data.meta).pilot?.state === 'reserved');
+    const pilotCandidate = Verify.candidatesOf(doc, { practice: false }).list.find(c => c.pr === PILOT_PR);
+    const mergingAt = lv.calls.findIndex(c => c.argv[0] === 'replace' && JSON.parse(c.stdin).data.phase === 'merging');
+    ok(reservedAt >= 0 && reservedAt < mergingAt && mergingAt < mIdx && lv.atMerge?.data.pilot_reservation_at === doc.meta.pilot?.at &&
+      doc.meta.pilot?.state === 'merged' && pilotCandidate?.pilot?.app.key === 'internal_fixture-leaf' &&
+      pilotCandidate.pilot.image.to.digest === NEW_DIGEST, 'OP1236: the exact leaf, Gatus check and pin are journaled before the call and recovered for verification');
+    const replay = await tick({ ...pilotWorld(), historySeed: doc }, PILOT_LIVE);
+    ok(replay.merges.length === 0 && replay.lockWrites.length === 0 && /already used/.test(replay.summary.why_none),
+      'OP1236: durable replay blocks another attempt in the same local night with no lock present', JSON.stringify(replay.summary.pilot));
 
     // live refusals: each one leaves the merge call unmade and the lock released
     const refusedLive = async (name, world, extra, re, lockWritesWanted = 2) => {
@@ -1143,35 +1302,37 @@ process.exit(0);
       ok(r.lockWrites.length === lockWritesWanted && (lockWritesWanted !== 2 || r.lock?.data?.holder === ''), `live refuses: ${name}: lock ${lockWritesWanted === 2 ? 'taken and released' : lockWritesWanted ? 'take refused, nothing held' : 'never written'}`, `${r.lockWrites.length} lock writes, holder=${r.lock?.data?.holder}`);
       return r;
     };
-    const e = await refusedLive('an empty class allowlist', baseWorld([4662]), { UPGRADE_NIGHT_LIVE_CLASSES: '' }, /class delayed-cluster-change is not in the live allowlist \(UPGRADE_NIGHT_LIVE_CLASSES: empty\)/);
-    ok(/upgrade-night live: class allowlist: empty, so this tick merges nothing/.test(e.stderr), 'live with an empty allowlist logs that it merges nothing');
-    await refusedLive('a token that cannot write', baseWorld([4662]), { GH_TOKEN_PERMISSIONS_FILE: permRead }, /the token cannot merge: minted with checks:read, contents:read, pull_requests:read \(a merge needs contents:write and pull_requests:write\)/);
-    await refusedLive('unreadable token permissions', baseWorld([4662]), { GH_TOKEN_PERMISSIONS_FILE: join(tmp, 'absent') }, /unreadable: the token permissions/);
-    await refusedLive('a token wider than a merge needs', baseWorld([4662]), { GH_TOKEN_PERMISSIONS_FILE: permWide }, /the token is wider than the lane needs: administration:write/);
-    const wp = baseWorld([4662]); wp.mergeViews = { 4662: { statusCheckRollup: [...wp.prs[4662].statusCheckRollup, { __typename: 'StatusContext', context: 'ci/external', state: 'PENDING' }] } };
+    const e = await tick(pilotWorld(), { ...LIVE, UPGRADE_NIGHT_LIVE_CLASSES: '' });
+    ok(e.merges.length === 0 && e.lockWrites.length === 0 && /stateless-leaf class alone/.test(e.summary.why_none) &&
+      /upgrade-night live: class allowlist: empty, so this tick merges nothing/.test(e.stderr), 'live with an empty allowlist never chooses or locks');
+    for (const [name, file] of [['read-only', permRead], ['unreadable', join(tmp, 'absent')], ['overbroad', permWide]]) {
+      const r = await tick(pilotWorld(), { ...LIVE, GH_TOKEN_PERMISSIONS_FILE: file });
+      ok(r.merges.length === 0 && r.lockWrites.length === 0 && /rollback is unavailable/.test(r.summary.why_none), `the ${name} merge token blocks the pilot`);
+    }
+    const wp = pilotWorld(); wp.mergeViews = { [PILOT_PR]: { statusCheckRollup: [...wp.prs[PILOT_PR].statusCheckRollup, { __typename: 'StatusContext', context: 'ci/external', state: 'PENDING' }] } };
     await refusedLive('a pending commit status', wp, {}, /commit status ci\/external is pending \(PENDING\)/);
-    const wb = baseWorld([4662]); const f0 = fact(4662).files[0]; wb.mainNewest = { [f0]: [{ sha: 'c'.repeat(40), at: '2026-11-01T12:00:00Z' }] }; wb.contains = { ['c'.repeat(40)]: false };
+    const wb = pilotWorld(); const f0 = PILOT_PATH; wb.mainNewest = { [f0]: [{ sha: 'c'.repeat(40), at: '2026-11-01T12:00:00Z' }] }; wb.contains = { ['c'.repeat(40)]: false };
     await refusedLive("a head behind main by a commit that touches the PR's files", wb, {}, new RegExp(`head is behind main: ${f0.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')} changed by cccccccc at 2026-11-01T12:00:00Z, which the head ${head.slice(0, 8)} does not contain`));
-    const wc = baseWorld([4662]); wc.mainNewest = { [f0]: [{ sha: 'c'.repeat(40), at: '2026-11-01T12:00:00Z' }] }; wc.contains = { ['c'.repeat(40)]: true };
+    const wc = pilotWorld(); wc.mainNewest = { [f0]: [{ sha: 'c'.repeat(40), at: '2026-11-01T12:00:00Z' }] }; wc.contains = { ['c'.repeat(40)]: true };
     const okc = await tick(wc, LIVE);
     ok(okc.merges.length === 1 && !/behind main/.test(refs(okc)), 'a head that contains main\'s newest commit to its files is not behind');
-    const wv = baseWorld([4662]); wv.mergeViews = { 4662: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } };
+    const wv = pilotWorld(); wv.mergeViews = { [PILOT_PR]: { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' } };
     await refusedLive('a conflicting PR', wv, {}, /GitHub reads it CONFLICTING, not MERGEABLE/);
-    const wh = baseWorld([4662]); wh.mergeViews = { 4662: { headRefOid: 'd'.repeat(40) } };
+    const wh = pilotWorld(); wh.mergeViews = { [PILOT_PR]: { headRefOid: 'd'.repeat(40) } };
     await refusedLive('a head that moved after the tick chose it', wh, {}, /head moved: dddddddd is not the chosen head/);
-    const wf = baseWorld([4662]); wf.mergeViews = { 4662: 'FAIL' };
+    const wf = pilotWorld(); wf.mergeViews = { [PILOT_PR]: 'FAIL' };
     await refusedLive('an unreadable PR', wf, {}, /unreadable: the pull request \(gh pr view\)/);
     const held = lockOf({ holder: 'upgrade-night/other/1', phase: 'taken', purpose: 'merge step: #1', expires_at: '2026-11-02T07:05:00Z' });
-    const wl = baseWorld([4662]); wl.lock = held;
+    const wl = pilotWorld(); wl.lock = held;
     const rh = await refusedLive('a held lock', wl, {}, /the change lock is held by upgrade-night\/other\/1 \(taken: merge step: #1\) until 2026-11-02T07:05:00Z/, 0);
     ok(rh.lock?.data?.holder === 'upgrade-night/other/1' && rh.summary.change_lock?.outcome === 'not-taken', 'a held lock is left as it was');
-    const wlr = baseWorld([4662]); wlr.lockRead = true;
+    const wlr = pilotWorld(); wlr.lockRead = true;
     await refusedLive('an unreadable lock', wlr, {}, /unreadable: ConfigMap upgrade-agent\/upgrade-change-lock \(the read failed\)/, 0);
-    const wnx = baseWorld([4662]); wnx.lock = lockOf({ holder: 'someone', expires_at: 'soon' });
+    const wnx = pilotWorld(); wnx.lock = lockOf({ holder: 'someone', expires_at: 'soon' });
     await refusedLive('a held lock with no readable expiry', wnx, {}, /held by someone with no readable expires_at .*fail closed/, 0);
-    const wlw = baseWorld([4662]); wlw.lockWrite = true;
+    const wlw = pilotWorld(); wlw.lockWrite = true;
     await refusedLive('a lock write the API refuses', wlw, {}, /the change lock was not taken \(create refused: Error from server \(Forbidden\)/, 1);
-    const wpz = baseWorld([4662]); wpz.pauseOnReread = 'tom 02:01';
+    const wpz = pilotWorld(); wpz.pauseOnReread = 'tom 02:01';
     const rp = await refusedLive('a pause set during the tick', wpz, {}, /paused before the lock take: data\.pause is set/, 0);
     ok(rp.summary.change_lock?.why === 'paused (data.pause); no lock taken' && !JSON.stringify(rp.summary).includes('tom 02:01') &&
       !rp.stderr.includes('tom 02:01'), 'a pause set during the tick stops the lock take without copying its reason', JSON.stringify(rp.summary.change_lock));
@@ -1181,58 +1342,294 @@ process.exit(0);
     ok(rx.summary.change_lock?.before?.state === 'expired' && rx.summary.change_lock?.took_over_from === 'upgrade-night/crashed/2' && rx.summary.change_lock?.outcome === 'taken-and-released' && JSON.stringify(rx.lockWrites.map(x => x.argv[0])) === JSON.stringify(['replace', 'replace']) && rx.lock?.data?.holder === '', 'a lock whose lease expired is taken over (replace at its resourceVersion) and released', JSON.stringify(rx.summary.change_lock));
     ok(JSON.parse(rx.lockWrites[0].stdin).metadata.resourceVersion === '41', 'the take-over replace carries the resourceVersion it read');
     // a merge call that fails and leaves the PR open: lock released, verdict merge-failed
-    const wmf = baseWorld([4662]); wmf.mergeExit = true;
+    const wmf = pilotWorld(); wmf.mergeExit = true;
     const rmf = await tick(wmf, LIVE);
     ok(rmf.merges.length === 1 && ms(rmf).verdict === 'merge-failed' && rmf.lock?.data?.holder === '' && /exit 1: GraphQL: merge refused/.test(ms(rmf).merge_call), 'a failed merge call with the PR still open: merge-failed, lock released', `${ms(rmf).verdict} ${ms(rmf).merge_call} holder=${rmf.lock?.data?.holder}`);
     // no candidate: the lock is still exercised; live mode does not run the step on a blocked PR
     const wn = baseWorld([]);
     const rn = await tick(wn);
     ok(rn.summary.change_lock?.outcome === 'taken-and-released' && ms(rn).verdict === 'not-run' && rn.lock?.data?.last_purpose === 'dryrun exercise: no candidate', 'no candidate: the lock is still taken and released, the step not run', JSON.stringify(rn.summary.change_lock));
-    const wo = baseWorld([4662]); wo.mainCommits = { [f0]: [{ sha: 'e'.repeat(40), at: '2026-11-06T00:00:00Z' }] };
+    const wo = baseWorld([4662]); wo.mainCommits = { [fact(4662).files[0]]: [{ sha: 'e'.repeat(40), at: '2026-11-06T00:00:00Z' }] };
     const ro = await tick(wo);
     ok(ro.summary.would_merge === null && ms(ro).chosen === false && ms(ro).pr === 4662 && ms(ro).lane_refusals?.[0]?.startsWith('not chosen by the tick') && /checks predate main/.test(refs(ro)), 'dry-run with no PR chosen: the step runs on the nearest lane-A candidate and records why it is refused', refs(ro));
     const rol = await tick(wo, LIVE);
     ok(ms(rol).verdict === 'not-run' && rol.merges.length === 0, 'live with no PR chosen: the merge step does not run', JSON.stringify(ms(rol)));
   }
 
+  // OP1246: exercise the actual leaf gate with one mutation per sanitized shape.
+  {
+    const ksList = w => w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'];
+    const hrList = w => w.k8s['helmreleases.helm.toolkit.fluxcd.io'];
+    const owned = w => ksList(w).items.at(-1).status.inventory.entries;
+    const rendered = w => hrList(w).items.at(-1).status.inventory.entries;
+    const release = w => hrList(w).items.at(-1);
+    const ref = w => release(w).spec.chartRef;
+    const sources = w => w.k8s[`${SOURCE_KIND}@fixture`];
+    const source = w => sources(w).items[0];
+    const sourceEntry = w => owned(w).find(e => e.id === SOURCE_ID);
+    const removeSource = w => owned(w).splice(owned(w).indexOf(sourceEntry(w)), 1)[0];
+    const image = { repo: IMAGE, from: { tag: '1.2.3', digest: OLD_DIGEST }, to: { tag: '1.2.4', digest: NEW_DIGEST } };
+    const testLeaf = (w, read = () => sources(w)) => {
+      const rec = { cluster_effect: 'immediate', targets: [PILOT_PATH.split('/app/')[0]] };
+      const ks = ksList(w), hr = hrList(w);
+      const facts = { ks, hr, rs: w.k8s['replicationsources.volsync.backube'], ceph: w.k8s['cephclusters.ceph.rook.io'],
+        backups: w.k8s['backups.postgresql.cnpg.io'], schedules: w.k8s['scheduledbackups.postgresql.cnpg.io'],
+        controllers: Object.fromEntries(Object.values(M.CONTROLLERS).map(plural => [plural, w.k8s[`${plural}.apps`]])) };
+      return N.pilotLeaf(rec, M.settleScope(rec, ks, hr), facts, () => ({
+        pods: w.k8s['pods@fixture'], cronjobs: w.k8s.cronjobs, pvcs: w.k8s.persistentvolumeclaims,
+      }), rules, Verify, image, read);
+    };
+
+    const explicit = pilotWorld();
+    ref(explicit).namespace = 'fixture';
+    ok(testLeaf(explicit).chartSource?.revision === chartRevision, 'OP1246 accepts an explicit same-namespace chartRef');
+    const legacy = pilotWorld();
+    removeSource(legacy);
+    delete release(legacy).spec.chartRef;
+    ok(testLeaf(legacy, () => { throw new Error('unexpected chart read'); }).workload?.name === 'leaf',
+      'OP1246 preserves the inventory path without a local source');
+
+    for (const [name, mutate, reason] of [
+      ['extra chart source', w => owned(w).push({ id: SOURCE_ID.replace('app-template', 'another-chart') }), /supported namespaced objects/],
+      ['duplicate source entry', w => owned(w).push({ ...sourceEntry(w) }), /without duplicates/],
+      ['duplicate Helm entry', w => rendered(w).push({ ...rendered(w)[0] }), /without duplicates/],
+      ['duplicate entry across inventories', w => rendered(w).push({ ...owned(w)[1] }), /without duplicates/],
+      ['cross-namespace source entry', w => { sourceEntry(w).id = SOURCE_ID.replace(/^fixture_/, 'elsewhere_'); }, /supported namespaced objects/],
+      ['wrong source entry group', w => { sourceEntry(w).id = SOURCE_ID.replace('source.toolkit.fluxcd.io', 'example.invalid'); }, /supported namespaced objects/],
+      ['source inventoried only by the neighbor', w => { removeSource(w); }, /inventoried by the leaf Kustomization/],
+      ['source inventoried by Helm', w => rendered(w).push(removeSource(w)), /inventoried by the leaf Kustomization/],
+      ['release absent from the Flux inventory', w => owned(w).shift(), /inventoried by the leaf Kustomization/],
+      ['release labeled for another Kustomization', w => { release(w).metadata.labels = flux('neighbor', 'fixture'); }, /inventoried by the leaf Kustomization/],
+      ['missing chartRef', w => { delete release(w).spec.chartRef; }, /match its HelmRelease chartRef/],
+      ['chartRef name mismatch', w => { ref(w).name = 'another-chart'; }, /match its HelmRelease chartRef/],
+      ['chartRef kind mismatch', w => { ref(w).kind = 'HelmChart'; }, /match its HelmRelease chartRef/],
+      ['cross-namespace chartRef', w => { ref(w).namespace = 'elsewhere'; }, /match its HelmRelease chartRef/],
+      ['both chart and chartRef', w => { release(w).spec.chart = { spec: { chart: 'another' } }; }, /match its HelmRelease chartRef/],
+      ['live source in another namespace', w => { source(w).metadata.namespace = 'elsewhere'; }, /expected chart/],
+      ['live source with wrong API group', w => { source(w).apiVersion = 'example.invalid/v1'; }, /expected chart/],
+      ['multiple source matches', w => sources(w).items.push({ ...source(w) }), /source is unreadable/],
+      ['source missing from the API', w => { sources(w).items = []; }, /source is unreadable/],
+      ['unreadable source API', w => { w.k8s[`${SOURCE_KIND}@fixture`] = null; }, /source is unreadable/],
+      ['lookalike source URL', w => { source(w).spec.url = 'oci://example.invalid/helm/app-template'; }, /expected chart/],
+      ['source generation not observed', w => { source(w).metadata.generation++; }, /unsettled/],
+      ['unknown source revision', w => { delete source(w).status.artifact; }, /source is unreadable/],
+      ['wrong group on a core object', w => rendered(w).push({ id: 'fixture_other_example.invalid_Service' }), /supported namespaced objects/],
+      ['wrong group on Ingress', w => rendered(w).push({ id: 'fixture_other_example.invalid_Ingress' }), /supported namespaced objects/],
+      ['wrong group on Deployment', w => rendered(w).push({ id: 'fixture_other_example.invalid_Deployment' }), /supported namespaced objects/],
+      ['wrong group on HelmRelease', w => owned(w).push({ id: 'fixture_other_example.invalid_HelmRelease' }), /supported namespaced objects/],
+      ['wrong namespace on another resource', w => rendered(w).push({ id: 'elsewhere_other__Service' }), /supported namespaced objects/],
+      ['arbitrary custom resource', w => owned(w).push({ id: 'fixture_other_example.invalid_Widget' }), /supported namespaced objects/],
+      ['CRD', w => owned(w).push({ id: '_widgets.example.invalid_apiextensions.k8s.io_CustomResourceDefinition' }), /supported namespaced objects/],
+      ['unsupported workload', w => rendered(w).push({ id: 'fixture_other_apps_StatefulSet' }), /supported namespaced objects/],
+      ['malformed inventory entry', w => rendered(w).push({ id: 'malformed' }), /inventories must be complete/],
+    ]) {
+      const w = pilotWorld();
+      mutate(w);
+      const result = testLeaf(w);
+      ok(reason.test(result.why), `OP1246 rejects ${name}`, JSON.stringify(result));
+    }
+
+    const w = pilotWorld();
+    w.pilotChartOnRecheck = structuredClone(sources(w));
+    w.pilotChartOnRecheck.items[0].status.artifact.revision = `5.4.0@sha256:${'5'.repeat(64)}`;
+    const changed = await tick(w, PILOT_LIVE);
+    ok(changed.summary.pilot.leaf?.chartSource?.revision === chartRevision && changed.merges.length === 0 &&
+      changed.summary.merge_step?.lane_refusals.some(b => /leaf identity changed/.test(b)) && changed.lock?.data?.holder === '',
+    'OP1246 refuses a changed chart artifact at the locked preflight', JSON.stringify(changed.summary.merge_step));
+  }
+
+  // OP1236: each ordinary-route refusal stands on its own against the same
+  // otherwise healthy fixture used by the live stub run.
+  {
+    const ksOf = w => w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items.at(-1);
+    const hrOf = w => w.k8s['helmreleases.helm.toolkit.fluxcd.io'].items.at(-1);
+    const dOf = w => w.k8s['deployments.apps'].items.at(-1);
+    const changeView = (w, p) => Object.assign(w.prs[PILOT_PR], p);
+    const matrix = [
+      ['missing pin PR', null, { UPGRADE_NIGHT_PILOT_PR: '' }, /explicit pilot/],
+      ['missing pin SHA', null, { UPGRADE_NIGHT_PILOT_HEAD: '' }, /explicit pilot/],
+      ['short SHA', null, { UPGRADE_NIGHT_PILOT_HEAD: PILOT_HEAD.slice(0, 8) }, /explicit pilot/],
+      ['moved selected head', null, { UPGRADE_NIGHT_PILOT_HEAD: 'a'.repeat(40) }, /head is unavailable or moved/],
+      ['broad class', null, { UPGRADE_NIGHT_LIVE_CLASSES: 'cluster-change' }, /class alone/],
+      ['broad class alongside pilot', null, { UPGRADE_NIGHT_LIVE_CLASSES: 'stateless-leaf cluster-change' }, /class alone/],
+      ['major', w => changeView(w, { labels: [{ name: 'type/major' }] }), {}, /major/],
+      ['extra PR commit before the pin', w => { w.prs[PILOT_PR].commits.unshift({ oid: 'e'.repeat(40), authors: [{ login: 'renovate[bot]' }] }); }, {}, /exactly one commit/],
+      ['shared', w => changeView(w, { files: [{ path: 'kubernetes/shared/components/arc/dind/dind.yaml' }] }), {}, /not name one private leaf|EXCLUDED/],
+      ['shared app-template edit with the image pin', w => changeView(w, { changedFiles: 2, files: [
+        { path: PILOT_PATH }, { path: 'kubernetes/shared/components/common/repos/app-template/ocirepository.yaml' },
+      ] }), {}, /not name one private leaf|EXCLUDED|has durable state/],
+      ['chartRef changed in the image-pin commit', w => {
+        const file = w.commitFiles[PILOT_HEAD].files[0];
+        file.additions++; file.deletions++;
+        file.patch += '\n-    name: another-chart\n+    name: app-template';
+      }, {}, /edit only one third-party tag/],
+      ['multi-target', w => changeView(w, { files: [{ path: PILOT_PATH }, { path: 'kubernetes/main/apps/fixture/another/app/helmrelease.yaml' }], changedFiles: 2 }), {}, /not name one private leaf/],
+      ['own image', w => changeView(w, { files: [{ path: 'scripts/audio-authoring/Dockerfile' }] }), {}, /not name one private leaf|checks-incomplete/],
+      ['no previous digest', w => { w.commitFiles[PILOT_HEAD].files[0].patch = w.commitFiles[PILOT_HEAD].files[0].patch.replace(`@${OLD_DIGEST}`, ''); }, {}, /digest pin/],
+      ['untied repository', w => { w.commitFiles[PILOT_HEAD].files[0].patch = w.commitFiles[PILOT_HEAD].files[0].patch.replace(IMAGE, 'ghcr.io/fixture/other'); }, {}, /digest pin/],
+      ['stale checks', w => { w.prs[PILOT_PR].statusCheckRollup.forEach(c => { c.completedAt = '2026-10-20T06:40:00Z'; }); }, {}, /checks older/],
+      ['bad check timestamp', w => { w.prs[PILOT_PR].statusCheckRollup[0].completedAt = null; }, {}, /missing or stale checks/],
+      ['no Gatus series', w => { w.pilotGatus = health(); }, {}, /Gatus series/],
+      ['stale Gatus success', w => { w.pilotGatus = health(healthRow('1', 301)); }, {}, /no fresh passing sample/],
+      ['red Gatus', w => { w.pilotGatus = health(healthRow('0')); }, {}, /no fresh passing sample/],
+      ['two Gatus identities', w => { w.pilotGatus = health(healthRow(), healthRow('1', 60, 'external')); }, {}, /unambiguous Gatus/],
+      ['duplicate Gatus series', w => { w.pilotGatus = health(healthRow(), healthRow()); }, {}, /unambiguous Gatus/],
+      ['no mapped endpoint', w => { ksOf(w).status.inventory.entries.pop(); }, {}, /exactly one readable Gatus endpoint/],
+      ['no Flux inventory', w => { delete ksOf(w).status.inventory; }, {}, /inventories must be complete/],
+      ['no Helm inventory', w => { delete hrOf(w).status.inventory; }, {}, /inventories must be complete/],
+      ['unreadable PVC list', w => { w.k8s.persistentvolumeclaims = 'FAIL'; }, {}, /persistentvolumeclaims|volume claims/],
+      ['unreadable controller list', w => { w.k8s['daemonsets.apps'] = 'FAIL'; }, {}, /daemonsets|workload or storage lists/],
+      ['Ceph incident', w => { w.k8s['cephclusters.ceph.rook.io'].items[0].status.ceph.health = 'HEALTH_WARN'; }, {}, /Ceph is not proved healthy/],
+      ['PVC on the Deployment', w => { dOf(w).spec.template.spec.volumes = [{ name: 'data', persistentVolumeClaim: { claimName: 'data' } }]; }, {}, /durable state/],
+      ['uncovered external storage', w => { dOf(w).spec.template.spec.volumes = [{ name: 'data', nfs: { server: 'fixture', path: '/data' } }]; }, {}, /unverifiable storage/],
+      ['two workloads', w => { hrOf(w).status.inventory.entries.push({ id: 'fixture_second_apps_Deployment' }); }, {}, /exactly one Deployment/],
+      ['another Flux object depends on the leaf', w => { w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items[0].spec.dependsOn = [{ namespace: 'fixture', name: 'leaf' }]; }, {}, /without downstream/],
+      ['suspended night CronJob', w => { w.k8s['cronjobs@upgrade-agent'].items[0].spec.suspend = true; }, {}, /CronJob is suspended/],
+      ['unreadable night CronJob', w => { w.k8s['cronjobs@upgrade-agent'] = 'FAIL'; }, {}, /controller state is unreadable/],
+      ['unreadable history', w => { w.historyHiddenOnRead = true; }, {}, /history (?:is )?unreadable/],
+      ['verifier history read failed after replay succeeded', w => { w.historyFailsAtRead = 2; }, {}, /rollback is unavailable/],
+      ['unreadable claim', w => { w.claimUnreadable = true; }, {}, /rollback claim backend is unreadable/],
+      ['malformed claim', w => { w.k8s.configmaps.items.push({ metadata: { name: 'upgrade-remediation-state', resourceVersion: '18' },
+        data: { aaaaaaaaaaaa: '{broken' } }); }, {}, /rollback claim backend is unreadable/],
+      ['denied claim update', w => { w.claimUnauthorized = true; }, {}, /cannot prove it can write the rollback claim/],
+      ['existing revert PR', w => { w.revertApi[PILOT_REVERT_PULLS] = [{ number: 60234, state: 'closed' }]; }, {}, /revert PR destination is occupied/],
+      ['existing revert branch', w => { w.revertApi[PILOT_REVERT_REFS] = [{ ref: `refs/heads/night/revert-${PILOT_PR}` }]; }, {}, /revert branch destination is occupied/],
+      ['unreadable revert namespace', w => { w.revertApi[PILOT_REVERT_REFS] = null; }, {}, /revert branch destination is occupied or unreadable/],
+    ];
+    for (const [name, mutate, extra, reason] of matrix) {
+      const w = pilotWorld(); mutate?.(w);
+      const r = await tick(w, { ...PILOT_LIVE, ...extra });
+      ok(r.merges.length === 0 && r.lockWrites.length === 0 && r.summary.pilot?.blockers.some(b => reason.test(b)),
+        `OP1236 rejects ${name} before taking the lock`, JSON.stringify(r.summary.pilot));
+    }
+    for (const [name, change, reason] of [
+      ['explicit hold at the pinned head', r => { r.night.manual_holds[PILOT_PR] = PILOT_HEAD; }, /manual hold/],
+      ['explicit hold after the head moved', r => { r.night.manual_holds[PILOT_PR] = 'a'.repeat(40); }, /hold remains/],
+      ['verdict writes disabled', r => { r.night.verify.write_history_events = false; }, /rollback is unavailable/],
+      ['claim writes disabled', r => { r.night.claim.write = false; }, /rollback is unavailable/],
+    ]) {
+      const r = structuredClone(PILOT_RULES); change(r);
+      const path = join(tmp, 'pilot-gate-rules.json'); writeFileSync(path, JSON.stringify(r));
+      const t = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_RULES: path });
+      ok(t.merges.length === 0 && t.lockWrites.length === 0 && reason.test(t.summary.why_none), `OP1236 rejects ${name}`, JSON.stringify(t.summary.pilot));
+    }
+    const late = await tick({ ...pilotWorld(), pilotHeadMovesOnRecheck: 'a'.repeat(40) }, PILOT_LIVE);
+    ok(late.merges.length === 0 && late.summary.merge_step?.lane_refusals.some(b => /head is unavailable or moved/.test(b)) &&
+      late.lock?.data?.holder === '', 'OP1236 refuses a move after selection and the first exact-head merge read', JSON.stringify(late.summary.merge_step));
+    const race = await tick({ ...pilotWorld(), historyConflict: true }, PILOT_LIVE);
+    ok(race.merges.length === 0 && race.summary.merge_step?.lane_refusals.some(b => /reservation could not be written/.test(b)),
+      'OP1236 refuses a merge after a lost history CAS', JSON.stringify(race.summary.merge_step));
+    const paused = await tick({ ...pilotWorld(), pauseAfterPilotReserve: true }, PILOT_LIVE);
+    ok(paused.merges.length === 0 && paused.summary.merge_step?.pr_refusals.some(b => /paused at the merge call/.test(b)) &&
+      History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc.meta.pilot?.state === 'no-merge',
+    'OP1236 pauses an ordinary merge after reservation and keeps the spent slot', JSON.stringify(paused.summary.merge_step));
+    const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: join(RES, 'upgrade-rules.json') });
+    ok(rehearsal.merges.length === 0 && rehearsal.summary.pilot.app?.key === 'internal_fixture-leaf' &&
+      rehearsal.summary.pilot.blockers.some(b => /rollback is unavailable/.test(b)) && rehearsal.summary.would_merge?.pr === PILOT_PR,
+      'OP1236 dry-run reports leaf and Gatus evidence along with its live blockers and legacy class result', JSON.stringify(rehearsal.summary.pilot));
+  }
+
+  // OP1245: reproduce abandoned pilot attempts with a fake clock and API.
+  {
+    const historyNow = () => History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const ready = { id: `PR_fixture_${PILOT_PR}`, number: PILOT_PR, state: 'OPEN', merged: false, mergedAt: null,
+      baseRefName: 'main', headRefOid: PILOT_HEAD, repository: { nameWithOwner: M.REPO }, headRepository: { nameWithOwner: M.REPO },
+      autoMergeRequest: null, isInMergeQueue: false, mergeQueueEntry: null };
+    const later = ms => new Date(T(NOW) + ms).toISOString();
+    const crashed = await tick({ ...pilotWorld(), killBeforePilotReserve: true }, PILOT_LIVE);
+    const preCall = historyNow();
+    ok(crashed.status === null && crashed.merges.length === 0 && crashed.lock?.data.phase === 'taken' && !preCall.meta.pilot,
+      'OP1245 worker death before reservation leaves only the short pre-call lease and no GitHub merge');
+    const afterLease = 601e3;
+    const retryWorld = { ...pilotWorld(), lock: crashed.lock, historySeed: preCall, pilotMergedAt: later(afterLease),
+      pilotGatus: health(healthRow('1', 30 - afterLease / 1000)) };
+    const orphan = structuredClone(retryWorld);
+    orphan.lock.data.phase = 'merging';
+    const noProof = await tick(orphan, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
+    ok(noProof.merges.length === 0 && noProof.lockWrites.length === 0 && /needs a proved outcome/.test(noProof.summary.change_lock.why),
+      'OP1245 an expired legacy merging lease without matching proof cannot be taken over on absence alone');
+    const retry = await tick(retryWorld, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
+    ok(retry.merges.length === 1 && retry.summary.change_lock.took_over_phase === 'taken' && historyNow().meta.pilot?.state === 'merged',
+      'OP1245 the expired pre-call lease can be taken over because no slot was reserved and no merge could have started');
+
+    const lost = await tick({ ...pilotWorld(), mergeKilled: true }, PILOT_LIVE);
+    const reserved = historyNow();
+    const sameWorld = { ...pilotWorld(), lock: lost.lock, historySeed: reserved, pilotQueue: ready };
+    const afterDeadline = later(480e3);
+    const reconciled = await tick(sameWorld, { ...PILOT_LIVE, FAKE_NOW: afterDeadline });
+    const noMerge = historyNow();
+    ok(lost.summary.merge_step.verdict === 'merge-unknown' && reconciled.merges.length === 0 && reconciled.lockWrites.length === 0 &&
+      noMerge.meta.pilot?.state === 'no-merge' && reconciled.summary.history?.write === 'written',
+    'OP1245 a later tick records the exact unmerged result at the ledger version while preserving the lock');
+    const sameNight = await tick({ ...sameWorld, historySeed: noMerge }, { ...PILOT_LIVE, FAKE_NOW: afterDeadline });
+    ok(sameNight.merges.length === 0 && sameNight.lockWrites.length === 0 && /already used/.test(sameNight.summary.why_none),
+      'OP1245 reconciliation cannot reopen the local night slot');
+
+    // Place the abandoned attempt on the previous local night, while the candidate's
+    // current health and checks stay fresh at this tick's wall clock.
+    const priorWorld = { ...pilotWorld(), lock: structuredClone(lost.lock), historySeed: structuredClone(reserved) };
+    const older = at => new Date(T(at) - 86400e3).toISOString();
+    const priorSlot = priorWorld.historySeed.meta.pilot;
+    for (const key of ['at', 'deadline']) priorSlot[key] = older(priorSlot[key]);
+    priorWorld.historySeed.items[priorSlot.item].pilot.app.sample_at -= 86400e3;
+    for (const key of ['taken_at', 'expires_at', 'merge_started_at', 'merged_at', 'pilot_reservation_at']) {
+      priorWorld.lock.data[key] = older(priorWorld.lock.data[key]);
+    }
+    const denied = await tick(priorWorld, PILOT_LIVE);
+    ok(denied.merges.length === 0 && denied.lockWrites.length === 0 && historyNow().meta.pilot?.state === 'reserved',
+      'OP1245 a denied queue read leaves the previous night slot and expired unknown lock held');
+    const proved = await tick({ ...priorWorld, pilotQueue: ready }, PILOT_LIVE);
+    const provedDoc = historyNow();
+    ok(proved.merges.length === 0 && provedDoc.meta.pilot?.state === 'no-merge',
+      'OP1245 exact unmerged proof becomes durable before a later tick can attempt a merge');
+    const nextNight = await tick({ ...priorWorld, historySeed: provedDoc }, PILOT_LIVE);
+    ok(nextNight.merges.length === 1 && nextNight.summary.change_lock.took_over_phase === 'merge-unknown',
+      'OP1245 on the next night a matching durable outcome permits takeover of the expired unknown lock');
+    const mismatched = structuredClone(priorWorld);
+    mismatched.lock.data.pilot_reservation_at = older(priorSlot.at);
+    const unmatched = await tick({ ...mismatched, historySeed: provedDoc }, PILOT_LIVE);
+    ok(unmatched.merges.length === 0 && unmatched.lockWrites.length === 0 && /needs a proved outcome/.test(unmatched.summary.change_lock.why),
+      'OP1245 the same PR and SHA on an unrelated reservation cannot release the expired lock');
+  }
+
   // ── the independent review of PR 4827: each guard has a test that fails without it ──
   {
     const permWrite = join(tmp, 'perm-write.json');
-    const head = fact(4662).head_sha;
-    const LIVE = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: 'delayed-cluster-change', GH_TOKEN_PERMISSIONS_FILE: permWrite };
+    const head = PILOT_HEAD;
+    const LIVE = PILOT_LIVE;
     const ms = r => r.summary.merge_step || {};
     const refs = r => [...(ms(r).pr_refusals || []), ...(ms(r).lane_refusals || [])].join(' | ');
     // finding 1: a pause set after the lock take (here from the second read on) stops the merge
-    const w1 = baseWorld([4662]); w1.pauseFromRead = 2; w1.pauseFromReadValue = 'tom 02:03';
+    const w1 = pilotWorld(); w1.pauseFromRead = 2; w1.pauseFromReadValue = 'tom 02:03';
     const r1 = await tick(w1, LIVE);
     ok(r1.merges.length === 0 && /paused just before the merge call: data\.pause is set/.test(refs(r1)) && r1.lock?.data?.holder === '' && r1.lockWrites.length === 2, 'finding 1: a pause set after the lock take stops the merge (re-read just before the call); lock released', `merges=${r1.merges.length} ${refs(r1)}`);
-    const w1u = baseWorld([4662]); w1u.pauseFailFromRead = 2;
+    const w1u = pilotWorld(); w1u.pauseFailFromRead = 2;
     const r1u = await tick(w1u, LIVE);
     ok(r1u.merges.length === 0 && /unreadable: data\.pause on upgrade-lane-state \(just before the merge call\)/.test(refs(r1u)), 'finding 1: a pause that cannot be read just before the call refuses', refs(r1u));
-    const last = baseWorld([4662]); last.pauseFromRead = 3; last.pauseFromReadValue = 'set after the merging lock write';
+    const last = pilotWorld(); last.pauseFromRead = 4; last.pauseFromReadValue = 'set after the merging lock write';
     const lastResult = await tick(last, LIVE);
     ok(lastResult.merges.length === 0 && lastResult.ghWrites.length === 0 && /paused at the merge call/.test(refs(lastResult)) &&
       lastResult.lock?.data?.holder === '' && lastResult.lockWrites.some(c => JSON.parse(c.stdin).data.phase === 'merging'),
     'OP754: pause after the final shepherd read prevents the call and releases the merging lock', refs(lastResult));
     // finding 8: the window, through the tick (the tick's own gate)
-    const r8 = await tick(baseWorld([4662]), { ...LIVE, FAKE_NOW: '2026-11-02T10:00:00Z' });
-    ok(r8.status === 0 && r8.merges.length === 0 && /outside the merge window \(01:30-04:45 America\/New_York, now 05:00\)/.test(r8.rec(4662).gates?.blockers?.join(' ') || '') && ms(r8).verdict === 'not-run', 'finding 8: live, a perfect PR outside the merge window (05:00 New York) is not merged', `${JSON.stringify(r8.rec(4662).gates?.blockers)} ${ms(r8).verdict}`);
+    const r8 = await tick(pilotWorld(), { ...LIVE, FAKE_NOW: '2026-11-02T10:00:00Z' });
+    ok(r8.status === 0 && r8.merges.length === 0 && /outside the merge window \(01:30-04:45 America\/New_York, now 05:00\)/.test(r8.rec(PILOT_PR).gates?.blockers?.join(' ') || '') && ms(r8).verdict === 'not-run', 'finding 8: live, a perfect PR outside the merge window (05:00 New York) is not merged', `${JSON.stringify(r8.rec(PILOT_PR).gates?.blockers)} ${ms(r8).verdict}`);
     // finding 3: the post-merge lease is written before the call
-    const r3 = await tick(baseWorld([4662]), LIVE);
+    const r3 = await tick(pilotWorld(), LIVE);
     ok(r3.merges.length === 1 && r3.atMerge?.data?.phase === 'merging' && Date.parse(r3.atMerge.data.expires_at) - Date.parse(NOW) === 14400e3 && r3.atMerge.data.holder === r3.summary.change_lock?.holder, 'finding 3: at the moment of the merge call the lock already holds phase merging with the 4h lease', JSON.stringify(r3.atMerge?.data));
-    const w3 = baseWorld([4662]); w3.mergeKilled = true;
+    const w3 = pilotWorld(); w3.mergeKilled = true;
     const r3k = await tick(w3, LIVE);
     ok(r3k.merges.length === 1 && ms(r3k).verdict === 'merge-unknown' && /exit null: no exit status \(SIGKILL\)/.test(ms(r3k).merge_call) && r3k.lock?.data?.holder && r3k.lock.data.phase === 'merge-unknown' && Date.parse(r3k.lock.data.expires_at) - Date.parse(NOW) === 14400e3, 'finding 3: a merge call with no exit status (killed) is merge-unknown and keeps the 4h hold, though the PR reads OPEN', `${ms(r3k).verdict} ${ms(r3k).merge_call} ${JSON.stringify(r3k.lock?.data)}`);
     // finding 5: identity, through the tick
-    const w5 = baseWorld([4662]); w5.mergeViews = { 4662: { author: { login: 'app/renovate', is_bot: false } } };
+    const w5 = pilotWorld(); w5.mergeViews = { [PILOT_PR]: { author: { login: 'app/renovate', is_bot: false } } };
     ok(/opened by app\/renovate \(is_bot false\), not the Renovate app/.test(refs(await tick(w5, LIVE))), 'finding 5: a PR author that is not a bot is refused');
-    const w5b = baseWorld([4662]); w5b.mergeViews = { 4662: { isCrossRepository: true } };
+    const w5b = pilotWorld(); w5b.mergeViews = { [PILOT_PR]: { isCrossRepository: true } };
     ok(/a pull request from another repository/.test(refs(await tick(w5b, LIVE))), 'finding 5: a cross-repository PR is refused');
-    const w5c = baseWorld([4662]); w5c.restCommits = { 4662: [{ sha: head, author: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, committer: { login: 'thaynes43', type: 'User', id: 1 }, commit: { verification: { verified: false, reason: 'unsigned' } } }] };
+    const w5c = pilotWorld(); w5c.restCommits = { [PILOT_PR]: [{ sha: head, author: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, committer: { login: 'thaynes43', type: 'User', id: 1 }, commit: { verification: { verified: false, reason: 'unsigned' } } }] };
     const r5c = await tick(w5c, LIVE);
     ok(r5c.merges.length === 0 && new RegExp(`commit ${head.slice(0, 8)} is not the Renovate app's \\(author renovate\\[bot\\]/Bot/29139614, committer thaynes43, signature unsigned\\)`).test(refs(r5c)), 'finding 5: a commit Renovate did not commit and sign through GitHub is refused', refs(r5c));
     // finding 6: live mode refuses a pinned clock
-    const r6 = await tick(baseWorld([4662]), LIVE, ['--write-state'], { keepNow: true });
+    const r6 = await tick(pilotWorld(), LIVE, ['--write-state'], { keepNow: true });
     ok(r6.status === 3 && /REFUSED: UPGRADE_NIGHT_NOW is set \(a test clock\) in live mode/.test(r6.stderr) && r6.calls.length === 0, 'finding 6: live mode with UPGRADE_NIGHT_NOW set exits 3 before any command', `exit ${r6.status} ${r6.calls.length} calls`);
   }
 
@@ -1276,7 +1673,7 @@ process.exit(0);
   }
 
   // OP754: exercise the shipped entry point with a stateful candidate and then
-  // with the scope and history that its write and merge actually left behind.
+  // replay a declaration and verification debt left by the previously installed lane.
   {
     const pr = 4477;
     const head = fact(pr).head_sha;
@@ -1291,21 +1688,25 @@ process.exit(0);
     w.k8s['deployments.apps'].items.push({ metadata: { namespace: 'media', name: 'plex-hw-canary', generation: 1 },
       spec: { replicas: 1 }, status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1, availableReplicas: 1 } });
     w.k8s.configmaps.items.push(state({}));
-    const declared = await tick(w, live);
-    const writeAt = declared.calls.findIndex(c => c.argv.includes('--field-manager=upgrade-night-activity'));
-    const callAt = declared.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
-    const a = writeAt >= 0 ? JSON.parse(JSON.parse(declared.calls[writeAt].stdin).data.activity) : null;
+    const stateful = await tick(w, live);
     const act = r => r.writes.filter(c => c.argv.includes('--field-manager=upgrade-night-activity')).map(c => JSON.parse(JSON.parse(c.stdin).data.activity));
-    ok(declared.status === 0 && declared.rec(pr).backup?.stateful && writeAt >= 0 && callAt > writeAt &&
-      declared.merges.length === 1 && a?.pr === pr && a.head === head && a.until - a.started_at === 14400 &&
-      a.scope.join() === 'Deployment/media/plex-hw-canary,Kustomization/kube-system/node-out-of-service,Kustomization/media/plex-hw-canary' &&
-      declared.summary.activity?.head === head, 'OP754: declare exact stateful scope durably before the merge and keep it after the call',
-    JSON.stringify({ blockers: blk(declared, pr), activity: a, order: [writeAt, callAt], verdict: declared.summary.merge_step }).slice(0, 1400));
-    const ledgerApply = declared.calls.find(c => c.argv.includes('--field-manager=upgrade-night-ledger'));
-    ok(declared.summary.pr_records?.written && ledgerApply && JSON.parse(ledgerApply.stdin).metadata.resourceVersion === '9',
-      'OP754: the activity write advances the routine PR ledger precondition by its own CAS write', JSON.stringify(declared.summary.pr_records));
+    ok(stateful.status === 0 && stateful.rec(pr).backup?.stateful && !stateful.merges.length && !act(stateful).length,
+      'OP1236: a stateful class cannot declare or start an ordinary live merge', JSON.stringify(stateful.summary.pilot));
 
-    const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const laneItem = History.laneItem(w.prs[pr], M.REPO, rules, PRIOR_AT);
+    const doc = History.emptyDoc();
+    const commit = 'f'.repeat(40);
+    const carrier = { repo: M.REPO, pr, head };
+    const actor = { kind: 'lane' };
+    const event = (type, from, to, fields = {}) => History.makeEvent({ item_id: laneItem.id, type, from, to, at: PRIOR_AT,
+      actor, recorded_by: 'lane', carrier, ...fields });
+    doc.items[laneItem.id] = laneItem.desc;
+    doc.events.push(event('observed', null, 'needed', { lane: 'A-night', class: 'cluster-change', reason: 'legacy stateful fixture' }),
+      event('merge-attempted', 'needed', 'in_progress', { at: NOW, lane: 'A-night', attempt: 1 }),
+      event('merged', 'in_progress', 'merged_unverified', { at: NOW, attempt: 1, evidence: { merge_commit: commit } }));
+    const a = { schema: 'haynes.upgrade-night-activity/v1', action: 'upgrade', pr, head, original_merge: null,
+      started_at: T(NOW) / 1000, until: T(NOW) / 1000 + 14400,
+      scope: ['Deployment/media/plex-hw-canary', 'Kustomization/media/plex-hw-canary'] };
     const candidate = Verify.candidatesOf(doc, { practice: false }).list.find(c => c.pr === pr);
     if (a && candidate) {
       const owed = baseWorld([4662]);
@@ -1349,17 +1750,19 @@ process.exit(0);
       ok(expired.status === 0 && act(expired).length === 1 && act(expired)[0] === null && expired.summary.activity === null &&
         N.readActivity(JSON.stringify(a), (a.until - 1) * 1000)?.pr === pr && N.readActivity(JSON.stringify(a), a.until * 1000) === null,
       'OP754: expiry removes an abandoned declaration even while history still owes work', JSON.stringify(expired.summary.activity));
-    } else ok(false, 'OP754: the merge created durable verification debt for the declared head');
-
-    const refused = await tick({ ...w, failActivity: true }, live);
-    ok(refused.status === 2 && refused.merges.length === 0 && refused.ghWrites.length === 0 &&
-      /scoped activity could not be written/.test(refused.summary.merge_step?.why || ''),
-    'OP754: failure to declare holds the stateful merge and fails the Job', JSON.stringify(refused.summary.merge_step));
-    const intervening = await tick({ ...w, externalStateBeforeActivity: true }, live);
-    ok(intervening.status === 0 && intervening.merges.length === 1 && intervening.ghWrites.length === 0 &&
-      /another writer changed the lane state/.test(intervening.summary.pr_records?.why_not || '') &&
-      !intervening.writes.some(c => c.argv.includes('--field-manager=upgrade-night-ledger')),
-    'OP754: a foreign state write before declaration invalidates the initial routine PR snapshot', JSON.stringify(intervening.summary.pr_records));
+      const cleanup = baseWorld([4477]);
+      cleanup.historySeed = closed;
+      cleanup.k8s.configmaps.items.push(state({ activity: JSON.stringify(a) }));
+      const cleaned = await tick(cleanup, { ...live, FAKE_NOW: '2026-11-02T07:30:00Z' });
+      const ledgerApply = cleaned.calls.find(c => c.argv.includes('--field-manager=upgrade-night-ledger'));
+      ok(act(cleaned)[0] === null && ledgerApply && JSON.parse(ledgerApply.stdin).metadata.resourceVersion === '9',
+        'OP754: successful activity CAS cleanup advances its own routine PR ledger precondition');
+      const intervening = await tick({ ...cleanup, externalActivityCleanup: true }, { ...live, FAKE_NOW: '2026-11-02T07:30:00Z' });
+      ok(intervening.status === 2 && intervening.ghWrites.length === 0 &&
+        /activity state write failed/.test(intervening.summary.pr_records?.why_not || '') &&
+        !intervening.writes.some(c => c.argv.includes('--field-manager=upgrade-night-ledger')),
+      'OP754: a foreign write before activity cleanup invalidates the initial routine PR snapshot', JSON.stringify(intervening.summary.pr_records));
+    } else ok(false, 'OP754: the legacy stateful merge fixture retains durable verification debt');
     const dry = await tick(w, { ...live, UPGRADE_NIGHT_MODE: 'dryrun' });
     ok(dry.status === 0 && dry.merges.length === 0 && act(dry).length === 0 && dry.summary.activity === null,
       'OP754: a stateful dry-run does not declare or merge', JSON.stringify(dry.summary.merge_step));
@@ -1419,19 +1822,15 @@ process.exit(0);
     const wq = baseWorld([4477]); wq.k8s['helmreleases.helm.toolkit.fluxcd.io'].items[0].status = { observedGeneration: 1, conditions: [{ type: 'Ready', status: 'Unknown', reason: 'Progressing' }] };
     ok(settleBlk(await tick(wq), 4477).length === 0, 'tick: the same HelmRelease in another namespace does not hold #4477 (scope, not a cluster-wide hold)');
     // live mode: the settle gate and F4 hold the merge
-    const permW = join(tmp, 'perm-write-551.json'); writeFileSync(permW, '{"contents":"write","pull_requests":"write","checks":"read"}');
-    const LV = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: 'cluster-change', GH_TOKEN_PERMISSIONS_FILE: permW };
-    const rl = await tick(unapplied(baseWorld([4477]), ['kubernetes/main/apps/media/plex-hw-canary/app/cronjob.yaml']), LV);
-    ok(rl.status === 0 && rl.merges.length === 0 && rl.summary.would_merge === null && settleBlk(rl, 4477).length === 1 && rl.lock?.data?.holder === '', 'live: an unapplied change to the target holds the merge: no gh pr merge call, the lock released', `merges=${rl.merges.length} ${blk(rl, 4477)}`);
-    const rc = await tick(baseWorld([4477]), LV);
-    ok(rc.merges.length === 1, 'live, settled: the same PR merges (the facts are what held it)', JSON.stringify(rc.summary.merge_step?.lane_refusals));
-    const wj = baseWorld([4477]); wj.k8s['jobs@upgrade-agent'] = { items: [{ metadata: { name: 'upgrade-shepherd-29907120', labels: { 'app.kubernetes.io/controller': 'upgrade-shepherd' }, ownerReferences: [{ kind: 'CronJob', name: 'upgrade-shepherd' }] }, status: { active: 1 } }] };
-    const rj = await tick(wj, LV);
+    const rl = await tick(unapplied(pilotWorld(), [PILOT_PATH]), PILOT_LIVE);
+    ok(rl.status === 0 && rl.merges.length === 0 && rl.summary.would_merge === null && settleBlk(rl, PILOT_PR).length === 1 && rl.lockWrites.length === 0, 'live: an unapplied change to the target holds the pilot before lock take', `merges=${rl.merges.length} ${blk(rl, PILOT_PR)}`);
+    const wj = pilotWorld(); wj.k8s['jobs@upgrade-agent'] = { items: [{ metadata: { name: 'upgrade-shepherd-29907120', labels: { 'app.kubernetes.io/controller': 'upgrade-shepherd' }, ownerReferences: [{ kind: 'CronJob', name: 'upgrade-shepherd' }] }, status: { active: 1 } }] };
+    const rj = await tick(wj, PILOT_LIVE);
     ok(rj.merges.length === 0 && (rj.summary.merge_step?.lane_refusals || []).some(x => /^F4 a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\)$/.test(x)) && /F4 shepherd Jobs: a Job that can merge is running/.test(rj.stderr), 'live: a running shepherd Job holds the merge (F4), logged', JSON.stringify(rj.summary.merge_step?.lane_refusals));
     const rd = await tick(wj);
     ok(rd.merges.length === 0 && rd.summary.merge_step_shepherd_jobs?.active?.length === 1, 'dry-run: F4 is recorded like the other facts (summary.merge_step_shepherd_jobs)');
     // static: one settle read per tick, judged per candidate
-    ok(count(night, /M\.readSettleFacts\(/g) === 1 && count(night, /M\.settleVerdict\(/g) === 1 && /blockers\.push\(\.\.\.sv\.blockers\.map\(b => `settle gate: \$\{b\}`\)\);/.test(night), 'run-night.mjs: one settle read per tick, a verdict per immediate candidate');
+    ok(count(night, /M\.readSettleFacts\(/g) === 2 && count(night, /M\.settleVerdict\(/g) === 2 && /blockers\.push\(\.\.\.sv\.blockers\.map\(b => `settle gate: \$\{b\}`\)\);/.test(night), 'run-night.mjs: one shared initial settle read and a separate pilot boundary read');
   }
   // ── 6. story 549 through the tick: one record per PR, one retry per head ─────────
   {

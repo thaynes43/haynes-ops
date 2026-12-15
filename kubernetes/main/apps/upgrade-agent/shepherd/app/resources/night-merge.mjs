@@ -78,6 +78,7 @@ export const ADVISORY_CHECKS = Object.freeze(['Claude Review (advisory)']);
 export const BYPASS_FLAGS = Object.freeze(['--admin', '--auto', '--force', '--auto-merge']);
 // The classes classify() gives a lane-A PR (lane-classify.mjs, `aClass`).
 export const LANE_A_CLASSES = Object.freeze(['no-cluster-effect', 'delayed-cluster-change', 'cluster-change', 'immediate-cluster-change']);
+export const PILOT_CLASS = 'stateless-leaf';
 export const LOCK = Object.freeze({ name: 'upgrade-change-lock', namespace: 'upgrade-agent' });
 export const LOCK_SCHEMA = 'haynes.upgrade-change-lock/v1';
 // The most a lane token may carry: what a squash merge needs plus the check reads.
@@ -93,10 +94,13 @@ const VIEW_FIELDS = 'number,state,isDraft,headRefOid,headRefName,baseRefName,isC
 const FAIL = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'ERROR']);
 const MERGE_STATES_OK = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']); // UNSTABLE: a non-required check; the scan below decides
 const GH_TIMEOUT_MS = 120e3;
+export const MERGE_CALL_TIMEOUT_MS = GH_TIMEOUT_MS;
 const KUBECTL_TIMEOUT_MS = 30e3;
 const SECRET_MARKERS = ['token', 'bearer', 'authorization', 'password', 'secret'];
 const iso = ms => new Date(ms).toISOString();
 const short = s => String(s || '').slice(0, 8);
+// Ticks run after local midnight, including both occurrences of a repeated DST hour.
+export const nightOf = (now, tz) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now)); } catch { return iso(now).slice(0, 10); } };
 
 // The last non-empty line of a command's stderr, unless it may carry a credential.
 export function publicDetail(text) {
@@ -108,7 +112,12 @@ export function publicDetail(text) {
 // ── the switch: UPGRADE_NIGHT_LIVE_CLASSES ────────────────────────────────────────
 export function parseLiveClasses(text) {
   const list = [...new Set(String(text ?? '').split(/[\s,]+/).filter(Boolean))];
-  return { classes: list.filter(c => LANE_A_CLASSES.includes(c)), unknown: list.filter(c => !LANE_A_CLASSES.includes(c)) };
+  const known = c => c === PILOT_CLASS || LANE_A_CLASSES.includes(c);
+  return { classes: list.filter(known), unknown: list.filter(c => !known(c)) };
+}
+
+export function pilotPin(pr, head) {
+  return /^[1-9]\d*$/.test(pr || '') && Number.isSafeInteger(Number(pr)) && SHA.test(head || '') ? { pr: Number(pr), head } : null;
 }
 
 // ── the token: the permission JSON the mint-token init container sent to GitHub ─────
@@ -233,6 +242,10 @@ export function prRefusals(view, expectHead, rules, now, revert = false) {
   if (!revert && (view?.author?.login !== RENOVATE.pr_author || view?.author?.is_bot !== true || !rules.renovate_pr_authors.includes(view?.author?.login))) add(`opened by ${view?.author?.login ?? 'unknown'} (is_bot ${view?.author?.is_bot ?? 'unknown'}), not the Renovate app`);
   if (view?.isCrossRepository !== false) add(view?.isCrossRepository ? 'a pull request from another repository' : 'unreadable: whether the PR comes from another repository');
   if (!revert && !String(view?.headRefName || '').startsWith(RENOVATE.branch_prefix)) add(`head branch ${view?.headRefName ?? 'unknown'} is not under ${RENOVATE.branch_prefix}`);
+  if (!revert) {
+    const hold = L.manualHold(view?.number, head, rules);
+    if (hold) add(hold);
+  }
   if (!SHA.test(expectHead || '')) add('the chosen head is not a 40-character SHA');
   if (!SHA.test(head || '')) add('unreadable: the PR head SHA');
   else if (SHA.test(expectHead || '') && head !== expectHead) add(`head moved: ${short(head)} is not the chosen head ${short(expectHead)}`);
@@ -284,7 +297,7 @@ export function prRefusals(view, expectHead, rules, now, revert = false) {
     if (!r || r.status !== 'COMPLETED' || r.conclusion !== 'SUCCESS') add(`required check not SUCCESS: ${name} (${r ? r.conclusion || r.status : 'absent'})`);
   }
   // the check map: every expected check SUCCESS and younger than check_max_age_days
-  const cm = L.expectedChecks(files, rules);
+  const cm = L.expectedChecks(files, rules, { revert });
   const unval = cm.unvalidated.filter(p => !p.startsWith('kubernetes/'));
   if (unval.length) add(`no PR validation for ${unval.join(', ')}`);
   const ev = L.evaluateChecks(cm.expected, runs, now, rules.check_max_age_days);
@@ -353,7 +366,11 @@ export function evaluate({ repo, pr, head, rules, now, run, rereadPause, revert 
       refusals.push('the PR at this head is not the exact lane revert');
     }
     refusals.push(...revertCheckRefusals(repo, head, rules, now, run));
-  } else refusals.push(...commitRefusals(readPrCommits(repo, pr, run), view));
+  } else {
+    refusals.push(...commitRefusals(readPrCommits(repo, pr, run), view));
+    const evidence = L.readModuleChecks(repo, { files: p.files, number: pr, head, branch: view.headRefName }, rules, run);
+    refusals.push(...L.moduleCheckProblems(p.files, head, rules, evidence, now));
+  }
   if (!p.truncated && SHA.test(p.head || '')) {
     const ref = L.checksReferenceTime(p.head_committed_at, p.ev.ran_at);
     facts.reference_time = ref;
@@ -392,7 +409,7 @@ export function revertCheckRefusals(repo, head, rules, now, run) {
 export function laneRefusals({ klass, liveClasses, token, revert = null }) {
   const out = [];
   if (!(klass === 'lane-revert' && revert)) {
-    if (!LANE_A_CLASSES.includes(klass)) out.push(`class ${klass} is not a lane-A class`);
+    if (klass !== PILOT_CLASS && !LANE_A_CLASSES.includes(klass)) out.push(`class ${klass} is not a lane-A class`);
     else if (!(liveClasses || []).includes(klass)) out.push(`class ${klass} is not in the live allowlist (UPGRADE_NIGHT_LIVE_CLASSES: ${(liveClasses || []).length ? liveClasses.join(', ') : 'empty'})`);
   }
   if (!token?.can_merge) out.push(token?.why || 'unreadable: the token permissions');
@@ -460,7 +477,7 @@ function installExitRelease() {
   process.once('SIGTERM', () => { releaseOnExit('SIGTERM'); process.exit(143); });
 }
 
-export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, run, env, revert = null }) {
+export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, run, env, revert = null, priorMergeKnown = null }) {
   const read = readNamedConfigMap(LOCK.name, run);
   const before = lockStatus(read, now);
   const old = read?.cm?.data;
@@ -468,6 +485,10 @@ export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, r
     old.holder.startsWith('upgrade-night/') && old.phase === 'merged-awaiting-verification' &&
     old.pr === String(revert.pr) && old.merge_commit === revert.sha;
   if (!own && !['absent', 'free', 'expired'].includes(before.state)) return { taken: false, before, why: before.why };
+  if (!revert && before.state === 'expired' && old.mode === 'live' &&
+      ['merging', 'merge-unknown', 'merged-awaiting-verification'].includes(old.phase) && !priorMergeKnown?.(old)) {
+    return { taken: false, before, why: 'the expired live change lock still needs a proved outcome from history' };
+  }
   const data = own ? { ...old, holder, expires_at: iso(Math.max(Date.parse(old.expires_at), now + leaseSeconds * 1000)) } : {
     schema: LOCK_SCHEMA, holder, purpose, mode, phase: 'taken', pr: pr ? String(pr) : '', head: head || '',
     taken_at: iso(now), expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds),
@@ -500,18 +521,18 @@ export function releaseLock(held, { now, env, note }) {
 // keeps the lock) is set by the caller immediately before the call, not here: an exit
 // between this write and the call releases the lock (story 551, S4). A SIGKILL there
 // leaves the merging phase to its lease: no handler runs.
-export function beginMerge(held, { now, env, leaseSeconds }) {
+export function beginMerge(held, { now, env, leaseSeconds, reservation = null }) {
   if (!held?.rv) return { ok: false, why: 'the change lock has no known resourceVersion; not merging on it' };
-  const data = { ...held.data, pr: String(held.pr), head: held.head, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merge_started_at: iso(now) };
+  const data = { ...held.data, pr: String(held.pr), head: held.head, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000),
+    lease_seconds: String(leaseSeconds), merge_started_at: iso(now), ...(reservation ? { pilot_reservation_at: reservation } : {}) };
   const w = writeLock('replace', lockManifest(data, held.rv), env || held.env);
   if (!w.ok || !w.rv) return { ok: false, why: `the change lock could not be moved to phase merging (${w.ok ? 'no resourceVersion came back' : w.detail}); not merging` };
   held.rv = w.rv; held.data = data;
   return { ok: true };
 }
 
-// After a merge the lock stays held through verification. Verification is not built
-// (story 553), so the lock is held for post_merge_lease_seconds: until then no later tick
-// merges, and the lane makes at most one merge a night.
+// The lock keeps its post-merge lease through verification. OP1236 enforces the
+// nightly limit and remaining verification debt independently through history.
 export function holdAfterMerge(held, { now, env, leaseSeconds, merged, phase = 'merged-awaiting-verification' }) {
   held.merged = true;
   if (!held.rv) return { held: true, why: `no resourceVersion from the take; the lock keeps its first lease (${held.data.expires_at})` };
@@ -1015,11 +1036,26 @@ export function owedWork({ mode, paused, revert = null }) {
 
 // A branch name is unique to its original PR. Read again after an interrupted write:
 // an existing PR (even a closed one) or a ref is never replaced.
+const revertPulls = (branch, run) => L.githubJson(REPO, `pulls?state=all&head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}&per_page=2`, run);
+const revertRefs = (prefix, run) => L.githubJson(REPO, `git/matching-refs/heads/${prefix}`, run);
+
+export function pilotRevertRefusal(pr, run) {
+  const branch = L.revertBranch(pr);
+  const pulls = revertPulls(branch, run);
+  if (!Array.isArray(pulls) || pulls.length) return 'the pilot revert PR destination is occupied or unreadable';
+  const parent = `refs/heads/${branch.split('/')[0]}`, wanted = `refs/heads/${branch}`;
+  const refs = revertRefs(branch.split('/')[0], run);
+  if (!Array.isArray(refs) || refs.some(r => typeof r?.ref !== 'string' || r.ref === parent || r.ref === wanted || r.ref.startsWith(wanted + '/'))) {
+    return 'the pilot revert branch destination is occupied or unreadable';
+  }
+  return null;
+}
+
 export function findRevert({ target, run, rules, recordedPr = null }) {
   const branch = L.revertBranch(target.pr);
   let number = recordedPr;
   if (!number) {
-    const list = L.githubJson(REPO, `pulls?state=all&head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}&per_page=2`, run);
+    const list = revertPulls(branch, run);
     if (!Array.isArray(list) || list.length > 1) return { why: 'cannot establish a unique revert PR for the branch' };
     if (!list.length) return { branch };
     number = list[0].number;
@@ -1042,7 +1078,7 @@ export function openRevert({ mode, target, token, run, env, rules, authorize, ow
   if (found.pull) return finish('found', { pull: found.pull });
   const { branch } = found;
   const ref = `refs/heads/${branch}`;
-  const refs = L.githubJson(REPO, `git/matching-refs/heads/${branch}`, run);
+  const refs = revertRefs(branch, run);
   if (!Array.isArray(refs)) return finish('refused', { why: 'unreadable: the revert branch' });
   const existing = refs.find(r => r.ref === ref);
   let head = existing?.object?.sha;
@@ -1340,6 +1376,8 @@ export function retryAssess({ rec, box, entries, cfg, now }) {
 export function retryPreflight({ pull, view, commits, suites, head, files, rules, now }) {
   if (!pull || typeof pull !== 'object') return ['unreadable: the pull request (REST)'];
   const out = [];
+  const hold = L.manualHold(pull.number ?? view?.number, pull.head?.sha, rules);
+  if (hold) out.push(hold);
   if (pull.state !== 'open') out.push(`not open (state ${pull.state ?? 'unknown'})`);
   if (pull.draft !== false) out.push(pull.draft ? 'a draft' : 'unreadable: whether the PR is a draft');
   if (pull.base?.ref !== 'main') out.push(`base is ${pull.base?.ref ?? 'unknown'}, not main`);
@@ -1584,7 +1622,7 @@ export function writePrRecords({ items, cfg, run, env, live, write = ghWrite, st
 // began (its gates are that old). Live mode re-checks both, and the pause, just before
 // the merge call. rereadPause = the wait between mergeability reads (default sleepSync); the
 // re-reads sit in evaluate(), among the fact reads, so the freshness checks measure them.
-export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause, authorizeRevert, owedRevert }) {
+export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause, authorizeRevert, owedRevert, pilot = null }) {
   const cfg = lockConfig(rules);
   const revert = subject?.class === 'lane-revert' ? subject.revert : null;
   const owed = exactDebt(mode, owedRevert, revert);
@@ -1600,10 +1638,16 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     return out;
   }
   if (!cfg.ok) { out.lock.why = cfg.why; out.verdict = refusedEarly(cfg.why); return out; }
+  if (mode === 'live' && subject && !revert &&
+      (subject.class !== 'cluster-change' || pilot?.pin?.pr !== subject.pr || pilot?.pin?.head !== subject.head || !pilotPin(String(subject.pr), subject.head) ||
+       liveClasses?.length !== 1 || liveClasses[0] !== PILOT_CLASS)) {
+    const why = 'ordinary live merge requires the stateless-leaf class alone and the explicit PR and SHA';
+    out.lock.why = why; out.verdict = refusedEarly(why); return out;
+  }
   let held = null, take = null;
   if (takeAllowed) {
     const t0 = clock();
-    take = takeLock({ holder, purpose: subject ? `${mode === 'live' ? 'merge step' : 'dry-run exercise'}: #${subject.pr} ${short(subject.head)}` : `${mode} exercise: no candidate`, mode, pr: subject?.pr, head: subject?.head, now: t0, leaseSeconds: cfg.lease_seconds, run, env, revert });
+    take = takeLock({ holder, purpose: subject ? `${mode === 'live' ? 'merge step' : 'dry-run exercise'}: #${subject.pr} ${short(subject.head)}` : `${mode} exercise: no candidate`, mode, pr: subject?.pr, head: subject?.head, now: t0, leaseSeconds: cfg.lease_seconds, run, env, revert, priorMergeKnown: pilot?.priorMergeKnown });
     out.lock.before = { state: take.before.state, holder: take.before.holder || null, expires_at: take.before.expires_at || null };
     if (take.taken) { held = take.held; out.lock = { ...out.lock, outcome: 'taken', holder, taken_at: held.data.taken_at, expires_at: held.data.expires_at, ...(take.before.state === 'expired' ? { took_over_from: take.before.holder, took_over_phase: take.before.phase || null } : {}) }; }
     else out.lock.why = take.why;
@@ -1616,7 +1660,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     if (!subject) { out.verdict = notRun('no lane-A candidate this tick'); return out; }
     const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause, revert });
     const prRef = [...(held ? [] : [out.lock.why || 'no change lock held']), ...ev.refusals];
-    const laneRef = laneRefusals({ klass: subject.class, liveClasses, token, revert });
+    const laneRef = laneRefusals({ klass: pilot ? PILOT_CLASS : subject.class, liveClasses, token, revert });
     if (!subject.chosen) laneRef.unshift('not chosen by the tick: it has gate blockers (records[].gates.blockers)');
     // the settle gate (story 551), facts about the subject's target, read afresh under the
     // lock in both modes; and F4, no shepherd Job that can merge running
@@ -1648,16 +1692,24 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     const p1 = owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed);
     if (p1) v.pr_refusals.push(p1);
     if (v.pr_refusals.length || v.lane_refusals.length) { v.pr_ready = v.pr_refusals.length === 0; v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
-    const begin = beginMerge(held, { now: clock(), env, leaseSeconds: cfg.post_merge_lease_seconds });
+    let reservation = null;
+    if (!revert) {
+      // A crash before reservation leaves only the pre-call 'taken' lease.
+      // Publish 'merging' before rechecking the pilot so the shepherd stands aside.
+      const reserved = pilot.reserve();
+      if (reserved.why) { v.lane_refusals.push(reserved.why); v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
+      reservation = reserved.slot;
+      v.reservation = reservation.at;
+    }
+    const begin = beginMerge(held, { now: clock(), env, leaseSeconds: cfg.post_merge_lease_seconds, reservation: reservation?.at });
     if (!begin.ok) { v.lane_refusals.push(begin.why); v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
-    // F4 after the merging write: a shepherd Job that started after the step's read either
-    // reads this phase (and stands aside) or is seen here. Seen: yield, release the lock
-    // (no merge call was made) and let the next tick try again.
+    // F4 after publishing 'merging': a racing Job either sees this phase
+    // and stands aside or is visible here and the lane yields.
     const jobs1 = readMergingJobs(run);
     v.shepherd_jobs_at_merge_call = jobs1;
     if (!jobs1.readable || jobs1.active.length) {
       v.yielded = 'yielded-to-shepherd';
-      v.lane_refusals.push(`F4 at the merge call: ${jobs1.why}; yielded-to-shepherd, the next tick tries again`);
+      v.lane_refusals.push(`F4 at the merge call: ${jobs1.why}; yielded-to-shepherd`);
       v.merge_call = 'not made (yielded)'; out.verdict = v; return out;
     }
     if (revert) {
@@ -1670,6 +1722,9 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       if (v.pr_refusals.length || v.lane_refusals.length) {
         v.merge_call = 'not made (refused)'; out.verdict = v; return out;
       }
+    } else {
+      const why = pilot.recheck(reservation);
+      if (why) v.lane_refusals.push(why);
     }
     // The lock write and final shepherd/claim/check reads above can take time.
     // Read control again after them, at the actual GitHub write boundary.
@@ -1683,13 +1738,34 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       v.pr_ready = v.pr_refusals.length === 0;
       v.merge_call = 'not made (refused)'; out.verdict = v; return out;
     }
+    if (!revert) {
+      const jobs = readMergingJobs(run);
+      v.shepherd_jobs_at_merge_call = jobs;
+      if (!jobs.readable || jobs.active.length) {
+        v.yielded = 'yielded-to-shepherd';
+        v.lane_refusals.push(`F4 after reserving the pilot: ${jobs.why}`);
+      }
+      const control = pauseRefusal(readPause(rules, run), 'after reserving the pilot');
+      const lock = readNamedConfigMap(LOCK.name, run)?.cm;
+      const at = clock();
+      if (control) v.pr_refusals.push(control);
+      if (lock?.metadata?.resourceVersion !== held.rv || lock?.data?.phase !== 'merging' || lock?.data?.holder !== holder) {
+        v.lane_refusals.push('the change lock changed after reserving the pilot');
+      }
+      if (at < tickStartedAt || at - tickStartedAt > cfg.max_gate_age_seconds * 1000 || !windowOpen(at).open || !pilot.fresh(at)) {
+        v.lane_refusals.push('the pilot preflight, window or app sample expired before the merge call');
+      }
+      if (v.pr_refusals.length || v.lane_refusals.length) {
+        v.merge_call = 'not made (refused)'; out.verdict = v; return out;
+      }
+    }
     // from here, whatever happens next, the lock keeps the post-merge lease (S4: set only now)
     held.merged = true;
     const call = callMerge({ repo: REPO, pr: subject.pr, head: subject.head, mode, verdict: { ok: v.pr_refusals.length === 0 && v.lane_refusals.length === 0, pr: v.pr, head: v.head }, lockHeld: true, env });
     const after = verifyMerged(REPO, subject.pr, subject.head, run);
     v.merge_call = call.argv + (call.exit === 0 ? ' (exit 0)' : ` (exit ${call.exit}: ${call.detail})`);
     v.merged = after;
-    if (revert && call.denied) v.merge_denied = true;
+    if (call.denied) v.merge_denied = true;
     v.verdict = mergeOutcome(call, after);
     if (v.verdict === 'merge-failed') held.merged = false; // a real failure with the PR still open: release
     out.verdict = v;
@@ -1747,7 +1823,7 @@ export function handRun(opt, { rules, run, env, now, rereadPause }) {
   // the classifier, on the same facts the tick gathers
   let holdRules = null, facts = null, rec = null;
   try { holdRules = L.fetchHoldRules(REPO, run); } catch { holdRules = null; }
-  try { facts = L.gatherFacts(REPO, opt.pr, run); } catch { facts = null; }
+  try { facts = L.gatherFacts(REPO, opt.pr, run, rules); } catch { facts = null; }
   if (!holdRules) out.refusals.push('unreadable: .renovate/holds.json5 on main');
   if (!facts) out.refusals.push('unreadable: the PR facts for the classifier');
   if (holdRules && facts) {

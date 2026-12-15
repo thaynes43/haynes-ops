@@ -12,10 +12,10 @@ open Renovate PR and ticks Renovate's retry box on at most one PR a tick. See
 
 **Story 752 added** a live mode behind the switch, the merge step, the change lock and a
 token that can merge
-(<https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/752>). Live
-mode merges only a class named in an allowlist, and git ships that allowlist empty with
-`UPGRADE_NIGHT_MODE: dryrun`, so the lane still merges nothing. Each dry-run tick takes
-and releases the lock and records the merge step's verdict. See
+(<https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/752>). The
+night controller ships in dry-run with an empty allowlist. Each dry-run tick exercises
+the lock and records the merge step's verdict. OP1236 adds the gates for a future
+exact-head stateless leaf. See
 [Live mode, the merge step and the change lock](#live-mode-the-merge-step-and-the-change-lock-story-752).
 
 **Story 551 added** one merger at a time
@@ -83,8 +83,8 @@ CronJob `upgrade-shepherd-upgrade-night` in namespace `upgrade-agent`. Its contr
   requests write, checks read (Tom's ruling Q-548-02, 2026-11-11, recorded on story 752).
   It also writes the permission JSON it sent to GitHub to `/creds/gh_token_permissions`,
   and each tick logs those names. The token itself is never logged.
-- The token can merge, so the dry-run guarantee rests on the code: dry-run never reaches
-  a GitHub write call. The selftests check this statically and against stub binaries.
+- The dry-run code keeps the merge call unreachable with a merge-capable token.
+  The selftests check this statically and against stub binaries.
 - `run-night.mjs` accepts `UPGRADE_NIGHT_MODE` `dryrun` or `live` and nothing else. It
   also refuses a class name in `UPGRADE_NIGHT_LIVE_CLASSES` that does not exist. Either
   refusal exits 3 before reading anything.
@@ -271,9 +271,9 @@ critical alerts from Prometheus, main's commits to the PR's files and each work 
   [The change lock](#the-change-lock). Since story 551 the shepherd stands aside while it
   shows a lane change in progress, and a hand run refuses while it is held.
 
-Of the PRs that pass every gate, the tick picks one. It prefers no cluster effect, then
-delayed, then stateless, then stateful, then the lowest PR number. In live mode it
-prefers a PR whose class is allowlisted. The merge step then runs on that PR.
+Dry-run class reporting ranks PRs that pass the existing gates by cluster effect, then
+stateless before stateful, then lowest PR number. Live selection evaluates only the
+explicit stateless-leaf pin described below.
 
 ## Gate rules from story 550 (R5, R7, R8, R10)
 
@@ -429,21 +429,16 @@ The package rule `ceph-csi-chart` matches `/^ceph-csi-/`, and the path rule
 
 ### The switch
 
-Two env vars on the `upgrade-night` container, both in git:
+The `upgrade-night` controller's settings govern ordinary merges.
 
 | Variable | Git ships | Meaning |
 |---|---|---|
 | `UPGRADE_NIGHT_MODE` | `dryrun` | `dryrun` or `live`. Anything else exits 3 before a read. |
-| `UPGRADE_NIGHT_LIVE_CLASSES` | `""` | Lane-A classes live mode may merge, comma-separated: `no-cluster-effect`, `delayed-cluster-change`, `cluster-change`, `immediate-cluster-change`. An unknown name exits 3 before a read. |
+| `UPGRADE_NIGHT_LIVE_CLASSES` | `""` | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
+| `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | Unset | Both are required. The PR number and full SHA must match the same open candidate on every read. |
 
-- Live mode with an empty allowlist merges nothing. The merge step still runs on the
-  chosen PR and refuses it with `class <c> is not in the live allowlist
-  (UPGRADE_NIGHT_LIVE_CLASSES: empty)`.
-- Switching a class live is story 556. Do not name a class before verification (story
-  553) is built: see [After a merge](#after-a-merge).
-- `scripts/upgrade-agent/lane-night-dryrun-selftest.mjs` fails if git ships anything but
-  `dryrun`, an empty allowlist and the token below. Story 556 changes that test together
-  with the switch.
+- OP556 owns activation. OP1236 ships dry-run, an empty allowlist and drill, both
+  write switches off, and both pin fields unset. The isolated tests assert those settings.
 - Live mode, and any run with `--write-state`, refuses (exit 3, before a read) when
   `UPGRADE_NIGHT_NOW` is set. A lock taken at a pinned future time would carry that
   time's expiry. The variable is for a local read-only run. The selftests pin the clock
@@ -552,7 +547,8 @@ Nothing is re-read just before the merge call: the call is pinned with
 | `the merge window is closed at the merge call (now HH:MM)` | the tick's window gate was judged at its start; a stalled tick must not merge after 04:45 |
 | `the tick's gates are …s old at the merge call, over 300s` | `max_gate_age_seconds`: the backups, alerts and Flux baseline were read at the tick's start |
 | `settle gate at the merge call: …` | the settle gate read again (story 551), before the freshness checks: another actor's change may have reached main while the step read the PR |
-| `F4 at the merge call: …; yielded-to-shepherd` | read after the `merging` write: a shepherd Job that can merge started meanwhile. The lock is released with the note `yielded-to-shepherd`, and the next tick tries again |
+| `F4 at the merge call: …; yielded-to-shepherd` | A shepherd Job started meanwhile. The lane yields after publishing `merging` and releases the lock |
+| `F4 after reserving the pilot: …` | The lane reads Jobs again after the pilot's final preflight. If the read fails or a shepherd Job can merge, the lane yields. An ordinary reservation still spends the night when either F4 read refuses |
 | `paused just before the merge call: …`, or the pause unreadable | a pause set while the step read the PR stops the merge |
 | `the change lock could not be moved to phase merging` | the post-merge hold must be written before the call |
 
@@ -582,11 +578,14 @@ needs.
 | `phase` | `taken`, `merging` (written just before the merge call), `merged-awaiting-verification`, `merge-unknown` or `released` |
 | `purpose`, `mode`, `pr`, `head` | what the holder is doing |
 | `taken_at`, `expires_at`, `lease_seconds` | the lease |
+| `pilot_reservation_at` | the ledger reservation timestamp linked to an ordinary pilot's `merging` lock |
 | `took_over_from`, `took_over_phase` | the holder of an expired lease this take replaced, and its phase. A `merging` or `merge-unknown` phase means a merge may have happened that nobody verified |
 | `last_holder`, `last_purpose`, `released_at`, `last_note`, `last_took_over_from`, `last_took_over_phase` | after a release; the take-over fields stay visible |
 
-- **Free:** no object, or `holder` empty. **Expired:** `expires_at` has passed; the
-  next taker takes it over. **Held:** anything else.
+- **Free:** no object, or `holder` empty. **Expired:** `expires_at` has passed.
+  An ordinary taker needs durable proof of the outcome for an expired live lock in
+  `merging`, `merge-unknown` or `merged-awaiting-verification`. **Held:** the lease
+  is still active.
 - **Take.** A create when the object is absent, else a replace at the
   `resourceVersion` just read. A second taker fails with `AlreadyExists` or `Conflict`
   and holds nothing.
@@ -619,8 +618,7 @@ runs): `kubectl -n upgrade-agent delete cm upgrade-change-lock`.
 The verifier (story 553) judges a merge on the ticks after it; see
 [The verifier](#the-verifier-story-553). It does not touch the lock. A live merge therefore
 still keeps the lock, phase `merged-awaiting-verification`, for `post_merge_lease_seconds`
-(4 hours). Until it expires no tick merges, so the lane merges at most once a night.
-Releasing the hold on a verified merge, and the revert, are stories 753 and 556.
+(4 hours). The durable nightly limit still applies after that lease expires.
 See [Kill switch](#kill-switch) for verification and rollback under pause.
 
 The outcome of the call:
@@ -631,6 +629,66 @@ The outcome of the call:
 - **`merge-unknown`**: anything else, including a call with no exit status (timed out
   or killed) even when the PR reads `OPEN`. GitHub may have merged, so it is treated as a
   merge: phase `merge-unknown`, the 4-hour hold kept.
+
+### Exact-head stateless leaf (OP1236)
+
+- The pinned PR must have one Renovate commit that changes one third-party image
+  `tag@sha256` value in one leaf HelmRelease. The previous tag and digest must agree
+  with the running Deployment and its template. The new pin must be a digest update
+  on the same tag or an update within the same major version. Existing check,
+  freshness, ownership, Flux, alert, change lock and shepherd gates also apply.
+- Flux and Helm inventories must agree with readable controller and pod lists on
+  one running, settled Deployment. The lane requires readable storage evidence and
+  rejects persistent or unknown volume types, backup dependencies, shared changes,
+  downstream Kustomizations and targets that span multiple workloads. The ordinary
+  gate also requires a readable, unsuspended night CronJob and healthy Ceph.
+- Inventory checks use API group and kind and reject duplicate objects. The leaf
+  Kustomization may inventory one local `source.toolkit.fluxcd.io` OCIRepository
+  named `app-template` when its one HelmRelease points to it through
+  `spec.chartRef`. A missing `chartRef.namespace` resolves to the release's own
+  namespace. Other Kustomizations in the namespace can apply the same component.
+  The leaf's own inventory proves inclusion, and its HelmRelease must carry the
+  leaf's Flux ownership labels. The source must point to the app-template chart
+  URL and have a settled artifact. The tick checks its UID, generation and
+  artifact revision again under the change lock. The exact-head image pin proof
+  still limits the proposed change to one line in the HelmRelease.
+- The leaf needs one unique Gatus inventory mapping and one matching raw Prometheus
+  series with a fresh successful sample. After the merge, verification requires the
+  squash revision to be applied, the exact expected image digest on the new pods,
+  stable rollout, isolation from other changes, and another fresh success strictly
+  after the matching rollout observation. A changed rollout restarts the success soak
+  while preserving evidence of a regression.
+- Seven PR holds in `night.manual_holds` bind each PR to the reviewed SHA. A different
+  or unreadable head keeps the hold in force. Holds in `.renovate/holds.json5` also
+  apply and must be readable at selection and at the ordinary merge boundary.
+- For files under `scripts/tests/codex-stop-installer/`, the classifier and ordinary
+  merge preflight require both installer jobs and their applicable test steps on
+  the current `pull_request` attempt in Flux Local. A skipped, red, missing, stale or
+  different-head job holds the PR even with both required aggregates green. The
+  offline comparator uses #5265's final SHA `ca038abbd6c257710e8fa480f3f8fc32fec33d27`
+  from run 49417576716.
+- The ordinary merge requires a completed verifier phase, a readable claim backend
+  with current write authorization for the existing ServiceAccount, enabled verdict
+  and claim writes, an unused revert branch and PR destination, and writable replayed
+  history. The lane reserves the local night's slot in `upgrade-ledger` at the
+  resource version it read, then links the reservation to the lock as it moves to
+  `merging` before the final preflight. The preflight checks that the exact
+  reservation is still current. A worker that dies before the reservation leaves the short `taken`
+  lease. The next tick can take over that lease after expiry if its own gates pass.
+- A reserved slot holds new ordinary work until the lane proves the outcome.
+  Recovery of a lost reply requires the exact PR and head, a merge by the lane bot
+  within the saved call interval, and a squash on main touching only the reserved
+  file. The recovered merge still owes verification. An unrecovered regression
+  also continues to hold ordinary work after lock expiry.
+- Once the saved deadline has strictly passed, the lane can record `no-merge` when
+  fresh GitHub reads agree on the repository, main base, exact PR number and head,
+  and open or closed state. They must explicitly report an unmerged PR with no
+  merge timestamp, no pending auto-merge and no merge queue entry. Missing,
+  denied, contradictory or changed evidence leaves the reservation held. A
+  proved nonmerge still spends the reserved local night. A later night can take
+  over the expired matching lock after the outcome is durable and the other gates
+  pass.
+  The existing owed rollback path runs first and retains its own pause and safety gates.
 
 ### Pause and suspend in live mode
 
@@ -2479,6 +2537,7 @@ merge step:
 |---|---|
 | `summary.token_permissions` | `names` (for example `checks:read`, `contents:write`, `pull_requests:write`), `can_merge`, `why` |
 | `summary.live_classes` | the allowlist this tick read (git ships `[]`) |
+| `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result continues to appear in `summary.would_merge` and `summary.merge_step`. |
 | `summary.change_lock` | `outcome` (`taken-and-released`, `not-taken`, `held after merge …`), `before.state` (`absent`, `free`, `expired`, `held`, `unreadable`), `holder`, `taken_at`, `expires_at`, `released_at`, `took_over_from` and `took_over_phase` (an expired lease taken over), `why` |
 | `summary.merge_step` | `pr`, `head`, `class`, `chosen`, `mode`, `verdict` (`not-run`, `refused`, `would-merge`, `merged`, `merge-failed`, `merge-unknown`), `pr_refusals`, `lane_refusals`, `pr_ready`, `merge_call`, `facts` (`mergeable`, `merge_state`, `mergeable_reads` (story 773), `reference_time`, `main_newer`, `behind_main`) |
 | `summary.owed_work` | the post-merge hook; `built: false` |
@@ -2744,7 +2803,8 @@ node scripts/pr-disposition-test.cjs                        # the labeler truth 
 4. Built (story 554): ownership of a regression signature between the lane, triage and the
    gate; the morning summary at 06:30; the orphan page counting PRs with no lane. The
    alert responder's `rem-*` lane does not honour a claim yet (finding above).
-5. The first live merge: one class, one merge a night, a stateless leaf (story 556).
+5. OP1236 prepares the dry-run stateless leaf gate and fixtures. OP556 owns the
+   first live merge and its exact-head deployment and recovery evidence.
    Then stateful targets and our own images. Story 752 built the live mode, the
    write-capable token, the merge step and the change lock. Story 553 built the read-only
    verifier (practice verdicts in dry-run). Story 753 adds revert by pull request.
