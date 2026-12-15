@@ -547,7 +547,7 @@ function activityTracker({ rules, run, clock, write, stateVersion }) {
   const read = () => M.readNamedConfigMap(rules.night.state_configmap, run)?.cm;
   const save = (cm, value) => {
     const rv = cm?.metadata?.resourceVersion;
-    if (!rv) return false;
+    if (!rv || !M.pauseState(cm)) return false;
     const w = writeLaneState({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, resourceVersion: rv },
       data: { activity: JSON.stringify(value) } }, ACTIVITY_MANAGER);
     if (!w.ok || !w.rv) failed = true;
@@ -638,9 +638,14 @@ export function revertPhase({ mode, write, drill, stopped = false, history, ver,
     }
     return result('would revert', { reason });
   }
-  if (!write || !V.verifyConfig(rules).ok || !rules.night.verify.write_history_events || !proveHistory()) {
+  if (!write || !V.verifyConfig(rules).ok || !rules.night.verify.write_history_events) {
     return result('revert owed, cannot write history', { reason });
   }
+  const debtControl = M.readPause(rules, run);
+  if (!debtControl || (debtControl.pause && isDrill)) {
+    return result('revert held by pause control', { reason: M.pauseRefusal(debtControl, 'before proving rollback history') });
+  }
+  if (!proveHistory()) return result('revert owed, cannot write history', { reason });
   const make = (type, to, evidence = {}, extra = {}) => H.makeEvent({
     item_id: item.id, type, from: item.state, to, at, actor: { kind: 'lane' }, recorded_by: 'lane',
     attempt: item.attempts.at(-1).n + Number(type === 'drill-requested'), carrier: { repo: M.REPO, pr: targetPr },
@@ -760,10 +765,14 @@ async function tick() {
   if (MODE === 'live') log(`upgrade-night live: class allowlist: ${LIVE.classes.length ? LIVE.classes.join(', ') : 'empty, so this tick merges nothing'}`);
   const cms = kget(['configmaps', '-n', night.namespace]);
   const cm = name => (cms?.items || []).find(c => c.metadata?.name === name) || null;
-  const stateCm = cm(night.state_configmap);
-  const control = cms ? M.pauseState(stateCm) : null;
+  // A failed namespace-wide list also loses work-order evidence. Try the named
+  // control read independently. Its failure or malformed data permits no write.
+  const named = cms ? null : M.readNamedConfigMap(night.state_configmap, run);
+  const stateCm = cms ? cm(night.state_configmap) : named?.cm;
+  const control = cms || named ? M.pauseState(stateCm) : null;
   const hold = M.pauseRefusal(control, 'at the start of the tick');
-  if (hold) log(`upgrade-night: ${control ? 'PAUSED' : 'CONTROL UNREADABLE'}; ${hold}`);
+  if (!control) { log(`ERROR upgrade-night: ${hold}`); return 1; }
+  if (hold) log(`upgrade-night: PAUSED; ${hold}`);
 
   let H = null, savedHistory = null, history = null, historyItems = [];
   try {
@@ -781,7 +790,6 @@ async function tick() {
   const activity = activityTracker({ rules, run, clock, write: WRITE_STATE, stateVersion: stateCm?.metadata?.resourceVersion ?? null });
   const existingActivity = stateCm?.data?.activity ? activity.prune(stateCm, savedHistory?.doc, history) : null;
   const outstanding = owedItems(history);
-  if (cms && !control) return 1; // malformed control is a failed tick and preserves prior state
   if (control?.pause && !outstanding?.length) {
     const at = new Date(now).toISOString();
     const owed_work = { ...M.owedWork({ mode: MODE, paused: true }), outstanding, control: 'paused' };
@@ -931,7 +939,7 @@ async function tick() {
   try {
     V = await import('./night-verify.mjs');
     const verifyRules = hold ? { ...rules, night: { ...night, verify: { ...night.verify, practice: false } } } : rules;
-    ver = await V.verifyPhase({ rules: verifyRules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null, prevUnreadable: !cms,
+    ver = await V.verifyPhase({ rules: verifyRules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null,
       recoveryLive: MODE === 'live', deps: { alertSubject, nsFacts, prom: PROM, records,
         ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}),
         ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
@@ -1281,7 +1289,8 @@ if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
-    if (WRITE_STATE) {
+    const state = WRITE_STATE ? M.readNamedConfigMap(STATE.name, run) : null;
+    if (state && M.pauseState(state.cm)) {
       try { writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })); }
       catch (writeError) { log(`upgrade-night: error record failed: ${M.publicDetail(writeError.message)}`); }
     }

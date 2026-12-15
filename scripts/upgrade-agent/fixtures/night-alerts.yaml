@@ -105,7 +105,7 @@ tests:
       - eval_time: 3m
         alertname: UpgradeNightSuspended
         exp_alerts:
-          - exp_labels: {namespace: upgrade-agent, cronjob: upgrade-shepherd-upgrade-night, severity: critical}
+          - exp_labels: {namespace: upgrade-agent, cronjob: upgrade-shepherd-upgrade-night, severity: warning}
             exp_annotations:
               summary: "Upgrade-night is suspended and cannot start ticks to finish verification or rollback."
               description: "Check upgrade-lane-state summary.owed_work and upgrade-ledger for outstanding work. The schedule metric does not report whether work is owed."

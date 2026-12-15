@@ -2638,7 +2638,7 @@ The tick reports completion and failure with these exit codes.
 - `UpgradeNightTickMissing` follows kube-state-metrics' next scheduled time in
   the configured time zone. It fires after a tick is over five minutes late for
   two minutes, or after the schedule metric is absent for two minutes.
-- `UpgradeNightSuspended` fires after two minutes of CronJob suspension, even
+- `UpgradeNightSuspended` warns after two minutes of CronJob suspension, even
   when suspension prevents any Job from starting. The metric carries no debt
   information. Inspect `summary.owed_work` and `upgrade-ledger` before deciding
   how to finish outstanding work. Runtime pause still allows a healthy tick.

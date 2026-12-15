@@ -264,7 +264,7 @@ process.stdout.write(JSON.stringify(next));
       const doc = initial(), failed = append(doc, failure(doc).events);
       const unknown = world();
       unknown.controlUnreadable = true;
-      assert.equal(phase(unknown, failed).outcome, 'revert held by pause control');
+      assert.equal(phase(unknown, failed, { proveHistory: () => assert.fail('unreadable pause must precede the history write') }).outcome, 'revert held by pause control');
       assert.equal(unknown.writes.length, 0);
 
       const w = world();

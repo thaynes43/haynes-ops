@@ -328,7 +328,7 @@ export function pauseState(cm) {
   if (data?.pause !== undefined && typeof data.pause !== 'string') return null;
   return { pause: data?.pause || null };
 }
-export const pauseRefusal = (p, when) => (!p ? `unreadable: data.pause on upgrade-lane-state (${when})` : p.pause ? `paused ${when}: data.pause=${JSON.stringify(p.pause.slice(0, 80))}` : null);
+export const pauseRefusal = (p, when) => (!p ? `unreadable: data.pause on upgrade-lane-state (${when})` : p.pause ? `paused ${when}: data.pause is set` : null);
 const owedPauseRefusal = (p, when, owed) => p?.pause && owed ? null : pauseRefusal(p, when);
 // Only run-night, after replaying the durable failed/reverting item, supplies this
 // exact original PR and squash SHA. No ordinary subject or drill has this authority.

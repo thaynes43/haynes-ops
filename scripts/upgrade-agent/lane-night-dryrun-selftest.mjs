@@ -936,7 +936,7 @@ process.exit(0);
   }
 
   const failCases = [
-    ['configmaps', 'FAIL', 'unreadable: configmaps'], ['kustomizations.kustomize.toolkit.fluxcd.io', 'FAIL', 'unreadable: kustomizations'],
+    ['kustomizations.kustomize.toolkit.fluxcd.io', 'FAIL', 'unreadable: kustomizations'],
     ['helmreleases.helm.toolkit.fluxcd.io', 'FAIL', 'unreadable: helmreleases'],
     ['deployments.apps', 'FAIL', 'unreadable: deployments in media'], ['statefulsets.apps', 'FAIL', 'unreadable: statefulsets in media'], ['persistentvolumeclaims@media', 'FAIL', 'unreadable: persistentvolumeclaims in media'], ['replicationsources.volsync.backube', 'FAIL', 'unreadable: replicationsources'],
     ['replicationsources.volsync.backube', 'GARBAGE', 'unreadable: replicationsources'], ['backups.postgresql.cnpg.io', 'FAIL', 'unreadable: CNPG backups'],
@@ -947,6 +947,12 @@ process.exit(0);
     const w = baseWorld(res.endsWith('@media') ? [4477] : [4477, 4670]); w.k8s[res] = how; if (res === 'pods') w.k8s['pods@database'] = how;
     const r = await tick(w);
     ok(r.status === 0 && r.summary.would_merge === null && blk(r, 4477).includes(want), `${res} ${how} -> nothing picked, blocker "${want}"`, `exit ${r.status} pick=${JSON.stringify(r.summary.would_merge)} #4477: ${blk(r, 4477)}`);
+  }
+  {
+    const missingOrders = await tick({ ...baseWorld([4477]), configMapsListTimeout: true });
+    ok(missingOrders.status === 0 && missingOrders.summary.would_merge === null && missingOrders.ghWrites.length === 0 &&
+      blk(missingOrders, 4477).includes('unreadable: configmaps in upgrade-agent (work orders, pause)'),
+    'OP754: reading the named control after a list error cannot stand in for the missing work orders', blk(missingOrders, 4477));
   }
   {
     prom = { code: 500, body: {} };
@@ -1166,8 +1172,9 @@ process.exit(0);
     const wlw = baseWorld([4662]); wlw.lockWrite = true;
     await refusedLive('a lock write the API refuses', wlw, {}, /the change lock was not taken \(create refused: Error from server \(Forbidden\)/, 1);
     const wpz = baseWorld([4662]); wpz.pauseOnReread = 'tom 02:01';
-    const rp = await refusedLive('a pause set during the tick', wpz, {}, /paused before the lock take: data\.pause="tom 02:01"/, 0);
-    ok(rp.summary.change_lock?.why === 'paused (data.pause); no lock taken', 'a pause set during the tick: no lock take', JSON.stringify(rp.summary.change_lock));
+    const rp = await refusedLive('a pause set during the tick', wpz, {}, /paused before the lock take: data\.pause is set/, 0);
+    ok(rp.summary.change_lock?.why === 'paused (data.pause); no lock taken' && !JSON.stringify(rp.summary).includes('tom 02:01') &&
+      !rp.stderr.includes('tom 02:01'), 'a pause set during the tick stops the lock take without copying its reason', JSON.stringify(rp.summary.change_lock));
     // a stale lock expires by its lease: taken over, then released
     const wx = baseWorld([4662]); wx.lock = lockOf({ holder: 'upgrade-night/crashed/2', phase: 'taken', expires_at: '2026-11-02T06:50:00Z' });
     const rx = await tick(wx);
@@ -1198,7 +1205,7 @@ process.exit(0);
     // finding 1: a pause set after the lock take (here from the second read on) stops the merge
     const w1 = baseWorld([4662]); w1.pauseFromRead = 2; w1.pauseFromReadValue = 'tom 02:03';
     const r1 = await tick(w1, LIVE);
-    ok(r1.merges.length === 0 && /paused just before the merge call: data\.pause="tom 02:03"/.test(refs(r1)) && r1.lock?.data?.holder === '' && r1.lockWrites.length === 2, 'finding 1: a pause set after the lock take stops the merge (re-read just before the call); lock released', `merges=${r1.merges.length} ${refs(r1)}`);
+    ok(r1.merges.length === 0 && /paused just before the merge call: data\.pause is set/.test(refs(r1)) && r1.lock?.data?.holder === '' && r1.lockWrites.length === 2, 'finding 1: a pause set after the lock take stops the merge (re-read just before the call); lock released', `merges=${r1.merges.length} ${refs(r1)}`);
     const w1u = baseWorld([4662]); w1u.pauseFailFromRead = 2;
     const r1u = await tick(w1u, LIVE);
     ok(r1u.merges.length === 0 && /unreadable: data\.pause on upgrade-lane-state \(just before the merge call\)/.test(refs(r1u)), 'finding 1: a pause that cannot be read just before the call refuses', refs(r1u));
@@ -1249,7 +1256,8 @@ process.exit(0);
   {
     const w = baseWorld([4477]); w.k8s.configmaps.items.push({ metadata: { name: 'upgrade-lane-state' }, data: { pause: 'tom 2026-11-10' } });
     const r = await tick(w);
-    ok(r.status === 0 && /PAUSED/.test(r.stderr) && r.writes.length === 1 && r.summary.owed_work.paused &&
+    ok(r.status === 0 && /PAUSED/.test(r.stderr) && !r.stderr.includes('tom 2026-11-10') &&
+      !JSON.stringify(r.summary).includes('tom 2026-11-10') && r.writes.length === 1 && r.summary.owed_work.paused &&
       r.summary.owed_work.outstanding?.length === 0 && !r.calls.some(c => c.cmd === 'gh'), 'OP754: idle pause publishes a successful heartbeat and no GitHub activity', `exit ${r.status} writes ${r.writes.length} calls ${r.calls.map(c => c.cmd).join(',')}`);
     w.k8s.configmaps.items.at(-1).data.pause = false;
     const malformed = await tick(w, { UPGRADE_NIGHT_MODE: 'live' });
@@ -1303,6 +1311,25 @@ process.exit(0);
       const owed = baseWorld([4662]);
       owed.historySeed = doc;
       owed.k8s.configmaps.items.push(state({ pause: 'fixture hold', activity: JSON.stringify(a) }));
+      const missingControl = await tick({ ...owed, configMapsListTimeout: true, pauseFailFromRead: 1 }, live);
+      ok(missingControl.status === 1 && /unreadable: data\.pause/.test(missingControl.stderr) &&
+        missingControl.writes.length === 0 && !missingControl.calls.some(c => c.cmd === 'gh') &&
+        Verify.candidatesOf(owed.historySeed, { practice: false }).list.some(c => c.pr === pr),
+      'OP754: namespace list and named control failure stop every write despite durable verification debt and activity', missingControl.stderr);
+
+      const malformedWorld = structuredClone(owed);
+      malformedWorld.k8s.configmaps.items.at(-1).data.pause = false;
+      const malformedControl = await tick(malformedWorld, { ...live, FAKE_NOW: '2026-11-02T11:00:00Z' });
+      ok(malformedControl.status === 1 && malformedControl.writes.length === 0 &&
+        !malformedControl.calls.some(c => c.cmd === 'gh') && !N.readActivity(JSON.stringify(a), T('2026-11-02T11:00:00Z')),
+      'OP754: malformed control prevents even expiry cleanup of an existing activity', malformedControl.stderr);
+
+      const namedControl = await tick({ ...owed, configMapsListTimeout: true }, { ...live, FAKE_NOW: '2026-11-02T07:15:00Z' });
+      ok(namedControl.status === 0 && namedControl.summary.owed_work?.paused &&
+        namedControl.calls.some(c => c.argv.includes('metadata.name=upgrade-lane-state')) &&
+        namedControl.summary.verify?.evaluated?.includes(pr) && !namedControl.ghWrites.length && !namedControl.merges.length,
+      'OP754: a readable named pause preserves paused verification when the broad list is unavailable', JSON.stringify(namedControl.summary.owed_work));
+
       const pending = await tick(owed, { ...live, FAKE_NOW: '2026-11-02T07:15:00Z' });
       ok(pending.status === 0 && pending.summary.owed_work?.paused && pending.summary.verify?.evaluated?.includes(pr) &&
         pending.summary.owed_work.outstanding?.some(x => x.pr === pr && x.state === 'merged_unverified') &&

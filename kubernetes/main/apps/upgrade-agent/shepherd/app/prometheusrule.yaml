@@ -48,7 +48,7 @@ spec:
             ) == 1
           for: 2m
           labels:
-            severity: critical
+            severity: warning
           annotations:
             summary: "Upgrade-night is suspended and cannot start ticks to finish verification or rollback."
             description: "Check upgrade-lane-state summary.owed_work and upgrade-ledger for outstanding work. The schedule metric does not report whether work is owed."
