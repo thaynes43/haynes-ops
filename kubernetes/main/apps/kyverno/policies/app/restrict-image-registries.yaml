@@ -7,35 +7,34 @@
 # diff-scope, and image *provenance* by the verify-*-images policies; this is the
 # weakest of the three, kept as defense-in-depth (per Tom, 2026-07-02).
 #
-# OP1231 port of the legacy ClusterPolicy of the same name (Kyverno 1.20 no longer runs
-# ClusterPolicies). It reproduces the legacy engine's decisions exactly, including its
-# quirks, so the migration changes no admission result:
-#   - KINDS: Pods (and the pods/ephemeralcontainers subresource of kubectl debug, which
-#     legacy Kyverno matched for every Pod rule) plus the legacy autogen controllers.
+# Ported from the legacy ClusterPolicy in OP1231 (Kyverno 1.20 no longer runs
+# ClusterPolicies) and tightened in OP1244 (Tom 2026-12-15: "Close all 3"):
+#   - KINDS: Pods (and the pods/ephemeralcontainers subresource of kubectl debug) plus
+#     Deployment, DaemonSet, StatefulSet, ReplicaSet, ReplicationController, Job, CronJob.
+#   - IMAGES: every container, init container and ephemeral container image, and every
+#     image volume (volumes[].image.reference, the ImageVolume feature, enabled here),
+#     which mounts an image's content into a container (OP1244; legacy never checked it).
+#   - SIZE GUARD (OP1244): an object beyond fixed bounds (32 containers, 32 image
+#     volumes, 128 volumes, 512-character image references) is denied outright, so the
+#     per-image checks never run out of CEL budget and fail open (variables.withinBounds).
 #   - REGISTRY: as Kyverno's `images` context computed it. An image whose first path
 #     component has no '.' or ':', is not `localhost` and is lowercase gets the
 #     default registry docker.io (`busybox`, `library/x` -> docker.io); otherwise the
 #     first component is the registry, port included. `index.docker.io/...` is NOT
-#     docker.io (it was not allowlisted before either).
-#   - UNPARSEABLE IMAGE: the legacy engine could not build its `images` context, so
-#     the rule errored and the fail-open webhook admitted the request with a warning,
-#     whatever other containers held (verified live 2026-12-15 with a server-side dry
-#     run of a Job holding evil.example.io/x:1 and ghcr.io/Foo/Bar:1: admitted). Such an
-#     image cannot be pulled, but the other containers still run: a legacy bypass, kept
-#     for equivalence and flagged by OP1231 for a separate decision. Parsed with distribution/reference v0.6.0's
-#     grammar, its 255-character name limit and go-digest's sha256/384/512 lengths.
-#   - BLANK IMAGE (empty or whitespace): no `images` entry existed, the rule errored
-#     and the fail-open webhook admitted it. Evaluation stops at the first container,
-#     in the legacy order (containers, initContainers, ephemeralContainers), that is
-#     not allowed: a blank one before a non-allowlisted one admits, as before.
-#   - UPDATE (allowExistingViolations): denied only if the new object fails and the
-#     old object did not fail. The legacy engine judged each OLD container by the
-#     registry of the NEW container with the same name in the same list (its `images`
-#     context was never rebuilt for the old object), and errored on a name the new
-#     object lacks. So an UPDATE that points an existing container at a
-#     non-allowlisted registry was admitted (its pods are still denied at CREATE);
-#     one that adds a new container from such a registry was denied. Kept as is;
-#     changing it is a policy decision, not part of this migration.
+#     docker.io (it was never allowlisted).
+#   - UNPARSEABLE IMAGE (OP1244): denied. Any container image that does not parse
+#     (distribution/reference v0.6.0's grammar, its 255-character name limit and
+#     go-digest's sha256/384/512 lengths) denies the request. The legacy rule errored
+#     and admitted it, letting a foreign image beside it through.
+#   - BLANK IMAGE (empty or whitespace): no registry to judge. Evaluation stops at the
+#     first container, in order (containers, initContainers, ephemeralContainers),
+#     that is not allowed; a blank one there is a rule error and admits (fail-open), as
+#     before. The API server rejects a Pod with a blank image anyway.
+#   - UPDATE: denied if the new object fails and the old object, judged by ITS OWN
+#     images the same way, did not (a pre-existing violation is still admitted, as for
+#     every policy here). OP1244 closed the legacy quirk that judged old containers by
+#     the new images, which admitted repointing an existing container at a
+#     non-allowlisted registry.
 #
 # fail-open (failurePolicy Ignore), as before. Not generated into a native
 # ValidatingAdmissionPolicy, so enforcement stays in Kyverno's webhook.
@@ -94,64 +93,85 @@ spec:
         oldObject.kind == 'Pod' ? oldObject.spec :
         oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.spec.template.spec :
         oldObject.spec.template.spec
-    # Containers in the legacy foreach order: {g: list, n: name, i: image}.
+    # Every image reference, in order: containers, initContainers, ephemeralContainers,
+    # then image volumes (volumes[].image.reference). {g: list, n: name, i: image}.
     - name: newContainers
       expression: >-
         variables.newSpec.?containers.orValue([]).map(c, {'g': 'containers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.newSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
-        variables.newSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))})
+        variables.newSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.newSpec.?volumes.orValue([]).filter(v, v.?image.orValue(null) != null).map(v, {'g': 'volumes', 'n': string(v.?name.orValue('')), 'i': string(v.image.?reference.orValue(''))})
     - name: oldContainers
       expression: >-
         !variables.isUpdate ? [] :
         variables.oldSpec.?containers.orValue([]).map(c, {'g': 'containers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.oldSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
-        variables.oldSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))})
-    # The image references of the new object that Kyverno 1.19 would have parsed, and
-    # those it could not parse (any of which made the whole rule error: admitted).
-    - name: newImages
+        variables.oldSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.oldSpec.?volumes.orValue([]).filter(v, v.?image.orValue(null) != null).map(v, {'g': 'volumes', 'n': string(v.?name.orValue('')), 'i': string(v.image.?reference.orValue(''))})
+    # Bounded-cost guard (OP1244). Kyverno stops a CEL program that exceeds its per-program
+    # cost limit (1,000,000) with an error, and this fail-open policy then ADMITS the
+    # object. So the first validation requires the object to be within bounds no real
+    # workload comes near (live maxima 2026-12-15:
+    # 8 containers, 17 volumes, no image volumes, 179-character images), checking O(1) sizes first and bounded loops after
+    # (`&&` stops at the first false), and caps the strings the checks compare or
+    # regex-match that the API server does not already limit. The worst object inside the
+    # bounds, on both sides of an UPDATE, evaluates without error (update_test.go
+    # TestCostBounds); one outside them is denied here instead of slipping through.
+    - name: withinBounds
       expression: >-
-        variables.newContainers.filter(e, e.i.trim() != '').map(e, e.i)
-    - name: unparseable
+        cel.bind(specs, variables.isUpdate ? [variables.newSpec, variables.oldSpec] : [variables.newSpec],
+          specs.all(s,
+            size(s.?containers.orValue([])) + size(s.?initContainers.orValue([])) + size(s.?ephemeralContainers.orValue([])) <= 32 &&
+            size(s.?volumes.orValue([])) <= 128) &&
+          specs.all(s,
+            (s.?containers.orValue([]) + s.?initContainers.orValue([]) + s.?ephemeralContainers.orValue([]))
+              .all(c, size(string(c.?image.orValue(''))) <= 512) &&
+            size(s.?volumes.orValue([]).filter(v, v.?image.orValue(null) != null)) <= 32 &&
+            s.?volumes.orValue([]).all(v, v.?image.orValue(null) == null || size(string(v.image.?reference.orValue(''))) <= 512)))
+    # Every container of the new and (UPDATE) old object, judged on its own image:
+    # blank | unparseable | pass | fail.
+    - name: judged
       expression: >-
-        variables.newImages.filter(img,
+        (variables.newContainers.map(e, {'side': 'new', 'i': e.i}) +
+         variables.oldContainers.map(e, {'side': 'old', 'i': e.i}))
+        .map(e, cel.bind(img, e.i,
           cel.bind(i, img.indexOf('/'),
-          cel.bind(full,
-            (i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
-                         img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)))
-              ? 'docker.io/' + img : img,
+          cel.bind(dflt, i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
+                                     img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)),
+          cel.bind(full, dflt ? 'docker.io/' + img : img,
           cel.bind(base, full.contains('@') ? full.substring(0, full.indexOf('@')) : full,
           cel.bind(name, base.lastIndexOf(':') > base.lastIndexOf('/') ? base.substring(0, base.lastIndexOf(':')) : base,
-          !(full.matches(r'^((?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)(?::[\w][\w.-]{0,127})?(?:@[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,})?$') &&
-            size(name) <= 255 &&
-            (!full.contains('@') || cel.bind(d, full.substring(full.indexOf('@') + 1),
-              d.matches('^sha256:[a-f0-9]{64}$') || d.matches('^sha384:[a-f0-9]{96}$') || d.matches('^sha512:[a-f0-9]{128}$')))))))))
-    # pass | fail | error for one image, by the legacy registry rules.
-    - name: newStatuses
-      expression: >-
-        variables.newContainers.map(e,
-          e.i.trim() == '' ? 'error' :
-          cel.bind(i, e.i.indexOf('/'),
-            ((i == -1 || (!e.i.substring(0, i).contains('.') && !e.i.substring(0, i).contains(':') &&
-                          e.i.substring(0, i) != 'localhost' && e.i.substring(0, i).lowerAscii() == e.i.substring(0, i)))
-               ? 'docker.io' : e.i.substring(0, i)) in variables.allowed ? 'pass' : 'fail'))
-    - name: oldStatuses
-      expression: >-
-        variables.oldContainers.map(o,
-          cel.bind(m, variables.newContainers.filter(e, e.g == o.g && e.n == o.n && e.i.trim() != ''),
-            size(m) == 0 ? 'error' :
-            cel.bind(img, m[0].i, cel.bind(i, img.indexOf('/'),
-              ((i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
-                            img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)))
-                 ? 'docker.io' : img.substring(0, i)) in variables.allowed ? 'pass' : 'fail'))))
+            {'side': e.side, 'image': img, 'status':
+              img.trim() == '' ? 'blank' :
+              !(full.matches(r'^((?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)(?::[\w][\w.-]{0,127})?(?:@[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,})?$') &&
+                size(name) <= 255 &&
+                (!full.contains('@') || cel.bind(d, full.substring(full.indexOf('@') + 1),
+                  d.matches('^sha256:[a-f0-9]{64}$') || d.matches('^sha384:[a-f0-9]{96}$') || d.matches('^sha512:[a-f0-9]{128}$'))))
+                ? 'unparseable' :
+              ((dflt ? 'docker.io' : img.substring(0, i)) in variables.allowed ? 'pass' : 'fail')})))))))
+    # fail | error | pass for one side: any unparseable image fails; otherwise the
+    # first container that is not allowed decides (a blank one is an error).
     - name: newResult
       expression: >-
-        size(variables.unparseable) > 0 ? 'error' :
-        cel.bind(np, variables.newStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
+        cel.bind(st, variables.judged.filter(j, j.side == 'new').map(j, j.status),
+          st.exists(x, x == 'unparseable') ? 'fail' :
+          cel.bind(np, st.filter(x, x != 'pass'), size(np) == 0 ? 'pass' : np[0] == 'blank' ? 'error' : np[0]))
     - name: oldResult
       expression: >-
-        cel.bind(np, variables.oldStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
+        cel.bind(st, variables.judged.filter(j, j.side == 'old').map(j, j.status),
+          st.exists(x, x == 'unparseable') ? 'fail' :
+          cel.bind(np, st.filter(x, x != 'pass'), size(np) == 0 ? 'pass' : np[0] == 'blank' ? 'error' : np[0]))
   validations:
+    - expression: variables.withinBounds
+      message: >-
+        Refused: the object exceeds the sizes the registry check can evaluate (more than 32
+        containers, 32 image volumes or 128 volumes, or an image reference over 512
+        characters, longer than any valid one).
     - expression: >-
+        !variables.withinBounds ||
         variables.newResult != 'fail' || (variables.isUpdate && variables.oldResult == 'fail')
       messageExpression: >-
-        'A container image is from a non-allowlisted registry. Allowed: ' + variables.allowed.join(', ') + '.'
+        variables.judged.exists(j, j.side == 'new' && j.status == 'unparseable')
+          ? 'A container image reference does not parse: ' +
+            variables.judged.filter(j, j.side == 'new' && j.status == 'unparseable').map(j, j.image).join(', ')
+          : 'A container image is from a non-allowlisted registry. Allowed: ' + variables.allowed.join(', ') + '.'

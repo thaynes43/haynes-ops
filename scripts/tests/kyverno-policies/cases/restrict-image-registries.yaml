@@ -161,7 +161,7 @@ metadata:
   name: invalid-uppercase-path
   namespace: default
   annotations:
-    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/expect: deny
 spec:
   containers:
   - name: c0
@@ -173,7 +173,7 @@ metadata:
   name: invalid-short-digest
   namespace: default
   annotations:
-    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/expect: deny
 spec:
   containers:
   - name: c0
@@ -185,7 +185,7 @@ metadata:
   name: invalid-digest-algorithm
   namespace: default
   annotations:
-    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/expect: deny
 spec:
   containers:
   - name: c0
@@ -197,7 +197,7 @@ metadata:
   name: invalid-beside-foreign
   namespace: default
   annotations:
-    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/expect: deny
 spec:
   containers:
   - name: c0
@@ -357,3 +357,72 @@ spec:
         image: evil.io/x
       - name: b
         image: ' '
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-volume-foreign
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: a
+    image: busybox:1.36
+    volumeMounts:
+    - name: v
+      mountPath: /v
+  volumes:
+  - name: v
+    image:
+      reference: evil.io/payload:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-volume-allowed
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: a
+    image: busybox:1.36
+  volumes:
+  - name: v
+    image:
+      reference: ghcr.io/x/payload:1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: image-volume-unparseable
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: a
+    image: busybox:1.36
+  volumes:
+  - name: v
+    image:
+      reference: ghcr.io/Foo/Bar:1
+---
+# OP1244 size bound
+apiVersion: "v1"
+kind: "Pod"
+metadata: {"name": "thirty-two-containers", "namespace": "default", "annotations": {"kyverno-test.haynesops.com/expect": "allow"}}
+spec: {"containers": [{"name": "c0", "image": "busybox:1.36"}, {"name": "c1", "image": "busybox:1.36"}, {"name": "c2", "image": "busybox:1.36"}, {"name": "c3", "image": "busybox:1.36"}, {"name": "c4", "image": "busybox:1.36"}, {"name": "c5", "image": "busybox:1.36"}, {"name": "c6", "image": "busybox:1.36"}, {"name": "c7", "image": "busybox:1.36"}, {"name": "c8", "image": "busybox:1.36"}, {"name": "c9", "image": "busybox:1.36"}, {"name": "c10", "image": "busybox:1.36"}, {"name": "c11", "image": "busybox:1.36"}, {"name": "c12", "image": "busybox:1.36"}, {"name": "c13", "image": "busybox:1.36"}, {"name": "c14", "image": "busybox:1.36"}, {"name": "c15", "image": "busybox:1.36"}, {"name": "c16", "image": "busybox:1.36"}, {"name": "c17", "image": "busybox:1.36"}, {"name": "c18", "image": "busybox:1.36"}, {"name": "c19", "image": "busybox:1.36"}, {"name": "c20", "image": "busybox:1.36"}, {"name": "c21", "image": "busybox:1.36"}, {"name": "c22", "image": "busybox:1.36"}, {"name": "c23", "image": "busybox:1.36"}, {"name": "c24", "image": "busybox:1.36"}, {"name": "c25", "image": "busybox:1.36"}, {"name": "c26", "image": "busybox:1.36"}, {"name": "c27", "image": "busybox:1.36"}, {"name": "c28", "image": "busybox:1.36"}, {"name": "c29", "image": "busybox:1.36"}, {"name": "c30", "image": "busybox:1.36"}, {"name": "c31", "image": "busybox:1.36"}]}
+---
+# OP1244 size bound
+apiVersion: "v1"
+kind: "Pod"
+metadata: {"name": "thirty-three-containers", "namespace": "default", "annotations": {"kyverno-test.haynesops.com/expect": "deny"}}
+spec: {"containers": [{"name": "c0", "image": "busybox:1.36"}, {"name": "c1", "image": "busybox:1.36"}, {"name": "c2", "image": "busybox:1.36"}, {"name": "c3", "image": "busybox:1.36"}, {"name": "c4", "image": "busybox:1.36"}, {"name": "c5", "image": "busybox:1.36"}, {"name": "c6", "image": "busybox:1.36"}, {"name": "c7", "image": "busybox:1.36"}, {"name": "c8", "image": "busybox:1.36"}, {"name": "c9", "image": "busybox:1.36"}, {"name": "c10", "image": "busybox:1.36"}, {"name": "c11", "image": "busybox:1.36"}, {"name": "c12", "image": "busybox:1.36"}, {"name": "c13", "image": "busybox:1.36"}, {"name": "c14", "image": "busybox:1.36"}, {"name": "c15", "image": "busybox:1.36"}, {"name": "c16", "image": "busybox:1.36"}, {"name": "c17", "image": "busybox:1.36"}, {"name": "c18", "image": "busybox:1.36"}, {"name": "c19", "image": "busybox:1.36"}, {"name": "c20", "image": "busybox:1.36"}, {"name": "c21", "image": "busybox:1.36"}, {"name": "c22", "image": "busybox:1.36"}, {"name": "c23", "image": "busybox:1.36"}, {"name": "c24", "image": "busybox:1.36"}, {"name": "c25", "image": "busybox:1.36"}, {"name": "c26", "image": "busybox:1.36"}, {"name": "c27", "image": "busybox:1.36"}, {"name": "c28", "image": "busybox:1.36"}, {"name": "c29", "image": "busybox:1.36"}, {"name": "c30", "image": "busybox:1.36"}, {"name": "c31", "image": "busybox:1.36"}, {"name": "c32", "image": "busybox:1.36"}]}
+---
+# OP1244 size bound
+apiVersion: "v1"
+kind: "Pod"
+metadata: {"name": "image-reference-over-512", "namespace": "default", "annotations": {"kyverno-test.haynesops.com/expect": "deny"}}
+spec: {"containers": [{"name": "c", "image": "ghcr.io/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}
