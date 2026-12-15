@@ -1015,11 +1015,11 @@ async function tick() {
   const keepDrill = !planned.some(e => e.drill && e.type === 'drill-requested') ||
     (!hold && !M.pauseRefusal(M.readPause(rules, run), 'before recording a drill request'));
   const verifyEvents = planned.filter(e => !e.drill || (!hold && (e.type !== 'drill-requested' || keepDrill)));
+  // This paused tick did not list the queue. Do not use an empty list as
+  // evidence that the ledger's prior open carriers have all left the queue.
+  const openPrs = control.pause && history ? [...new Set([...history.items.values()]
+    .filter(s => H.OPEN.includes(s.item.state)).map(s => s.item.carrier?.pr).filter(Number.isInteger))] : nums;
   try {
-    // This paused tick did not list the queue. Do not use an empty list as
-    // evidence that the ledger's prior open carriers have all left the queue.
-    const openPrs = control?.pause && history ? [...new Set([...history.items.values()]
-      .filter(s => H.OPEN.includes(s.item.state)).map(s => s.item.carrier?.pr).filter(Number.isInteger))] : nums;
     hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at, records, openPrs,
       verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now });
   } catch (e) { hist = { summary: { error: M.publicDetail(e.message), written: false, write: 'failed' }, terminals: [] }; }
