@@ -6,6 +6,9 @@ Every resource under cases/ carries the decision it must get, in annotations:
   kyverno-test.haynesops.com/operation  CREATE (default) | UPDATE (old object == new)
   kyverno-test.haynesops.com/requester  a username (e.g. the dev-env broker), optional
 
+cases/default-cpu-request.yaml instead says which Namespaces get a generated
+LimitRange (`expect: generate | skip`).
+
 The policies under kubernetes/main/apps/kyverno/policies/app are evaluated with every
 Kyverno CLI in KYVERNO_CLIS (comma-separated paths). While the legacy kyverno.io
 ClusterPolicies still exist (policies/app/legacy, OP1231 migration window), the same
@@ -143,6 +146,30 @@ class PolicyDecisions(unittest.TestCase):
 
     def test_verify_haynesnetwork_images(self):
         self.run_policy('verify-haynesnetwork-images')
+
+    def test_default_cpu_request_generation(self):
+        """The GeneratingPolicy creates exactly one 50m LimitRange per non-system namespace."""
+        if not clis():
+            self.skipTest('set KYVERNO_CLIS to evaluate')
+        docs = [d for d in yaml.safe_load_all((CASES / 'default-cpu-request.yaml').read_text()) if d]
+        expected = sorted(d['metadata']['name'] for d in docs
+                          if d['metadata']['annotations'][A + 'expect'] == 'generate')
+        for cli in clis():
+            with self.subTest(engine=Path(cli).parent.name):
+                run = subprocess.run([cli, 'apply', str(APP / 'default-cpu-request.yaml'),
+                                      '--resource', str(CASES / 'default-cpu-request.yaml')],
+                                     env=dict(os.environ, GOMAXPROCS='2'), text=True, capture_output=True, timeout=120)
+                generated = []
+                for chunk in run.stdout.split('---'):
+                    try:
+                        doc = yaml.safe_load(chunk[chunk.find('apiVersion:'):]) if 'kind: LimitRange' in chunk else None
+                    except yaml.YAMLError:
+                        doc = None
+                    if doc:
+                        self.assertEqual(doc['metadata']['name'], 'default-cpu-request')
+                        self.assertEqual(doc['spec'], {'limits': [{'type': 'Container', 'defaultRequest': {'cpu': '50m'}}]})
+                        generated.append(doc['metadata']['namespace'])
+                self.assertEqual(sorted(generated), expected, run.stdout[-3000:] + run.stderr[-1000:])
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/kyverno/main/api/kyverno/v1/clusterpolicy.json
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/policies.kyverno.io/generatingpolicy_v1.json
 # Cluster-wide backstop so no pod is ever BestEffort again (Tom's ruling, 2026-10-06,
 # Q-08). In the 2026-10-05 outage (23:42-00:12Z) a runaway agent saturated talosm02
 # and every BestEffort pod there (CPU weight 1: EMQX, traefik, authentik, ...) starved
@@ -36,12 +36,18 @@
 # create/update/patch/delete on limitranges, and the controller is bound to `view` for
 # reads, so no aggregated ClusterRole is needed.
 #
-# synchronize: Kyverno keeps the LimitRange as declared (a hand edit or delete is
-# reverted). generateExisting: the namespaces that existed before this policy get one
-# too. fail-open (failurePolicy Ignore) so a Kyverno outage never blocks a Namespace
-# create/update; a namespace created during one gets its LimitRange on its next update.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# OP1231: policies.kyverno.io port of the legacy ClusterPolicy of the same name (Kyverno
+# 1.20 no longer runs ClusterPolicies). Same trigger (Namespace CREATE/UPDATE), same
+# exclusions and Terminating skip, same LimitRange. synchronize: Kyverno keeps the
+# LimitRange as declared (a hand edit or delete is reverted). generateExisting: the
+# namespaces that existed before this policy get one too. It keeps the legacy name on
+# purpose: the LimitRanges the legacy policy generated carry
+# generate.kyverno.io/policy-name=default-cpu-request and their namespace's trigger UID,
+# which is what a GeneratingPolicy of this name recognizes as its own, so it adopts them
+# in place instead of skipping them as foreign. GeneratingPolicy webhooks are always
+# fail-open (Ignore), like the legacy webhookConfiguration.
+apiVersion: policies.kyverno.io/v1
+kind: GeneratingPolicy
 metadata:
   name: default-cpu-request
   annotations:
@@ -51,45 +57,41 @@ metadata:
       Generates a LimitRange in every non-system namespace that gives containers
       without a CPU request a 50m request (no limit), so no pod is BestEffort.
 spec:
-  webhookConfiguration:
-    failurePolicy: Ignore
-  rules:
-    - name: generate-default-cpu-request
-      match:
-        any:
-          - resources:
-              kinds:
-                - Namespace
-      exclude:
-        any:
-          - resources:
-              names:
-                - kube-system
-                - kube-public
-                - kube-node-lease
-                - flux-system
-                - kyverno
-      # A namespace being deleted can no longer take new objects; skip it rather than
-      # log a failed create.
-      preconditions:
-        all:
-          - key: "{{ request.object.status.phase || '' }}"
-            operator: NotEquals
-            value: Terminating
-      generate:
-        generateExisting: true
-        synchronize: true
-        # OP1231: when this legacy policy is deleted, leave its LimitRanges in place for
-        # the GeneratingPolicy of the same name to adopt (the default, false, would
-        # delete all of them with the policy).
-        orphanDownstreamOnPolicyDelete: true
-        apiVersion: v1
-        kind: LimitRange
-        name: default-cpu-request
-        namespace: "{{ request.object.metadata.name }}"
-        data:
-          spec:
-            limits:
-              - type: Container
-                defaultRequest:
-                  cpu: 50m
+  evaluation:
+    generateExisting:
+      enabled: true
+    synchronize:
+      enabled: true
+    # Keep the LimitRanges if this policy is ever deleted (e.g. a revert): deleting all
+    # of them at once would leave new pods BestEffort until something regenerates them.
+    # The legacy policy carried the same setting for its last day (OP1231).
+    orphanDownstreamOnPolicyDelete:
+      enabled: true
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: not-a-system-namespace
+      expression: >-
+        !(object.metadata.name in ['kube-system', 'kube-public', 'kube-node-lease', 'flux-system', 'kyverno'])
+    # A namespace being deleted can no longer take new objects; skip it rather than
+    # log a failed create.
+    - name: not-terminating
+      expression: >-
+        object.?status.?phase.orValue('') != 'Terminating'
+  variables:
+    - name: limitRange
+      expression: >-
+        [
+          {
+            "apiVersion": dyn("v1"),
+            "kind": dyn("LimitRange"),
+            "metadata": dyn({"name": "default-cpu-request", "namespace": string(object.metadata.name)}),
+            "spec": dyn({"limits": [{"type": dyn("Container"), "defaultRequest": dyn({"cpu": "50m"})}]})
+          }
+        ]
+  generate:
+    - expression: generator.Apply(object.metadata.name, variables.limitRange)

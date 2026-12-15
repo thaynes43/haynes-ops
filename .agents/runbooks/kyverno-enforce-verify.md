@@ -114,7 +114,11 @@ q() {
 # ── 1. Did ENFORCE block anything real? (admission_request + enforce + fail — NOT audit,
 #       NOT background scan.) Use a window matching your cadence, e.g. [31d] if monthly.
 #       Any non-zero => something got denied at admission; go to "On a finding".
-q 'sum by (policy_name) (increase(kyverno_policy_results_total{rule_execution_cause="admission_request",policy_validation_mode="enforce",rule_result="fail"}[31d]))' \
+#       Since OP1231 (Kyverno 1.20) the enforce policies are policies.kyverno.io types,
+#       counted in kyverno_validating_policy_results_total and
+#       kyverno_image_validating_policy_results_total (a Deny image policy blocks on
+#       `error` too); the legacy metric only covers history before the migration.
+q 'sum by (policy_name) (increase(kyverno_policy_results_total{rule_execution_cause="admission_request",policy_validation_mode="enforce",rule_result="fail"}[31d]) or increase(kyverno_validating_policy_results_total{execution_cause="admission_request",policy_validation_mode="Deny",result="fail"}[31d]) or increase(kyverno_image_validating_policy_results_total{execution_cause="admission_request",policy_validation_mode="Deny",result=~"fail|error"}[31d]))' \
   | jq -r '.data.result[] | "\(.metric.policy_name): \(.value[1]|tonumber|floor) blocks"'
 
 # ── 2. Any stuck provisioning right now? (the OpenEBS-class symptom) ──

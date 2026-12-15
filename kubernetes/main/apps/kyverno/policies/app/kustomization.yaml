@@ -3,12 +3,14 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  # policies.kyverno.io (CEL) policies and their exceptions (OP1231).
+  # policies.kyverno.io (CEL) ports of the former kyverno.io ClusterPolicies and
+  # PolicyExceptions (OP1231; Kyverno 1.20 no longer executes the kyverno.io kinds).
   - ./restrict-image-registries.yaml
   - ./restrict-rbac-escalation.yaml
   - ./pod-security-baseline.yaml
   - ./verify-thaynes43-images.yaml
   - ./verify-haynesnetwork-images.yaml
+  - ./default-cpu-request.yaml
   - ./exceptions/multus-rbac.yaml
   - ./exceptions/dev-env-admin-catalog.yaml
   - ./exceptions/rbac-legit.yaml
@@ -17,23 +19,6 @@ resources:
   - ./exceptions/llama-card-b-power-cap.yaml
   - ./exceptions/arc-dind.yaml
   - ./exceptions/dev-env-maintenance.yaml
-  # OP1231 migration window: the legacy kyverno.io ClusterPolicies and PolicyExceptions
-  # keep enforcing beside their CEL ports until the ports are verified live, then go.
-  # Kyverno 1.20 no longer executes these kinds.
-  - ./legacy/restrict-image-registries.yaml
-  - ./legacy/restrict-rbac-escalation.yaml
-  - ./legacy/pod-security-baseline.yaml
-  - ./legacy/verify-thaynes43-images.yaml
-  - ./legacy/verify-haynesnetwork-images.yaml
-  - ./legacy/default-cpu-request.yaml
-  - ./legacy/exceptions/multus-rbac.yaml
-  - ./legacy/exceptions/dev-env-admin-catalog.yaml
-  - ./legacy/exceptions/rbac-legit.yaml
-  - ./legacy/exceptions/pss-baseline.yaml
-  - ./legacy/exceptions/egpu-test-capabilities.yaml
-  - ./legacy/exceptions/llama-card-b-power-cap.yaml
-  - ./legacy/exceptions/arc-dind.yaml
-  - ./legacy/exceptions/dev-env-maintenance.yaml
   # Already policies.kyverno.io types.
   - ./dev-env-require-cpu-limit.yaml
   - ./dev-env-exec-guard.yaml

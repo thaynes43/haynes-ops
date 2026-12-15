@@ -422,8 +422,6 @@
           "kubernetes/main/apps/ai/llama-server/**",
           "kubernetes/main/apps/kyverno/policies/app/exceptions/llama-card-b-power-cap.yaml",
           "kubernetes/main/apps/kyverno/policies/app/pod-security-baseline.yaml",
-          "kubernetes/main/apps/kyverno/policies/app/legacy/exceptions/llama-card-b-power-cap.yaml",
-          "kubernetes/main/apps/kyverno/policies/app/legacy/pod-security-baseline.yaml",
           "scripts/gpu-soak/render-job.sh",
           "scripts/tests/gpu-cap/**",
           ".github/workflows/gpu-cap-test.yml"
