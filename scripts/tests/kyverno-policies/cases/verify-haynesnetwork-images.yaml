@@ -55,7 +55,7 @@ metadata:
   name: hn-unsigned-beside-unparseable
   namespace: frontend
   annotations:
-    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/expect: deny
 spec:
   containers:
   - name: web
@@ -160,3 +160,35 @@ spec:
       containers:
       - name: web
         image: ghcr.io/thaynes43/haynesnetwork:v0.1.0
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hn-unsigned-image-volume
+  namespace: frontend
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: web
+    image: busybox:1.36
+  volumes:
+  - name: v
+    image:
+      reference: ghcr.io/thaynes43/haynesnetwork:v0.1.0
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hn-signed-image-volume
+  namespace: frontend
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: web
+    image: busybox:1.36
+  volumes:
+  - name: v
+    image:
+      reference: ghcr.io/thaynes43/haynesnetwork:v0.127.1

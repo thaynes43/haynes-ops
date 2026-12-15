@@ -8,10 +8,10 @@ package update
 //     OLD object (the `-old-object` twins), as the legacy PSS handler did;
 //   - restrict-rbac-escalation judges the old object without exceptions, as the legacy
 //     deny handler did;
-//   - restrict-image-registries judges each old container by the registry of the new
-//     container with the same name, and errors on a name the new object lacks, as the
-//     legacy foreach did (its `images` context was never rebuilt for the old object).
-// Each expectation names the legacy engine code that decided it. Finite synthetic
+//   - restrict-image-registries judges the old object by its own images (OP1244 closed
+//     the legacy quirk that judged old containers by the new images).
+// Each expectation says why (the legacy engine code that decided it, or the OP1244
+// rule that replaced it). Finite synthetic
 // admissions only: no cluster, no network.
 
 import (
@@ -260,13 +260,19 @@ func TestRegistryUpdates(t *testing.T) {
 	for _, c := range []admissionCase{
 		{name: "repoint an existing container", gvr: deployments, kind: "Deployment",
 			old: deployment("d1", "default", nil, named("web", "busybox")), new: deployment("d1", "default", nil, named("web", "evil.io/x")),
-			allow: true, why: "old container web judged by the NEW web image (stale images context): old fails too"},
+			allow: false, why: "OP1244: the old object is judged by its own images, which pass; the new one fails"},
+		{name: "introduce an unparseable image", gvr: deployments, kind: "Deployment",
+			old: deployment("d4", "default", nil, named("web", "busybox")), new: deployment("d4", "default", nil, named("web", "busybox", "side", "ghcr.io/Foo/Bar:1")),
+			allow: false, why: "OP1244: an unparseable image fails the new object; the old one passed"},
+		{name: "keep an unparseable image", gvr: deployments, kind: "Deployment",
+			old: deployment("d5", "default", nil, named("side", "ghcr.io/Foo/Bar:1")), new: deployment("d5", "default", obj{"a": "b"}, named("side", "ghcr.io/Foo/Bar:1")),
+			allow: true, why: "pre-existing violation: the old object failed too"},
 		{name: "add a foreign container", gvr: deployments, kind: "Deployment",
 			old: deployment("d2", "default", nil, named("web", "busybox")), new: deployment("d2", "default", nil, named("web", "busybox", "side", "evil.io/x")),
 			allow: false, why: "old container web maps to an allowed image: old passes, new fails"},
 		{name: "rename into a foreign container", gvr: deployments, kind: "Deployment",
 			old: deployment("d3", "default", nil, named("web", "busybox")), new: deployment("d3", "default", nil, named("api", "evil.io/x")),
-			allow: false, why: "old name web is missing from the new images: old errors, not fails"},
+			allow: false, why: "the old object passes on its own images; the new one fails"},
 		{name: "keep a foreign container", gvr: pods, kind: "Pod",
 			old: pod("p1", "default", nil, named("web", "evil.io/x")), new: pod("p1", "default", nil, named("web", "evil.io/x", "side", "busybox")),
 			allow: true, why: "pre-existing violation"},
