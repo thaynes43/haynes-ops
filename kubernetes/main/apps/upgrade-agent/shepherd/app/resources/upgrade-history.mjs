@@ -302,7 +302,7 @@ export function validPilotProof(p) {
 // The merge/recovery debt outlives the change lock, a process restart and event rotation.
 // A single reservation consumes that local night's ordinary attempt even if GitHub
 // refuses it. An unknown result holds subsequent nights until it can be established.
-export function pilotHistoryRefusal(snapshot, now, rules) {
+export function pilotHistoryRefusal(snapshot, now, rules, reservation = null) {
   const { saved, marker, history } = snapshot || {};
   if (!saved?.rv || !history || !marker?.backfilled_at || !Number.isFinite(Date.parse(marker.backfilled_at)) ||
       saved.doc.meta.backfill?.compare?.match !== true || saved.doc.meta.catch_up_mismatch || !historyConfig(rules).ok || history.dups) {
@@ -313,8 +313,11 @@ export function pilotHistoryRefusal(snapshot, now, rules) {
   const p = pilotSlot(saved.doc);
   if (!p.ok) return 'ordinary upgrade held: unreadable pilot reservation';
   const slot = p.slot;
-  if (slot && (Date.parse(slot.at) > now || slot.state === 'reserved')) return 'ordinary upgrade held: an earlier pilot attempt has no proved outcome';
-  if (slot && sameNight(Date.parse(slot.at))) return 'ordinary upgrade held: the nightly pilot slot was already used';
+  const ownsSlot = reservation && slot?.state === 'reserved' && now < Date.parse(slot.deadline) &&
+    ['pr', 'head', 'item', 'file', 'at', 'deadline'].every(key => slot[key] === reservation[key]);
+  if (reservation && !ownsSlot) return 'ordinary upgrade held: the exact pilot reservation changed or expired before the merge call';
+  if (slot && (Date.parse(slot.at) > now || (slot.state === 'reserved' && !ownsSlot))) return 'ordinary upgrade held: an earlier pilot attempt has no proved outcome';
+  if (slot && !ownsSlot && sameNight(Date.parse(slot.at))) return 'ordinary upgrade held: the nightly pilot slot was already used';
   if (slot?.state === 'merged' && history.items.get(slot.item)?.item.rollback?.sha !== slot.sha) {
     return 'ordinary upgrade held: the pilot merge is missing from durable replay';
   }
@@ -362,22 +365,36 @@ export function reservePilot({ snapshot, rec, proof, repo, now, startedAt = now,
     : { why: 'ordinary upgrade held: the pilot reservation could not be written at the history resourceVersion' };
 }
 
-// Resolve a lost reply only with the exact PR/head, a squash on main, and the
-// lane's bot inside the reserved call interval. OPEN after an unknown reply is
-// insufficient: GitHub might still finish the merge.
-export function pilotOutcome(slot, verdict, repo, rules, run, now) {
+// Resolve a lost reply only with evidence tied to the reserved PR and head.
+export function pilotOutcome(slot, verdict, repo, rules, run, now, readMore = () => true) {
   if (!slot || slot.state !== 'reserved') return null;
   if (verdict?.reservation === slot.at && verdict.pr === slot.pr && verdict.head === slot.head &&
-      (verdict.verdict === 'refused' || (verdict.verdict === 'merge-failed' && verdict.merge_denied))) return { state: 'no-merge' };
+      verdict.verdict === 'refused' && verdict.merge_call === 'not made (refused)') return { state: 'no-merge' };
+
   const pull = M.readPull(repo, slot.pr, run);
-  const at = Date.parse(pull?.merged_at || '');
-  const start = Math.floor(Date.parse(slot.at) / 1000) * 1000;
-  if (pull?.number !== slot.pr || pull.head?.sha !== slot.head || pull.merged !== true ||
-      actorOf(pull.merged_by?.login, historyConfig(rules))?.kind !== 'shepherd' ||
-      !(at >= start && at <= Math.min(now, Date.parse(slot.deadline)))) return null;
-  const target = L.revertTarget(repo, slot.pr, run);
-  if (!target || target.sha !== pull.merge_commit_sha || target.paths.length !== 1 || target.paths[0] !== slot.file) return null;
-  return { state: 'merged', sha: target.sha, at: pull.merged_at };
+  if (pull?.number !== slot.pr || pull.head?.sha !== slot.head ||
+      pull.base?.ref !== 'main' || pull.base.repo?.full_name !== repo || pull.head.repo?.full_name !== repo) return null;
+  const deadline = Date.parse(slot.deadline);
+  if (pull.merged === true) {
+    const at = Date.parse(pull.merged_at || '');
+    const start = Math.floor(Date.parse(slot.at) / 1000) * 1000;
+    if (pull.state !== 'closed' || actorOf(pull.merged_by?.login, historyConfig(rules))?.kind !== 'shepherd' ||
+        !(at >= start && at <= Math.min(now, deadline))) return null;
+    const target = L.revertTarget(repo, slot.pr, run);
+    if (!target || target.sha !== pull.merge_commit_sha || target.paths.length !== 1 || target.paths[0] !== slot.file) return null;
+    return { state: 'merged', sha: target.sha, at: pull.merged_at };
+  }
+
+  // An expired deadline alone or an apparently open PR cannot exclude a pending
+  // merge. Both fresh reads must agree, with an explicit absence of queued work.
+  if (!(now > deadline) || pull.merged !== false || pull.merged_at !== null ||
+      !['open', 'closed'].includes(pull.state) || pull.merged_by != null || pull.auto_merge != null || !readMore()) return null;
+  const queue = L.readPilotQueue(pull.node_id, run);
+  if (!queue || queue.id !== pull.node_id || queue.number !== slot.pr || queue.headRefOid !== slot.head ||
+      queue.baseRefName !== 'main' || queue.repository?.nameWithOwner !== repo || queue.headRepository?.nameWithOwner !== repo ||
+      queue.state !== pull.state.toUpperCase() || queue.merged !== false || queue.mergedAt !== null ||
+      queue.autoMergeRequest !== null || queue.isInMergeQueue !== false || queue.mergeQueueEntry !== null) return null;
+  return { state: 'no-merge' };
 }
 export function prIndex(st) {
   const by = new Map();
@@ -550,7 +567,10 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
       merged: { merge_commit: pilotResult.sha, merged_at: pilotResult.at }, merge_call: 'pinned pilot merge confirmed on main' }, { repo, at: slot.at });
     if (!events.every(e => add(s, e, slot.pr))) return { ok: false, why: 'the exact pilot merge could not be replayed' };
     pilotState = 'merged';
-  } else if (pilotState === 'reserved' && pilotResult?.state === 'no-merge') pilotState = 'no-merge';
+  } else if (pilotState === 'reserved' && pilotResult?.state === 'no-merge' &&
+      !scan.list?.some(pr => pr.number === slot.pr) && fates.get(slot.pr)?.state !== 'MERGED') {
+    pilotState = 'no-merge';
+  }
   // While the result is unknown, catch-up must not relabel the lane's merge as the
   // shepherd's or replace the observed item with a later head of the same PR.
   const pendingPilot = pilotState === 'reserved' ? slot.pr : null;
@@ -880,7 +900,8 @@ export function historyPhase({ rules, run, env, repo, at, records, openPrs, verd
   if (!p.ok) return stuck(`${p.why}; nothing written (a history this tick cannot read is not overwritten)`);
   if (mk.marker && p.empty) return { summary: { ...sum, write: 'stuck', lost: { marker: mk.marker }, why_not: `the history was lost: upgrade-ledger-marker says a history exists (created ${mk.marker.created_at}${mk.marker.backfilled_at ? `, backfilled ${mk.marker.backfilled_at}` : ''}), but upgrade-ledger is ${read.found ? 'empty' : 'absent'}. Nothing is written until a person restores upgrade-ledger or deletes upgrade-ledger-marker (runbook: "The history was lost")`, elapsed_ms: clock() - t0 }, terminals: [] };
   const slot = pilotSlot(p.doc).slot;
-  const pilotResult = reconcilePilot && slot?.state === 'reserved' && budget.pr() ? pilotOutcome(slot, verdict, repo, rules, run, clock()) : null;
+  const pilotResult = reconcilePilot && slot?.state === 'reserved' && budget.pr()
+    ? pilotOutcome(slot, verdict, repo, rules, run, clock(), () => budget.pr()) : null;
   const backfilling = !p.doc.meta.backfill;
   const since = backfilling ? iso(Date.parse(at) - cfg.backfill_days * 864e5) : catchUpSince(p.doc, cfg);
   const scan = readMerged(repo, since, at, cfg, run, budget, rules.renovate_pr_authors || []);

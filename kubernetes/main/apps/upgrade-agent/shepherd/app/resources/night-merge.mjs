@@ -521,9 +521,10 @@ export function releaseLock(held, { now, env, note }) {
 // keeps the lock) is set by the caller immediately before the call, not here: an exit
 // between this write and the call releases the lock (story 551, S4). A SIGKILL there
 // leaves the merging phase to its lease: no handler runs.
-export function beginMerge(held, { now, env, leaseSeconds }) {
+export function beginMerge(held, { now, env, leaseSeconds, reservation = null }) {
   if (!held?.rv) return { ok: false, why: 'the change lock has no known resourceVersion; not merging on it' };
-  const data = { ...held.data, pr: String(held.pr), head: held.head, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merge_started_at: iso(now) };
+  const data = { ...held.data, pr: String(held.pr), head: held.head, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000),
+    lease_seconds: String(leaseSeconds), merge_started_at: iso(now), ...(reservation ? { pilot_reservation_at: reservation } : {}) };
   const w = writeLock('replace', lockManifest(data, held.rv), env || held.env);
   if (!w.ok || !w.rv) return { ok: false, why: `the change lock could not be moved to phase merging (${w.ok ? 'no resourceVersion came back' : w.detail}); not merging` };
   held.rv = w.rv; held.data = data;
@@ -1691,16 +1692,24 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     const p1 = owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed);
     if (p1) v.pr_refusals.push(p1);
     if (v.pr_refusals.length || v.lane_refusals.length) { v.pr_ready = v.pr_refusals.length === 0; v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
-    const begin = beginMerge(held, { now: clock(), env, leaseSeconds: cfg.post_merge_lease_seconds });
+    let reservation = null;
+    if (!revert) {
+      // A crash before reservation leaves only the pre-call 'taken' lease.
+      // Publish 'merging' before rechecking the pilot so the shepherd stands aside.
+      const reserved = pilot.reserve();
+      if (reserved.why) { v.lane_refusals.push(reserved.why); v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
+      reservation = reserved.slot;
+      v.reservation = reservation.at;
+    }
+    const begin = beginMerge(held, { now: clock(), env, leaseSeconds: cfg.post_merge_lease_seconds, reservation: reservation?.at });
     if (!begin.ok) { v.lane_refusals.push(begin.why); v.merge_call = 'not made (refused)'; out.verdict = v; return out; }
-    // F4 after the merging write: a shepherd Job that started after the step's read either
-    // reads this phase (and stands aside) or is seen here. Seen: yield, release the lock
-    // (no merge call was made) and let the next tick try again.
+    // F4 after publishing 'merging': a racing Job either sees this phase
+    // and stands aside or is visible here and the lane yields.
     const jobs1 = readMergingJobs(run);
     v.shepherd_jobs_at_merge_call = jobs1;
     if (!jobs1.readable || jobs1.active.length) {
       v.yielded = 'yielded-to-shepherd';
-      v.lane_refusals.push(`F4 at the merge call: ${jobs1.why}; yielded-to-shepherd, the next tick tries again`);
+      v.lane_refusals.push(`F4 at the merge call: ${jobs1.why}; yielded-to-shepherd`);
       v.merge_call = 'not made (yielded)'; out.verdict = v; return out;
     }
     if (revert) {
@@ -1714,7 +1723,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
         v.merge_call = 'not made (refused)'; out.verdict = v; return out;
       }
     } else {
-      const why = pilot.recheck();
+      const why = pilot.recheck(reservation);
       if (why) v.lane_refusals.push(why);
     }
     // The lock write and final shepherd/claim/check reads above can take time.
@@ -1730,22 +1739,21 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       v.merge_call = 'not made (refused)'; out.verdict = v; return out;
     }
     if (!revert) {
-      const reserved = pilot.reserve();
-      if (reserved.why) v.lane_refusals.push(reserved.why);
-      else {
-        v.reservation = reserved.slot.at;
-        const jobs = readMergingJobs(run);
-        if (!jobs.readable || jobs.active.length) v.lane_refusals.push(`F4 after reserving the pilot: ${jobs.why}`);
-        const control = pauseRefusal(readPause(rules, run), 'after reserving the pilot');
-        const lock = readNamedConfigMap(LOCK.name, run)?.cm;
-        const at = clock();
-        if (control) v.pr_refusals.push(control);
-        if (lock?.metadata?.resourceVersion !== held.rv || lock?.data?.phase !== 'merging' || lock?.data?.holder !== holder) {
-          v.lane_refusals.push('the change lock changed after reserving the pilot');
-        }
-        if (at < tickStartedAt || at - tickStartedAt > cfg.max_gate_age_seconds * 1000 || !windowOpen(at).open || !pilot.fresh(at)) {
-          v.lane_refusals.push('the pilot preflight, window or app sample expired before the merge call');
-        }
+      const jobs = readMergingJobs(run);
+      v.shepherd_jobs_at_merge_call = jobs;
+      if (!jobs.readable || jobs.active.length) {
+        v.yielded = 'yielded-to-shepherd';
+        v.lane_refusals.push(`F4 after reserving the pilot: ${jobs.why}`);
+      }
+      const control = pauseRefusal(readPause(rules, run), 'after reserving the pilot');
+      const lock = readNamedConfigMap(LOCK.name, run)?.cm;
+      const at = clock();
+      if (control) v.pr_refusals.push(control);
+      if (lock?.metadata?.resourceVersion !== held.rv || lock?.data?.phase !== 'merging' || lock?.data?.holder !== holder) {
+        v.lane_refusals.push('the change lock changed after reserving the pilot');
+      }
+      if (at < tickStartedAt || at - tickStartedAt > cfg.max_gate_age_seconds * 1000 || !windowOpen(at).open || !pilot.fresh(at)) {
+        v.lane_refusals.push('the pilot preflight, window or app sample expired before the merge call');
       }
       if (v.pr_refusals.length || v.lane_refusals.length) {
         v.merge_call = 'not made (refused)'; out.verdict = v; return out;

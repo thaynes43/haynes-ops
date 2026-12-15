@@ -712,17 +712,47 @@ export function classify(facts, rules, opts = {}) {
 // ── facts from gh (READ-ONLY) ────────────────────────────────────────────────
 // The one place this file starts a process. Anything that is not a read is refused
 // before it runs; scripts/upgrade-agent/lane-classify-selftest.mjs proves the refusals.
+// REST has no authoritative per-PR merge queue membership. Allow exactly this
+// GraphQL read, with the REST node ID passed as a bound variable.
+const PILOT_QUEUE_QUERY = `query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      id number state merged mergedAt baseRefName headRefOid
+      repository { nameWithOwner }
+      headRepository { nameWithOwner }
+      autoMergeRequest { enabledAt }
+      isInMergeQueue
+      mergeQueueEntry { id }
+    }
+  }
+}`;
+const PILOT_NODE_ARG = /^id=[A-Za-z0-9_+\/=-]+$/;
+
+export function readPilotQueue(nodeId, run) {
+  const id = `id=${nodeId}`;
+  if (typeof nodeId !== 'string' || !PILOT_NODE_ARG.test(id)) return null;
+  try {
+    const result = JSON.parse(run('gh', ['api', 'graphql', '-f', `query=${PILOT_QUEUE_QUERY}`, '-f', id],
+      { allowFail: true, timeoutMs: 15000 }));
+    return result && !Object.hasOwn(result, 'errors') ? result.data?.node ?? null : null;
+  } catch { return null; }
+}
+
 export function isReadOnlyCommand(cmd, argv) {
   if (cmd === 'gh') {
     if (argv[0] === 'pr') return ['list', 'view', 'checks', 'diff'].includes(argv[1]);
     if (argv[0] === 'api') {
+      if (argv[1] === 'graphql') {
+        return argv.length === 6 && argv[2] === '-f' && argv[3] === `query=${PILOT_QUEUE_QUERY}` &&
+          argv[4] === '-f' && PILOT_NODE_ARG.test(argv[5]);
+      }
       for (let i = 1; i < argv.length; i++) {
         const a = argv[i];
         if (['-X', '--method'].includes(a)) { if (String(argv[i + 1]).toUpperCase() !== 'GET') return false; i++; continue; }
         if (/^--method=/.test(a) && a.slice(9).toUpperCase() !== 'GET') return false;
         if (/^-X./.test(a) && a.slice(2).toUpperCase() !== 'GET') return false;
         if (['-f', '-F', '--field', '--raw-field', '--input'].includes(a) || /^--(raw-)?field=|^--input=|^-[fF]./.test(a)) return false;
-        if (a === 'graphql') return false; // mutations ride graphql; reads here use REST
+        if (a === 'graphql') return false; // all other GraphQL shapes are refused
       }
       return true;
     }

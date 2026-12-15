@@ -624,11 +624,20 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
     pin: { pr, head }, fresh,
     priorMergeKnown(old) {
       const slot = H.pilotSlot(snapshot?.saved.doc).slot;
-      return (slot && slot.state !== 'reserved' && String(slot.pr) === old.pr && slot.head === old.head) ||
+      // Legacy locks wrote 'merging' before reserving the slot. The slot must
+      // still fall in that lock's preflight interval to prove its outcome.
+      const start = Date.parse(old.merge_started_at);
+      const reserved = Date.parse(slot?.at);
+      const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
+      const sameAttempt = old.pilot_reservation_at === undefined
+        ? reserved >= start && reserved - start <= bound
+        : slot?.at === old.pilot_reservation_at;
+      return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
+          (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
         [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
           item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
     },
-    recheck() {
+    recheck(reservation) {
       const ctl = pilotControllerRefusal(run, rules);
       if (ctl) return ctl;
       const read = M.readNamedConfigMap(rules.night.state_configmap, run);
@@ -638,7 +647,7 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
       try {
         if (Object.values(orders.cm?.data || {}).some(v => JSON.parse(v)?.status === 'claimed')) return 'another work order is claimed';
         const next = H.readReplay(run);
-        const debt = H.pilotHistoryRefusal(next, clock(), rules);
+        const debt = H.pilotHistoryRefusal(next, clock(), rules, reservation);
         if (debt) return debt;
         const holds = L.fetchHoldRules(REPO, run);
         const facts = L.gatherFacts(REPO, pr, run, rules);

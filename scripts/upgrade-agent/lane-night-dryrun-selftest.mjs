@@ -201,6 +201,15 @@ const allowed = [
   ['kubectl', ['-n', 'x', 'get', 'pods']], ['kubectl', ['get', 'kustomizations.kustomize.toolkit.fluxcd.io', '-A', '-o', 'json']],
 ];
 for (const [c, a] of allowed) ok(L.isReadOnlyCommand(c, a), `allowlist allows: ${c} ${a.join(' ')}`);
+L.readPilotQueue('PR_fixture', (cmd, argv) => {
+  ok(L.isReadOnlyCommand(cmd, argv), 'allowlist admits the fixed pilot queue query with a bound node ID');
+  for (const changed of [
+    argv.map((arg, i) => i === 3 ? 'query=mutation{}' : arg),
+    argv.map((arg, i) => i === 5 ? 'id=@other-file' : arg),
+    [...argv, '--input', '-'],
+  ]) ok(!L.isReadOnlyCommand(cmd, changed), 'allowlist rejects changes to the fixed pilot queue request');
+  return '{}';
+});
 let threw = false;
 try { L.runReadOnly('gh', ['pr', 'merge', '1']); } catch (e) { threw = /refused non-read command/.test(e.message); }
 ok(threw, 'runReadOnly throws before running a refused command');
@@ -534,6 +543,11 @@ const bumpRv = () => { const v = String(Number(stateRv()) + 1); fs.writeFileSync
 const ghs = () => (GHF && fs.existsSync(GHF) ? JSON.parse(fs.readFileSync(GHF, 'utf8')) : { comments: w.comments || {}, pulls: {}, next: 9000 });
 const ghsSave = s => fs.writeFileSync(GHF, JSON.stringify(s));
 if (cmd === 'gh' && argv[0] === 'api' && Object.hasOwn(w.revertApi || {}, argv[1])) out(w.revertApi[argv[1]]);
+if (cmd === 'gh' && argv[0] === 'api' && argv[1] === 'graphql' && argv[5] === 'id=PR_fixture_' + w.pilotPr) {
+  const node = w.pilotQueue;
+  if (!node) fail('gh: Resource not accessible by integration (HTTP 403)');
+  out({ data: { node } });
+}
 if (cmd === 'gh' && argv[0] === 'api' && argv[1] === '--method') {
   if (w.ghWriteFail) fail(w.ghWriteFailLine || 'gh: Resource not accessible by integration (HTTP 403)');
   const s = ghs(), body = JSON.parse(stdin).body, p = argv[3]; let m;
@@ -552,8 +566,8 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/pulls\\/\\d+$/.test(
     fs.writeFileSync(LOCKF + '.pause-now', '1');
   }
   const pilotMerged = w.pilotPr === Number(n) && merged()[n];
-  out({ number: Number(n), state: pilotMerged ? 'closed' : 'open', draft: false, base: { ref: 'main', repo: { full_name: 'thaynes43/haynes-ops' } }, user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, head: { sha: (w.headAfterRead && k >= 2) ? w.headAfterRead : p.headRefOid, ref: p.headRefName, repo: { full_name: 'thaynes43/haynes-ops' } }, body,
-    ...(pilotMerged ? { merged: true, merged_at: w.pilotMergedAt, merge_commit_sha: 'f'.repeat(40), merged_by: { login: 'haynes-ops-bot[bot]' } } : {}) });
+  out({ number: Number(n), node_id: 'PR_fixture_' + n, state: pilotMerged ? 'closed' : 'open', draft: false, base: { ref: 'main', repo: { full_name: 'thaynes43/haynes-ops' } }, user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, head: { sha: (w.headAfterRead && k >= 2) ? w.headAfterRead : p.headRefOid, ref: p.headRefName, repo: { full_name: 'thaynes43/haynes-ops' } }, body,
+    ...(pilotMerged ? { merged: true, merged_at: w.pilotMergedAt, merge_commit_sha: 'f'.repeat(40), merged_by: { login: 'haynes-ops-bot[bot]' } } : { merged: false, merged_at: null, auto_merge: null }) });
 }
 // story 593: the history's merged-PR scan (gh pr list --state merged)
 if (cmd === 'gh' && argv[0] === 'pr' && argv[1] === 'list' && argv.includes('merged')) { if (w.failMergedList) fail(); const q = argv[argv.indexOf('--search') + 1] || ''; out((w.mergedList || []).filter(e => (q.startsWith('Revert') ? /^Revert "/.test(e.title) : !/^Revert "/.test(e.title)))); }
@@ -659,7 +673,10 @@ if (cmd === 'kubectl' && argv[0] === 'apply' && /^--field-manager=upgrade-night-
   const m = JSON.parse(stdin), cur = fs.existsSync(HISTF) ? JSON.parse(fs.readFileSync(HISTF, 'utf8')) : null;
   if (argv[2].endsWith('-init')) { const o = cur || { metadata: { name: 'upgrade-ledger', resourceVersion: '500' }, data: {} }; fs.writeFileSync(HISTF, JSON.stringify(o)); out(o); }
   if (!cur || w.historyConflict || m.metadata.resourceVersion !== cur.metadata.resourceVersion) fail('Error from server (Conflict): Operation cannot be fulfilled on configmaps "upgrade-ledger": the object has been modified; please apply your changes to the latest version and try again');
-  if (w.pauseAfterPilotReserve && JSON.parse(m.data.meta).pilot?.state === 'reserved') fs.writeFileSync(LOCKF + '.pause-now', '');
+  if (JSON.parse(m.data.meta).pilot?.state === 'reserved') {
+    if (w.killBeforePilotReserve) { process.kill(process.ppid, 'SIGKILL'); process.exit(0); }
+    if (w.pauseAfterPilotReserve) fs.writeFileSync(LOCKF + '.pause-now', '');
+  }
   const o = { metadata: { name: 'upgrade-ledger', resourceVersion: String(Number(cur.metadata.resourceVersion) + 1) }, data: m.data }; fs.writeFileSync(HISTF, JSON.stringify(o)); out(o);
 }
 if (cmd === 'kubectl' && argv[0] === 'apply' && argv.includes('--field-manager=upgrade-night')) out({ metadata: { name: 'upgrade-lane-state', resourceVersion: bumpRv() } });
@@ -1236,7 +1253,9 @@ process.exit(0);
     const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
     const reservedAt = lv.calls.findIndex(c => c.argv.includes('--field-manager=upgrade-night-history') && JSON.parse(JSON.parse(c.stdin).data.meta).pilot?.state === 'reserved');
     const pilotCandidate = Verify.candidatesOf(doc, { practice: false }).list.find(c => c.pr === PILOT_PR);
-    ok(reservedAt >= 0 && reservedAt < mIdx && doc.meta.pilot?.state === 'merged' && pilotCandidate?.pilot?.app.key === 'internal_fixture-leaf' &&
+    const mergingAt = lv.calls.findIndex(c => c.argv[0] === 'replace' && JSON.parse(c.stdin).data.phase === 'merging');
+    ok(reservedAt >= 0 && reservedAt < mergingAt && mergingAt < mIdx && lv.atMerge?.data.pilot_reservation_at === doc.meta.pilot?.at &&
+      doc.meta.pilot?.state === 'merged' && pilotCandidate?.pilot?.app.key === 'internal_fixture-leaf' &&
       pilotCandidate.pilot.image.to.digest === NEW_DIGEST, 'OP1236: the exact leaf, Gatus check and pin are journaled before the call and recovered for verification');
     const replay = await tick({ ...pilotWorld(), historySeed: doc }, PILOT_LIVE);
     ok(replay.merges.length === 0 && replay.lockWrites.length === 0 && /already used/.test(replay.summary.why_none),
@@ -1377,12 +1396,76 @@ process.exit(0);
     ok(race.merges.length === 0 && race.summary.merge_step?.lane_refusals.some(b => /reservation could not be written/.test(b)),
       'OP1236 refuses a merge after a lost history CAS', JSON.stringify(race.summary.merge_step));
     const paused = await tick({ ...pilotWorld(), pauseAfterPilotReserve: true }, PILOT_LIVE);
-    ok(paused.merges.length === 0 && paused.summary.merge_step?.pr_refusals.some(b => /paused after reserving/.test(b)),
-      'OP1236 pauses an ordinary merge even after the durable reservation', JSON.stringify(paused.summary.merge_step));
+    ok(paused.merges.length === 0 && paused.summary.merge_step?.pr_refusals.some(b => /paused at the merge call/.test(b)) &&
+      History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc.meta.pilot?.state === 'no-merge',
+    'OP1236 pauses an ordinary merge after reservation and keeps the spent slot', JSON.stringify(paused.summary.merge_step));
     const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: join(RES, 'upgrade-rules.json') });
     ok(rehearsal.merges.length === 0 && rehearsal.summary.pilot.app?.key === 'internal_fixture-leaf' &&
       rehearsal.summary.pilot.blockers.some(b => /rollback is unavailable/.test(b)) && rehearsal.summary.would_merge?.pr === PILOT_PR,
       'OP1236 dry-run reports leaf and Gatus evidence along with its live blockers and legacy class result', JSON.stringify(rehearsal.summary.pilot));
+  }
+
+  // OP1245: reproduce abandoned pilot attempts with a fake clock and API.
+  {
+    const historyNow = () => History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const ready = { id: `PR_fixture_${PILOT_PR}`, number: PILOT_PR, state: 'OPEN', merged: false, mergedAt: null,
+      baseRefName: 'main', headRefOid: PILOT_HEAD, repository: { nameWithOwner: M.REPO }, headRepository: { nameWithOwner: M.REPO },
+      autoMergeRequest: null, isInMergeQueue: false, mergeQueueEntry: null };
+    const later = ms => new Date(T(NOW) + ms).toISOString();
+    const crashed = await tick({ ...pilotWorld(), killBeforePilotReserve: true }, PILOT_LIVE);
+    const preCall = historyNow();
+    ok(crashed.status === null && crashed.merges.length === 0 && crashed.lock?.data.phase === 'taken' && !preCall.meta.pilot,
+      'OP1245 worker death before reservation leaves only the short pre-call lease and no GitHub merge');
+    const afterLease = 601e3;
+    const retryWorld = { ...pilotWorld(), lock: crashed.lock, historySeed: preCall, pilotMergedAt: later(afterLease),
+      pilotGatus: health(healthRow('1', 30 - afterLease / 1000)) };
+    const orphan = structuredClone(retryWorld);
+    orphan.lock.data.phase = 'merging';
+    const noProof = await tick(orphan, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
+    ok(noProof.merges.length === 0 && noProof.lockWrites.length === 0 && /needs a proved outcome/.test(noProof.summary.change_lock.why),
+      'OP1245 an expired legacy merging lease without matching proof cannot be taken over on absence alone');
+    const retry = await tick(retryWorld, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
+    ok(retry.merges.length === 1 && retry.summary.change_lock.took_over_phase === 'taken' && historyNow().meta.pilot?.state === 'merged',
+      'OP1245 the expired pre-call lease can be taken over because no slot was reserved and no merge could have started');
+
+    const lost = await tick({ ...pilotWorld(), mergeKilled: true }, PILOT_LIVE);
+    const reserved = historyNow();
+    const sameWorld = { ...pilotWorld(), lock: lost.lock, historySeed: reserved, pilotQueue: ready };
+    const afterDeadline = later(480e3);
+    const reconciled = await tick(sameWorld, { ...PILOT_LIVE, FAKE_NOW: afterDeadline });
+    const noMerge = historyNow();
+    ok(lost.summary.merge_step.verdict === 'merge-unknown' && reconciled.merges.length === 0 && reconciled.lockWrites.length === 0 &&
+      noMerge.meta.pilot?.state === 'no-merge' && reconciled.summary.history?.write === 'written',
+    'OP1245 a later tick records the exact unmerged result at the ledger version while preserving the lock');
+    const sameNight = await tick({ ...sameWorld, historySeed: noMerge }, { ...PILOT_LIVE, FAKE_NOW: afterDeadline });
+    ok(sameNight.merges.length === 0 && sameNight.lockWrites.length === 0 && /already used/.test(sameNight.summary.why_none),
+      'OP1245 reconciliation cannot reopen the local night slot');
+
+    // Place the abandoned attempt on the previous local night, while the candidate's
+    // current health and checks stay fresh at this tick's wall clock.
+    const priorWorld = { ...pilotWorld(), lock: structuredClone(lost.lock), historySeed: structuredClone(reserved) };
+    const older = at => new Date(T(at) - 86400e3).toISOString();
+    const priorSlot = priorWorld.historySeed.meta.pilot;
+    for (const key of ['at', 'deadline']) priorSlot[key] = older(priorSlot[key]);
+    priorWorld.historySeed.items[priorSlot.item].pilot.app.sample_at -= 86400e3;
+    for (const key of ['taken_at', 'expires_at', 'merge_started_at', 'merged_at', 'pilot_reservation_at']) {
+      priorWorld.lock.data[key] = older(priorWorld.lock.data[key]);
+    }
+    const denied = await tick(priorWorld, PILOT_LIVE);
+    ok(denied.merges.length === 0 && denied.lockWrites.length === 0 && historyNow().meta.pilot?.state === 'reserved',
+      'OP1245 a denied queue read leaves the previous night slot and expired unknown lock held');
+    const proved = await tick({ ...priorWorld, pilotQueue: ready }, PILOT_LIVE);
+    const provedDoc = historyNow();
+    ok(proved.merges.length === 0 && provedDoc.meta.pilot?.state === 'no-merge',
+      'OP1245 exact unmerged proof becomes durable before a later tick can attempt a merge');
+    const nextNight = await tick({ ...priorWorld, historySeed: provedDoc }, PILOT_LIVE);
+    ok(nextNight.merges.length === 1 && nextNight.summary.change_lock.took_over_phase === 'merge-unknown',
+      'OP1245 on the next night a matching durable outcome permits takeover of the expired unknown lock');
+    const mismatched = structuredClone(priorWorld);
+    mismatched.lock.data.pilot_reservation_at = older(priorSlot.at);
+    const unmatched = await tick({ ...mismatched, historySeed: provedDoc }, PILOT_LIVE);
+    ok(unmatched.merges.length === 0 && unmatched.lockWrites.length === 0 && /needs a proved outcome/.test(unmatched.summary.change_lock.why),
+      'OP1245 the same PR and SHA on an unrelated reservation cannot release the expired lock');
   }
 
   // ── the independent review of PR 4827: each guard has a test that fails without it ──

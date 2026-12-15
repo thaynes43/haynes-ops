@@ -1066,19 +1066,40 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   ok(j2.verdict.verdict === 'refused' && noMerge() && !calls().some(c => c.argv[0] === 'replace' && /"phase":"merging"/.test(c.stdin)) && lockNow().data.holder === '', 'live: a shepherd Job running at the step read: refused before the merging write, no merge', JSON.stringify(j2.verdict.lane_refusals));
   world({ flux: { ...settledFlux(), jobs: 'FAIL' } });
   ok(has(M.laneMergeStep({ ...live, run }).verdict.lane_refusals, /^F4 unreadable: Jobs in upgrade-agent/) && noMerge(), 'live: unreadable Jobs fail closed');
-  // THE HANDSHAKE (R1): the shepherd's Job starts after the step read, before the merging
-  // write. The lane writes merging, then reads the Jobs, sees it, and yields; the shepherd,
-  // reading the lock after its Job exists, would have seen merging and stood aside.
+  // Catch a shepherd Job both immediately after publishing 'merging' and after recheck.
   world({ jobsLater: { items: [shepJob] }, jobsFromRead: 2 });
   const j3 = M.laneMergeStep({ ...live, run });
+  ok(j3.verdict.yielded === 'yielded-to-shepherd' && j3.verdict.reservation && noMerge(),
+    'R1: an active shepherd seen immediately after publishing merging stops the reserved pilot');
+  world({ jobsLater: { items: [shepJob] }, jobsFromRead: 3 });
+  const j4 = M.laneMergeStep({ ...live, run });
   const mergingWrite = calls().findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'replace' && /"phase":"merging"/.test(c.stdin));
   const jobsAfter = calls().findIndex((c, k) => k > mergingWrite && c.cmd === 'kubectl' && c.argv[1] === 'jobs');
-  ok(j3.verdict.verdict === 'refused' && j3.verdict.yielded === 'yielded-to-shepherd' && has(j3.verdict.lane_refusals, /^F4 at the merge call: a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\); yielded-to-shepherd, the next tick tries again$/) && noMerge(), 'R1: a shepherd Job that starts after the step read is seen after the merging write: the lane yields, no merge call', JSON.stringify(j3.verdict.lane_refusals));
+  ok(j4.verdict.verdict === 'refused' && j4.verdict.yielded === 'yielded-to-shepherd' &&
+    has(j4.verdict.lane_refusals, /^F4 after reserving the pilot: a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\)$/) && noMerge(),
+  'R1: a shepherd Job that starts during reservation is seen after the merging write and the lane yields', JSON.stringify(j4.verdict.lane_refusals));
   ok(mergingWrite >= 0 && jobsAfter > mergingWrite, 'R1: the order: the merging write, then the Jobs read', `${mergingWrite} ${jobsAfter}`);
-  ok(lockNow().data.holder === '' && lockNow().data.phase === 'released' && lockNow().data.last_note === 'yielded-to-shepherd' && j3.lock.outcome === 'taken-and-released', 'R1: after yielding, the lock is released with the note yielded-to-shepherd (no merge was made, no 4h hold)', JSON.stringify(lockNow()?.data));
+  ok(lockNow().data.holder === '' && lockNow().data.phase === 'released' && lockNow().data.last_note === 'yielded-to-shepherd' && j4.lock.outcome === 'taken-and-released', 'R1: after yielding, the lock is released with the note yielded-to-shepherd (no merge was made, no 4h hold)', JSON.stringify(lockNow()?.data));
   // what the shepherd reads in that window: the merging phase, which is a stand-aside
   // (run-shepherd.sh merge_gate_decide; shepherd-stand-aside-selftest.sh pins it)
   ok(atMerge() === null, 'R1: and no merge call was made, so nothing recorded a lock at a merge');
+  world();
+  let phaseDuringRecheck = null, finishedJobRead = false;
+  const finishedShepherd = { ...shepJob, status: { conditions: [{ type: 'Complete', status: 'True' }] } };
+  const finishingRun = (cmd, argv, options) => {
+    if (phaseDuringRecheck && cmd === 'kubectl' && argv[0] === 'get' && argv[1] === 'jobs') {
+      finishedJobRead = true;
+      return JSON.stringify({ items: [finishedShepherd] });
+    }
+    return run(cmd, argv, options);
+  };
+  const during = M.laneMergeStep({ ...live, run: finishingRun, pilot: { ...pilot, recheck(reservation) {
+    const { data } = lockNow();
+    phaseDuringRecheck = data.phase;
+    return data.pilot_reservation_at === reservation.at ? null : 'the pilot reservation is missing from the lock';
+  } } });
+  ok(phaseDuringRecheck === 'merging' && finishedJobRead && during.verdict.verdict === 'merged',
+    'R1: a shepherd that starts and finishes during the final recheck sees a merging lock and must stand aside');
   // the hand run: the settle gate and F4 at its start and again just before a --merge call
   const h1 = cli(CHECK, onTarget);
   ok(h1.status === 0 && /settle gate: not applicable \(no immediate cluster effect/.test(h1.stdout), "--check-only on PR 3915 (no cluster effect): the settle gate does not apply", h1.stdout);

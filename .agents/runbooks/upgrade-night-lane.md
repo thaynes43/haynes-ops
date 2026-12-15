@@ -547,7 +547,8 @@ Nothing is re-read just before the merge call: the call is pinned with
 | `the merge window is closed at the merge call (now HH:MM)` | the tick's window gate was judged at its start; a stalled tick must not merge after 04:45 |
 | `the tick's gates are …s old at the merge call, over 300s` | `max_gate_age_seconds`: the backups, alerts and Flux baseline were read at the tick's start |
 | `settle gate at the merge call: …` | the settle gate read again (story 551), before the freshness checks: another actor's change may have reached main while the step read the PR |
-| `F4 at the merge call: …; yielded-to-shepherd` | read after the `merging` write: a shepherd Job that can merge started meanwhile. The lock is released with the note `yielded-to-shepherd`, and the next tick tries again |
+| `F4 at the merge call: …; yielded-to-shepherd` | A shepherd Job started meanwhile. The lane yields after publishing `merging` and releases the lock |
+| `F4 after reserving the pilot: …` | The lane reads Jobs again after the pilot's final preflight. If the read fails or a shepherd Job can merge, the lane yields. An ordinary reservation still spends the night when either F4 read refuses |
 | `paused just before the merge call: …`, or the pause unreadable | a pause set while the step read the PR stops the merge |
 | `the change lock could not be moved to phase merging` | the post-merge hold must be written before the call |
 
@@ -577,11 +578,14 @@ needs.
 | `phase` | `taken`, `merging` (written just before the merge call), `merged-awaiting-verification`, `merge-unknown` or `released` |
 | `purpose`, `mode`, `pr`, `head` | what the holder is doing |
 | `taken_at`, `expires_at`, `lease_seconds` | the lease |
+| `pilot_reservation_at` | the ledger reservation timestamp linked to an ordinary pilot's `merging` lock |
 | `took_over_from`, `took_over_phase` | the holder of an expired lease this take replaced, and its phase. A `merging` or `merge-unknown` phase means a merge may have happened that nobody verified |
 | `last_holder`, `last_purpose`, `released_at`, `last_note`, `last_took_over_from`, `last_took_over_phase` | after a release; the take-over fields stay visible |
 
-- **Free:** no object, or `holder` empty. **Expired:** `expires_at` has passed; the
-  next taker takes it over. **Held:** anything else.
+- **Free:** no object, or `holder` empty. **Expired:** `expires_at` has passed.
+  An ordinary taker needs durable proof of the outcome for an expired live lock in
+  `merging`, `merge-unknown` or `merged-awaiting-verification`. **Held:** the lease
+  is still active.
 - **Take.** A create when the object is absent, else a replace at the
   `resourceVersion` just read. A second taker fails with `AlreadyExists` or `Conflict`
   and holds nothing.
@@ -656,12 +660,24 @@ The outcome of the call:
 - The ordinary merge requires a completed verifier phase, a readable claim backend
   with current write authorization for the existing ServiceAccount, enabled verdict
   and claim writes, an unused revert branch and PR destination, and writable replayed
-  history. The lane reserves the local night's slot in `upgrade-ledger`
-  at the read resource version before calling GitHub. An earlier merge that night,
-  pending verification, an unrecovered regression or an unknown merge outcome holds
-  new upgrades even after the lock expires. A lost reply can be recovered from the
-  exact PR and head, the lane bot and the deadline saved before the call, and the
-  squash touching only the reserved file on main.
+  history. The lane reserves the local night's slot in `upgrade-ledger` at the
+  resource version it read, then links the reservation to the lock as it moves to
+  `merging` before the final preflight. The preflight checks that the exact
+  reservation is still current. A worker that dies before the reservation leaves the short `taken`
+  lease. The next tick can take over that lease after expiry if its own gates pass.
+- A reserved slot holds new ordinary work until the lane proves the outcome.
+  Recovery of a lost reply requires the exact PR and head, a merge by the lane bot
+  within the saved call interval, and a squash on main touching only the reserved
+  file. The recovered merge still owes verification. An unrecovered regression
+  also continues to hold ordinary work after lock expiry.
+- Once the saved deadline has strictly passed, the lane can record `no-merge` when
+  fresh GitHub reads agree on the repository, main base, exact PR number and head,
+  and open or closed state. They must explicitly report an unmerged PR with no
+  merge timestamp, no pending auto-merge and no merge queue entry. Missing,
+  denied, contradictory or changed evidence leaves the reservation held. A
+  proved nonmerge still spends the reserved local night. A later night can take
+  over the expired matching lock after the outcome is durable and the other gates
+  pass.
   The existing owed rollback path runs first and retains its own pause and safety gates.
 
 ### Pause and suspend in live mode
