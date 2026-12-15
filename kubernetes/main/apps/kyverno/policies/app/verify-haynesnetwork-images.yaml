@@ -17,11 +17,14 @@
 #   - IDENTITY: the legacy `subject` wildcard as an anchored regular expression; the
 #     issuer exactly; transparency-log (Rekor) and SCT checks on, Sigstore public roots.
 #   - required, no digest mutation, no digest requirement (we pin tag@digest ourselves).
-# Differences that are the 1.20 engine's, not this policy's: the legacy engine wrote a
-# `kyverno.io/verify-images` annotation on admitted Pods and skipped re-verification of
-# an image recorded there as passed; ImageValidatingPolicy writes no annotation and
-# verifies on every admission (Kyverno #16336). The consumers of that annotation
-# (dev-env guards, book-copy checkpoints) accept it being absent.
+# Differences that are the engine's, not this policy's: the legacy mutating stage wrote
+# a `kyverno.io/verify-images` annotation on admitted objects; ImageValidatingPolicy
+# writes none. (Both re-verify on every admission: 1.19.2's legacy validating stage no
+# longer trusted that annotation, Kyverno #16336.) The consumers of the annotation
+# (dev-env guards, book-copy checkpoints) accept it being absent. The 1.20 verifier
+# also trusts Sigstore's current root, so a correctly signed image whose certificate
+# the legacy verifier's stale root rejected ("certificate signed by unknown authority")
+# now verifies; the identity and issuer constraints are unchanged.
 #
 # fail-open on webhook infrastructure failure (failurePolicy Ignore); verification
 # itself is fail-closed (unsigned/unverifiable at admission => denied): for a Deny

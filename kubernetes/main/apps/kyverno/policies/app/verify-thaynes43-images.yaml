@@ -32,8 +32,9 @@
 # repair-image-signatures.yml helper. The dev-env entries share the "no signatures
 # found" gap (haynes-ops #3092); do not switch any of these to Deny before that is fixed.
 #
-# Differences that are the 1.20 engine's, not these policies': no `kyverno.io/verify-images`
-# annotation is written and images are verified on every admission (Kyverno #16336).
+# Differences that are the engine's, not these policies': no `kyverno.io/verify-images`
+# annotation is written, and the 1.20 verifier trusts Sigstore's current root (the legacy
+# one rejected the live comfyui digest's certificate as from an unknown authority).
 # Audit never denies, so admission results are unchanged. fail-open (failurePolicy
 # Ignore); admission only (no background verification), as before.
 ---
