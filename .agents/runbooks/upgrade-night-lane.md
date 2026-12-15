@@ -2237,14 +2237,29 @@ Tom gets one short message a day at 06:30 America/New_York, at Pushover priority
 sound or vibration, still shown as a notification. The design is OP512 comment 6193.
 
 **Composed by the lane.** `night-summary.mjs` composes it on every tick, after the history
-and the PR records. It uses only what the tick already holds and makes no read of its own and
-no GitHub read:
+and the PR records. The tick supplies these inputs.
 
 - the open-PR records;
 - the verifier's records (`data.verify` items);
 - the history document as the history phase left it;
 - the history's own verdict;
-- `summary.claims`.
+- `summary.claims`;
+- the pre-PR queue observed on the Renovate dashboard.
+
+**Renovate Pending Approval (OP1230).** When composing a fresh summary, the night tick
+uses its existing GitHub reader and credential for one GET of dashboard issue #1 with
+a ten-second deadline. It checks the open issue's number, title, and Renovate bot login,
+type and account ID. It reads branch rows under `Pending Approval`, deduplicates by branch,
+and keeps the names of rows without PR links. The bulk checkbox and other sections
+contribute zero rows. Both checkbox states report membership in the section. The dashboard
+input ends at the morning summary.
+
+`facts.renovate_pending_approval` stores the count and sanitized names from that tick.
+A recognized dashboard with no pre-PR entries reports `0 pre-PR pending`. Unavailable,
+unrecognized or malformed evidence reports `pre-PR queue unknown` with a null count.
+Each read replaces the prior snapshot. The issue body and reader diagnostics stay out of
+the tick logs. The existing sender logs the bounded delivery text after a successful send.
+If the installed credential cannot read the issue, the queue stays unknown.
 
 **Fixed phone template (story 890, Tom's ruling Q-548-08, 2026-11-18).** Summary first,
 then the punch list, then the upgrades. Empty sections have no heading. The five-PR
@@ -2275,6 +2290,10 @@ carry. The `short_name` fact shortens the package path before capping it.
    each count qualifying PRs in the digest wait set once, wherever their rows appear.
    `held` includes standing and review holds. The two counts can overlap. `need you`
    and `waiting` count the rows under `NEED YOU` and `WAITING`.
+   Fresh dashboard observations append the pre-PR pending count and up to two recognizable
+   names to this line, or report the queue as unknown. When coverage or the first
+   verification failure or revert row needs the space, the preview or queue status can
+   yield. The queue remains in the stored facts.
 2. Coverage appears on the next line. `NIGHT INCOMPLETE` means the last completed tick
    preceded 05:45. `UNREADABLE: history`, `checks` or `owner #NNNN` identifies the missing
    evidence. The warning names an unreadable PR as `PR #NNNN` and uses `PR facts` for
