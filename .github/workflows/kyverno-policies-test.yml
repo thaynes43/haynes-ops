@@ -1,0 +1,89 @@
+---
+# Admission decisions of the Kyverno policies, per rule, with the real Kyverno engine
+# (OP1231). Every case runs on the Kyverno CLI of the installed release and the next
+# one; while the legacy kyverno.io ClusterPolicies exist, the same cases also run on
+# them, so both engines must decide alike.
+name: Kyverno policy tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - kubernetes/main/apps/kyverno/policies/**
+      - scripts/tests/kyverno-policies/**
+      - .github/workflows/kyverno-policies-test.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  decisions:
+    name: Kyverno Policy Decisions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned Kyverno CLIs
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          fetch() {
+            mkdir -p "$RUNNER_TEMP/kyverno-$1"
+            curl --fail --silent --show-error --location "https://github.com/kyverno/kyverno/releases/download/v$1/kyverno-cli_v$1_linux_x86_64.tar.gz" -o "$RUNNER_TEMP/kyverno-$1.tar.gz"
+            echo "$2  $RUNNER_TEMP/kyverno-$1.tar.gz" | sha256sum --check
+            tar -xzf "$RUNNER_TEMP/kyverno-$1.tar.gz" -C "$RUNNER_TEMP/kyverno-$1" kyverno
+          }
+          fetch 1.19.2 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+          fetch 1.20.0 06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2
+      - name: Static exception checks
+        working-directory: scripts/tests/kyverno-policies
+        run: python3 -I -B -m unittest -v test_exceptions_static
+      - name: Allow/deny decisions per rule (image signatures reach ghcr.io and Sigstore)
+        working-directory: scripts/tests/kyverno-policies
+        env:
+          KYVERNO_CLIS: ${{ runner.temp }}/kyverno-1.19.2/kyverno,${{ runner.temp }}/kyverno-1.20.0/kyverno
+          KYVERNO_LEGACY_CLI: ${{ runner.temp }}/kyverno-1.19.2/kyverno
+          KYVERNO_TEST_NETWORK: "1"
+          GOMAXPROCS: "2"
+        run: nice -n 19 python3 -B -m unittest -v test_policies
+  updates:
+    # The CLI can only simulate an UPDATE whose old object equals the new one; this runs
+    # the pinned Kyverno CEL compiler on UPDATEs whose old object differs (see update_test.go).
+    name: Kyverno Policy Update Decisions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: scripts/tests/kyverno-policies/update
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Restore exact Go module and build caches
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: kyverno-policies-update-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/tests/kyverno-policies/update/go.mod', 'scripts/tests/kyverno-policies/update/go.sum') }}
+      - name: UPDATE decisions with the pinned Kyverno CEL compiler, no runtime API calls
+        id: fixtures
+        env:
+          GOMAXPROCS: '2'
+          GOMEMLIMIT: 1GiB
+          GOTOOLCHAIN: local
+        run: nice -n 19 go test -mod=readonly -p=1 -parallel=1 -count=1 -timeout=10m -v ./...
+      - name: Preserve compiled dependencies after a completed run
+        if: ${{ !cancelled() && (steps.fixtures.outcome == 'success' || steps.fixtures.outcome == 'failure') && steps.go-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}

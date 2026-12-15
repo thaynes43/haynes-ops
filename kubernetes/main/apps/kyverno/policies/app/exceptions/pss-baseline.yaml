@@ -1,116 +1,81 @@
----
 # Per-workload exemptions from pod-security-baseline for the legitimately-privileged
 # infrastructure enumerated from the Phase-A audit report (2026-07-02). Each violates a
 # baseline control for a real infra reason (hostNetwork, hostPath to /dev|/sys|/lib/
 # modules|/var/lib/rook, NET_ADMIN/NET_RAW, privileged). Scoped by namespace + name so a
-# NEW/other workload in the same namespace is still checked — NOT a whole-namespace
+# NEW/other workload in the same namespace is still checked; NOT a whole-namespace
 # webhook exclude (kube-system/flux-system must never be blanket-excluded).
 #
-# Rule names cover the base rule + both autogen variants (baseline / autogen-baseline /
-# autogen-cronjob-baseline) so controllers, Jobs, and bare Pods are all exempted.
+# OP1231: policies.kyverno.io port of the legacy kyverno.io/v2 exception of the same
+# name. No allowedValues = the whole policy is waived, as the legacy exception (which had
+# no podSecurity list) waived the whole rule. Kinds are the legacy `kinds`, names the
+# legacy `names` globs (all `prefix*`, so startsWith), labels the legacy selector.
 #
-# App-level flags to revisit (not infra — could be tightened instead of exempted):
+# App-level flags to revisit (not infra, could be tightened instead of exempted):
 #   - home-automation/music-assistant : hostNetwork for cast/DLNA discovery (legit).
 #
 # Removed 2026-09-22 with the self-hosted Omni decommission (frontend/omni +
-# generic-device-plugin): the `frontend` exemption block (omni*, the repo's most
-# privileged workload) and `generic-device-plugin*` in kube-system, whose only
-# device consumer (`devic.es/tun`) was that Omni.
-apiVersion: kyverno.io/v2
+# generic-device-plugin): the `frontend` exemption block and `generic-device-plugin*`.
+#
+# Blocks, in order: rook-ceph (dedicated privileged storage namespace); ceph-csi for the
+# EXTERNAL proxmox ceph (gasha01-rbd StorageClass, 2026-08-21); kube-system CNI, device
+# plugins, spegel, NFD and the control-plane STATIC pods (named, never whole-namespace);
+# observability exporters; network multus; home-automation music-assistant; VolSync
+# movers (EPHEMERAL; the stable label VolSync stamps on every mover pod, plus the name
+# pattern); OpenEBS localpv helper pods (EPHEMERAL bare Pods the provisioner spawns in
+# the PVC's namespace; they carry no labels, so name globs are the only scoping; first
+# hit 2026-07-02, opsplex bootstrap). A `subjects` (provisioner-SA) scoped exception is
+# not used: it cannot apply in background scans, which would then report these pods.
+# Periodic check that no new ephemeral spawner is being denied:
+# .agents/runbooks/kyverno-enforce-verify.md.
+---
+apiVersion: policies.kyverno.io/v1
 kind: PolicyException
 metadata:
   name: pss-baseline-privileged-infra
   namespace: kyverno
 spec:
-  exceptions:
-    - policyName: pod-security-baseline
-      ruleNames:
-        - baseline
-        - autogen-baseline
-        - autogen-cronjob-baseline
-  match:
-    any:
-      # Dedicated privileged storage namespace (mons/osds/mgr/mds/rgw/csi/crash/exporter/
-      # discover) — the entire namespace is Ceph infra.
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [rook-ceph]
-      # Standalone ceph-csi for the EXTERNAL proxmox ceph (gasha01-rbd StorageClass,
-      # 2026-08-21): nodeplugin + provisioner need privileged/hostPath (/sys,
-      # /lib/modules, /dev, kubelet dirs) for the same reasons rook's csi pods do.
-      # Named, not whole-namespace, per this file's rule.
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [ceph-csi]
-          names:
-            - gasha01-rbd-ceph-csi-rbd-nodeplugin*
-            - gasha01-rbd-ceph-csi-rbd-provisioner*
-      # kube-system: CNI, device plugins, spegel, NFD, and the control-plane STATIC pods
-      # (mirror pods re-created on node reboot). Named, never whole-namespace.
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [kube-system]
-          names:
-            - cilium*
-            - intel-gpu-plugin*
-            - nvidia-device-plugin*
-            - inteldeviceplugins*
-            - node-feature-discovery*
-            - spegel*
-            - kube-apiserver-*
-            - kube-controller-manager-*
-            - kube-scheduler-*
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [observability]
-          names:
-            - node-exporter*
-            - promtail*
-            - smartctl-exporter*
-            - blackbox-exporter*
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [network]
-          names:
-            - multus*
-      - resources:
-          kinds: [Pod, Deployment, StatefulSet, DaemonSet, Job, CronJob, ReplicaSet]
-          namespaces: [home-automation]
-          names:
-            - music-assistant*
-      # VolSync movers — EPHEMERAL (only exist during a backup/restore), so they were
-      # absent from the audit scan but can fail baseline (privileged / host mounts,
-      # depending on the mover config) when they run, in ~18 app namespaces. Matched by
-      # the stable label VolSync stamps on every mover pod (verified on a live mover
-      # 2026-07-02: `volsync-src-open-webui-aws-nkgff` carried it) PLUS the name pattern
-      # as belt-and-braces.
-      - resources:
-          kinds: [Pod, Job]
-          selector:
-            matchLabels:
-              app.kubernetes.io/created-by: volsync
-      - resources:
-          kinds: [Pod, Job]
-          names:
-            - volsync-src-*
-            - volsync-dst-*
-      # OpenEBS localpv provisioning helpers — EPHEMERAL bare Pods the provisioner
-      # spawns in the PVC's namespace to mkdir/rm the hostpath dir (privileged +
-      # hostPath /var/openebs/local), so they were absent from the audit scan like
-      # the VolSync movers. First hit: opsplex bootstrap 2026-07-02 (provisioning
-      # of volsync-dst-opsplex-dst-cache denied -> PVC Pending forever).
-      # All three prefixes from provisioner-localpv v4.5.1 helper templates
-      # (init/cleanup/quota + "-<pvName>", pvName = pvc-<uid>). Helper pods carry NO
-      # labels upstream, so name globs are the only in-resource scoping. NOTE: a
-      # `subjects:` (provisioner-SA) scoped exception — the "stronger" fix — is NOT
-      # possible: Kyverno forbids `subjects` in a PolicyException for a background:true
-      # policy ("Usage of user info is forbidden", verified 2026-07-03), and dropping
-      # background scanning would blind the audit reports. Name globs stand; the residual
-      # name-spoof risk needs pre-existing pod-create RBAC to exploit. Periodic check that
-      # no new ephemeral spawner is being denied: .agents/runbooks/kyverno-enforce-verify.md.
-      - resources:
-          kinds: [Pod]
-          names:
-            - init-pvc-*
-            - cleanup-pvc-*
-            - quota-pvc-*
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: privileged-infra
+      expression: |-
+        (object.kind in ['Pod', 'Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'ReplicaSet'] && (
+          object.metadata.?namespace.orValue(request.namespace) == 'rook-ceph' ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'ceph-csi' && ['gasha01-rbd-ceph-csi-rbd-nodeplugin', 'gasha01-rbd-ceph-csi-rbd-provisioner'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'kube-system' && ['cilium', 'intel-gpu-plugin', 'nvidia-device-plugin', 'inteldeviceplugins', 'node-feature-discovery', 'spegel', 'kube-apiserver-', 'kube-controller-manager-', 'kube-scheduler-'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'smartctl-exporter', 'blackbox-exporter'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'network' && object.metadata.?name.orValue(request.name).startsWith('multus')) ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'home-automation' && object.metadata.?name.orValue(request.name).startsWith('music-assistant')))) ||
+        (object.kind in ['Pod', 'Job'] && (object.metadata.?labels[?'app.kubernetes.io/created-by'].orValue('') == 'volsync' ||
+          object.metadata.?name.orValue(request.name).startsWith('volsync-src-') || object.metadata.?name.orValue(request.name).startsWith('volsync-dst-'))) ||
+        (object.kind == 'Pod' && ['init-pvc-', 'cleanup-pvc-', 'quota-pvc-'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p)))
+# The same exception for the OLD object of an UPDATE (see the policy header).
+---
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: pss-baseline-privileged-infra-old-object
+  namespace: kyverno
+spec:
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: update-of-existing-object
+      expression: |-
+        request.operation == 'UPDATE' && oldObject != null
+    - name: privileged-infra
+      expression: |-
+        (oldObject.kind in ['Pod', 'Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'ReplicaSet'] && (
+          oldObject.metadata.?namespace.orValue(request.namespace) == 'rook-ceph' ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'ceph-csi' && ['gasha01-rbd-ceph-csi-rbd-nodeplugin', 'gasha01-rbd-ceph-csi-rbd-provisioner'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'kube-system' && ['cilium', 'intel-gpu-plugin', 'nvidia-device-plugin', 'inteldeviceplugins', 'node-feature-discovery', 'spegel', 'kube-apiserver-', 'kube-controller-manager-', 'kube-scheduler-'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'smartctl-exporter', 'blackbox-exporter'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'network' && oldObject.metadata.?name.orValue(request.name).startsWith('multus')) ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'home-automation' && oldObject.metadata.?name.orValue(request.name).startsWith('music-assistant')))) ||
+        (oldObject.kind in ['Pod', 'Job'] && (oldObject.metadata.?labels[?'app.kubernetes.io/created-by'].orValue('') == 'volsync' ||
+          oldObject.metadata.?name.orValue(request.name).startsWith('volsync-src-') || oldObject.metadata.?name.orValue(request.name).startsWith('volsync-dst-'))) ||
+        (oldObject.kind == 'Pod' && ['init-pvc-', 'cleanup-pvc-', 'quota-pvc-'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p)))
+  allowedValues:
+    - 'oldObject:all'

@@ -1,81 +1,154 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/kyverno/main/api/kyverno/v1/clusterpolicy.json
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/policies.kyverno.io/validatingpolicy_v1.json
 # Blocks images from a non-allowlisted registry HOST (a brand-new registry, e.g.
 # attacker.io/...). NOTE its residual value is modest: a host allowlist of
 # ghcr.io/docker.io/quay.io barely constrains an attacker (anyone can push there).
 # The org-swap threat (ghcr.io/home-operations/x -> ghcr.io/attacker/x) is caught by
-# diff-scope, and image *provenance* by the cosign verifyImages policy — this is the
+# diff-scope, and image *provenance* by the verify-*-images policies; this is the
 # weakest of the three, kept as defense-in-depth (per Tom, 2026-07-02).
 #
-# WHY foreach + {{ images }} instead of a pattern match: Kyverno's `images` context
-# NORMALIZES each image (bare `busybox:latest` -> registry `docker.io`), so this
-# correctly allows implicit-docker.io images that a literal `docker.io/*` pattern
-# rejected (that mismatch was the bulk of the 101 Phase-A audit fails; the rest were
-# reg.kyverno.io + mirror.gcr.io, now allowlisted).
+# OP1231 port of the legacy ClusterPolicy of the same name (Kyverno 1.20 no longer runs
+# ClusterPolicies). It reproduces the legacy engine's decisions exactly, including its
+# quirks, so the migration changes no admission result:
+#   - KINDS: Pods (and the pods/ephemeralcontainers subresource of kubectl debug, which
+#     legacy Kyverno matched for every Pod rule) plus the legacy autogen controllers.
+#   - REGISTRY: as Kyverno's `images` context computed it. An image whose first path
+#     component has no '.' or ':', is not `localhost` and is lowercase gets the
+#     default registry docker.io (`busybox`, `library/x` -> docker.io); otherwise the
+#     first component is the registry, port included. `index.docker.io/...` is NOT
+#     docker.io (it was not allowlisted before either).
+#   - UNPARSEABLE IMAGE: the legacy engine could not build its policy context and
+#     denied the request. Checked with distribution/reference v0.6.0's grammar, its
+#     255-character name limit and go-digest's sha256/384/512 lengths.
+#   - BLANK IMAGE (empty or whitespace): no `images` entry existed, the rule errored
+#     and the fail-open webhook admitted it. Evaluation stops at the first container,
+#     in the legacy order (containers, initContainers, ephemeralContainers), that is
+#     not allowed: a blank one before a non-allowlisted one admits, as before.
+#   - UPDATE (allowExistingViolations): denied only if the new object fails and the
+#     old object did not fail. The legacy engine judged each OLD container by the
+#     registry of the NEW container with the same name in the same list (its `images`
+#     context was never rebuilt for the old object), and errored on a name the new
+#     object lacks. So an UPDATE that points an existing container at a
+#     non-allowlisted registry was admitted (its pods are still denied at CREATE);
+#     one that adds a new container from such a registry was denied. Kept as is;
+#     changing it is a policy decision, not part of this migration.
 #
-# PHASE C: still Audit here; flip to Enforce (first of the three) only after the audit
-# report shows ~0 unexpected fails. fail-open so a Kyverno outage never wedges a Flux
-# apply.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# fail-open (failurePolicy Ignore), as before. Not generated into a native
+# ValidatingAdmissionPolicy, so enforcement stays in Kyverno's webhook.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: restrict-image-registries
+  annotations:
+    policies.kyverno.io/title: Restrict image registries
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Denies Pods and pod controllers with a container image from a registry outside
+      the allowlist.
 spec:
-  background: true
-  webhookConfiguration:
-    failurePolicy: Ignore
-  rules:
-    - name: validate-registries
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      validate:
-        failureAction: Enforce
-        message: >-
-          A container image is from a non-allowlisted registry. Allowed: ghcr.io,
-          docker.io, quay.io, registry.k8s.io, gcr.io, mirror.gcr.io, k8s.gcr.io,
-          public.ecr.aws, mcr.microsoft.com, cgr.dev, registry.gitlab.com, reg.kyverno.io,
-          nvcr.io, us-east1-docker.pkg.dev.
-        foreach:
-          - list: request.object.spec.containers
-            deny:
-              conditions:
-                all:
-                  - key: '{{ images.containers."{{ element.name }}".registry }}'
-                    operator: AnyNotIn
-                    value: &allowed
-                      - ghcr.io
-                      - docker.io
-                      - quay.io
-                      - registry.k8s.io
-                      - gcr.io
-                      - mirror.gcr.io
-                      - k8s.gcr.io
-                      - public.ecr.aws
-                      - mcr.microsoft.com
-                      - cgr.dev
-                      - registry.gitlab.com
-                      - reg.kyverno.io
-                      - nvcr.io
-                      # Google Artifact Registry, us-east1 — the sigoalumni.org
-                      # front page image (frontend/sigoalumni, ADR 0004 wave 1)
-                      # is pulled from the private sigo-alumni-prod repo there.
-                      # Host-level like every other entry; org/repo-swap and
-                      # provenance are the other two policies' jobs (see header).
-                      - us-east1-docker.pkg.dev
-          - list: request.object.spec.initContainers
-            deny:
-              conditions:
-                all:
-                  - key: '{{ images.initContainers."{{ element.name }}".registry }}'
-                    operator: AnyNotIn
-                    value: *allowed
-          - list: request.object.spec.ephemeralContainers
-            deny:
-              conditions:
-                all:
-                  - key: '{{ images.ephemeralContainers."{{ element.name }}".registry }}'
-                    operator: AnyNotIn
-                    value: *allowed
+  failurePolicy: Ignore
+  validationActions:
+    - Deny
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: true
+  autogen:
+    validatingAdmissionPolicy:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  variables:
+    - name: isUpdate
+      expression: request.operation == 'UPDATE' && oldObject != null
+    - name: allowed
+      expression: >-
+        ['ghcr.io', 'docker.io', 'quay.io', 'registry.k8s.io', 'gcr.io', 'mirror.gcr.io', 'k8s.gcr.io',
+         'public.ecr.aws', 'mcr.microsoft.com', 'cgr.dev', 'registry.gitlab.com', 'reg.kyverno.io',
+         'nvcr.io', 'us-east1-docker.pkg.dev']
+    - name: newSpec
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: oldSpec
+      expression: >-
+        !variables.isUpdate ? dyn({}) :
+        oldObject.kind == 'Pod' ? oldObject.spec :
+        oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.spec.template.spec :
+        oldObject.spec.template.spec
+    # Containers in the legacy foreach order: {g: list, n: name, i: image}.
+    - name: newContainers
+      expression: >-
+        variables.newSpec.?containers.orValue([]).map(c, {'g': 'containers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.newSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.newSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))})
+    - name: oldContainers
+      expression: >-
+        !variables.isUpdate ? [] :
+        variables.oldSpec.?containers.orValue([]).map(c, {'g': 'containers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.oldSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
+        variables.oldSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))})
+    # The image references of the new object that Kyverno 1.19 would have parsed.
+    - name: newImages
+      expression: >-
+        variables.newContainers.filter(e, e.i.trim() != '').map(e, e.i)
+    - name: unparseable
+      expression: >-
+        variables.newImages.filter(img,
+          cel.bind(i, img.indexOf('/'),
+          cel.bind(full,
+            (i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
+                         img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)))
+              ? 'docker.io/' + img : img,
+          cel.bind(base, full.contains('@') ? full.substring(0, full.indexOf('@')) : full,
+          cel.bind(name, base.lastIndexOf(':') > base.lastIndexOf('/') ? base.substring(0, base.lastIndexOf(':')) : base,
+          !(full.matches(r'^((?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)(?::[\w][\w.-]{0,127})?(?:@[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,})?$') &&
+            size(name) <= 255 &&
+            (!full.contains('@') || cel.bind(d, full.substring(full.indexOf('@') + 1),
+              d.matches('^sha256:[a-f0-9]{64}$') || d.matches('^sha384:[a-f0-9]{96}$') || d.matches('^sha512:[a-f0-9]{128}$')))))))))
+    # pass | fail | error for one image, by the legacy registry rules.
+    - name: newStatuses
+      expression: >-
+        variables.newContainers.map(e,
+          e.i.trim() == '' ? 'error' :
+          cel.bind(i, e.i.indexOf('/'),
+            ((i == -1 || (!e.i.substring(0, i).contains('.') && !e.i.substring(0, i).contains(':') &&
+                          e.i.substring(0, i) != 'localhost' && e.i.substring(0, i).lowerAscii() == e.i.substring(0, i)))
+               ? 'docker.io' : e.i.substring(0, i)) in variables.allowed ? 'pass' : 'fail'))
+    - name: oldStatuses
+      expression: >-
+        variables.oldContainers.map(o,
+          cel.bind(m, variables.newContainers.filter(e, e.g == o.g && e.n == o.n && e.i.trim() != ''),
+            size(m) == 0 ? 'error' :
+            cel.bind(img, m[0].i, cel.bind(i, img.indexOf('/'),
+              ((i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
+                            img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)))
+                 ? 'docker.io' : img.substring(0, i)) in variables.allowed ? 'pass' : 'fail'))))
+    - name: newResult
+      expression: >-
+        cel.bind(np, variables.newStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
+    - name: oldResult
+      expression: >-
+        cel.bind(np, variables.oldStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
+  validations:
+    - expression: size(variables.unparseable) == 0
+      messageExpression: >-
+        'failed to create policy context: invalid image reference(s): ' + variables.unparseable.join(', ')
+    - expression: >-
+        variables.newResult != 'fail' || (variables.isUpdate && variables.oldResult == 'fail')
+      messageExpression: >-
+        'A container image is from a non-allowlisted registry. Allowed: ' + variables.allowed.join(', ') + '.'

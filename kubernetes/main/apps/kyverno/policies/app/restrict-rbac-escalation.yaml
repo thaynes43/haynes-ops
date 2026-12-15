@@ -1,72 +1,101 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/kyverno/main/api/kyverno/v1/clusterpolicy.json
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/policies.kyverno.io/validatingpolicy_v1.json
 # Denies the RBAC-escalation paths a prompt-injected shepherd would use: binding to a
 # privileged built-in (cluster-admin/admin/edit) or a cluster-admin-equivalent
 # controller role, and Roles granting '*/*' or escalate/bind/impersonate.
-# PHASE A: Audit-only, fail-open, no namespace excludes (full report). helm-controller
-# is excluded (legitimate chart-internal RBAC). NEVER exclude kustomize-controller.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+#
+# OP1231 port of the legacy ClusterPolicy of the same name (Kyverno 1.20 no longer runs
+# ClusterPolicies). Same decisions, rule for rule:
+#   - no-privileged-role-binding: a ClusterRoleBinding/RoleBinding whose roleRef.name is
+#     one of the names below (the kind of the role is not checked, as before). Kyverno's
+#     AnyIn matched wildcards both ways, so a roleRef.name that is itself a glob
+#     matching one of them (`*`, `ad?in`, `cluster-*`) is denied too;
+#   - no-wildcard-or-escalate-role: a ClusterRole/Role with a rule whose verbs and
+#     resources both contain '*', or whose verbs contain escalate, bind or impersonate.
+#     `rules: null` (an aggregation-only role) counts as no rules, as before.
+# The legacy rules matched no other kinds, ignored DELETE and never excluded
+# helm-controller or kustomize-controller requests; neither does this.
+#
+# EXCEPTIONS (exceptions/rbac-*.yaml): a legacy exception named rules; here an exception
+# lists the rule names it waives in allowedValues. Never a full exemption.
+#
+# UPDATE (legacy allowExistingViolations): an UPDATE is denied only if the new object
+# violates a rule and the old object did not. The legacy engine judged the old object
+# against the bare rule, without exceptions (validate_resource.go validateOldObject), so
+# these exceptions have no `-old-object` twins (unlike pod-security-baseline's).
+#
+# fail-open (failurePolicy Ignore), as before. Not generated into a native
+# ValidatingAdmissionPolicy, so enforcement stays in Kyverno's webhook.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: restrict-rbac-escalation
+  annotations:
+    policies.kyverno.io/title: Restrict RBAC escalation
+    policies.kyverno.io/subject: ClusterRoleBinding, RoleBinding, ClusterRole, Role
+    policies.kyverno.io/description: >-
+      Denies bindings to privileged built-in or controller roles and roles that grant
+      wildcard verbs and resources or escalate, bind or impersonate.
 spec:
-  background: true
-  webhookConfiguration:
-    failurePolicy: Ignore
-  rules:
-    - name: no-privileged-role-binding
-      match:
-        any:
-          - resources:
-              kinds:
-                - ClusterRoleBinding
-                - RoleBinding
-      # No subject-based exclude: `exclude.subjects` matches the REQUESTER (admission-
-      # time userInfo), invalid under background:true. In Phase A we audit everything;
-      # legit binders (helm-controller etc.) surface in the report and get proper
-      # PolicyExceptions before Enforce (Phase C).
-      validate:
-        failureAction: Enforce
-        message: "Binding to a privileged built-in (cluster-admin/admin/edit) or a controller role is not allowed."
-        deny:
-          conditions:
-            any:
-              - key: "{{ request.object.roleRef.name }}"
-                operator: AnyIn
-                value:
-                  - cluster-admin
-                  - admin
-                  - edit
-              - key: "{{ request.object.roleRef.name }}"
-                operator: AnyIn
-                value:
-                  - kustomize-controller
-                  - helm-controller
-                  - rook-ceph-system
-                  - cilium
-                  - cert-manager-controller
-    - name: no-wildcard-or-escalate-role
-      match:
-        any:
-          - resources:
-              kinds:
-                - ClusterRole
-                - Role
-      validate:
-        failureAction: Enforce
-        message: "Roles granting '*' verbs+resources or escalate/bind/impersonate are not allowed."
-        deny:
-          conditions:
-            any:
-              # not_null(request.object.rules, `[]`): a Role/ClusterRole with rules:null
-              # (e.g. an aggregation-only role like observability/grafana) made the bare
-              # `request.object.rules[?...]` ERROR ("Invalid type for: <nil>"). Under
-              # failurePolicy: Ignore an errored eval fails OPEN (admits) — so this was
-              # both noise and a latent bypass (a null-rules-at-admission aggregated role
-              # would skip the check). Default to [] so the filter yields 0, not an error.
-              - key: "{{ not_null(request.object.rules, `[]`)[?contains(not_null(verbs, `[]`), '*') && contains(not_null(resources, `[]`), '*')] | length(@) }}"
-                operator: GreaterThan
-                value: 0
-              - key: "{{ not_null(request.object.rules, `[]`)[?contains(not_null(verbs, `[]`), 'escalate') || contains(not_null(verbs, `[]`), 'bind') || contains(not_null(verbs, `[]`), 'impersonate')] | length(@) }}"
-                operator: GreaterThan
-                value: 0
+  failurePolicy: Ignore
+  validationActions:
+    - Deny
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: true
+  autogen:
+    validatingAdmissionPolicy:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["clusterrolebindings", "rolebindings", "clusterroles", "roles"]
+  variables:
+    - name: isUpdate
+      expression: request.operation == 'UPDATE' && oldObject != null
+    - name: tokens
+      expression: exceptions.allowedValues
+    - name: privilegedRoles
+      expression: >-
+        ['cluster-admin', 'admin', 'edit',
+         'kustomize-controller', 'helm-controller', 'rook-ceph-system', 'cilium', 'cert-manager-controller']
+    # [new] or [new, old]
+    - name: subjects
+      expression: >-
+        variables.isUpdate ? [object, oldObject] : [object]
+    - name: bindingViolations
+      expression: >-
+        variables.subjects.map(o,
+          o.kind in ['ClusterRoleBinding', 'RoleBinding'] &&
+          cel.bind(name, string(o.?roleRef.?name.orValue('')),
+            variables.privilegedRoles.exists(r, r == name ||
+              r.matches('(?s)^' + name.replace('\\', '\\\\').replace('.', '\\.').replace('+', '\\+')
+                .replace('(', '\\(').replace(')', '\\)').replace('|', '\\|').replace('[', '\\[')
+                .replace(']', '\\]').replace('{', '\\{').replace('}', '\\}').replace('^', '\\^')
+                .replace('$', '\\$').replace('*', '.*').replace('?', '.') + '$'))))
+    - name: roleViolations
+      expression: >-
+        variables.subjects.map(o,
+          o.kind in ['ClusterRole', 'Role'] &&
+          (o.?rules.orValue(null) == null ? [] : o.rules).exists(r, r != null &&
+            cel.bind(verbs, r.?verbs.orValue(null) == null ? [] : r.verbs,
+            cel.bind(resources, r.?resources.orValue(null) == null ? [] : r.resources,
+              ('*' in verbs && '*' in resources) ||
+              verbs.exists(v, v in ['escalate', 'bind', 'impersonate'])))))
+  validations:
+    - expression: >-
+        !variables.bindingViolations[0] ||
+        'no-privileged-role-binding' in variables.tokens ||
+        (variables.isUpdate && variables.bindingViolations[1])
+      message: >-
+        Binding to a privileged built-in (cluster-admin/admin/edit) or a controller role is not allowed.
+    - expression: >-
+        !variables.roleViolations[0] ||
+        'no-wildcard-or-escalate-role' in variables.tokens ||
+        (variables.isUpdate && variables.roleViolations[1])
+      message: >-
+        Roles granting '*' verbs+resources or escalate/bind/impersonate are not allowed.

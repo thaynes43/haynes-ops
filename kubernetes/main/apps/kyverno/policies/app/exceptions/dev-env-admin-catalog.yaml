@@ -1,20 +1,21 @@
----
 # Tom approved this exact catalog-role exception on 2026-11-01 (OP233).
 # It permits the reviewed root catalog role, not any binding or other role.
-apiVersion: kyverno.io/v2
+#
+# OP1231: policies.kyverno.io port of the legacy kyverno.io/v2 exception of the same
+# name. allowedValues names the waived rule, as the legacy `ruleNames` did.
+---
+apiVersion: policies.kyverno.io/v1
 kind: PolicyException
 metadata:
   name: dev-env-admin-catalog
   namespace: kyverno
 spec:
-  exceptions:
-    - policyName: restrict-rbac-escalation
-      ruleNames:
-        - no-wildcard-or-escalate-role
-  match:
-    any:
-      - resources:
-          kinds:
-            - ClusterRole
-          names:
-            - dev-env-grant-breakglass
+  policyRefs:
+    - name: restrict-rbac-escalation
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: breakglass-catalog-role
+      expression: |-
+        object.kind == 'ClusterRole' && object.metadata.?name.orValue(request.name) == 'dev-env-grant-breakglass'
+  allowedValues:
+    - 'no-wildcard-or-escalate-role'

@@ -1,34 +1,47 @@
----
 # Preserve every baseline control except privileged=true on this exact DinD
 # native init sidecar image. Runner containers have no privilege exemption.
-apiVersion: kyverno.io/v2
+#
+# OP1231: policies.kyverno.io port of the legacy kyverno.io/v2 exception of the same
+# name. The allowedValues entry is the legacy `podSecurity` exclusion, verbatim.
+---
+apiVersion: policies.kyverno.io/v1
 kind: PolicyException
 metadata:
   name: pss-baseline-arc-dind
   namespace: kyverno
 spec:
-  exceptions:
-    - policyName: pod-security-baseline
-      ruleNames:
-        - baseline
-  match:
-    any:
-      - resources:
-          kinds: [Pod]
-          namespaces: [arc-runners]
-          names:
-            - arc-sigmaphiomicron-com-*
-            - arc-sigoalumni-org-*
-            - arc-demo-console-*
-            - arc-haynes-swarm-*
-          selector:
-            matchLabels:
-              haynesops.com/arc-runner: "true"
-              haynesops.com/arc-container-mode: dind
-  podSecurity:
-    - controlName: Privileged Containers
-      images:
-        - docker.io/library/docker:29.8.2-dind
-      restrictedField: spec.initContainers[*].securityContext.privileged
-      values:
-        - "true"
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: arc-dind-runner-pods
+      expression: |-
+        object.kind == 'Pod' && object.metadata.?namespace.orValue(request.namespace) == 'arc-runners' &&
+        ['arc-sigmaphiomicron-com-', 'arc-sigoalumni-org-', 'arc-demo-console-', 'arc-haynes-swarm-'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p)) &&
+        object.metadata.?labels[?'haynesops.com/arc-runner'].orValue('') == 'true' &&
+        object.metadata.?labels[?'haynesops.com/arc-container-mode'].orValue('') == 'dind'
+  allowedValues:
+    - '{"controlName":"Privileged Containers","images":["docker.io/library/docker:29.8.2-dind"],"restrictedField":"spec.initContainers[*].securityContext.privileged","values":["true"]}'
+# The same exception for the OLD object of an UPDATE (see the policy header).
+---
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: pss-baseline-arc-dind-old-object
+  namespace: kyverno
+spec:
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: update-of-existing-object
+      expression: |-
+        request.operation == 'UPDATE' && oldObject != null
+    - name: arc-dind-runner-pods
+      expression: |-
+        oldObject.kind == 'Pod' && oldObject.metadata.?namespace.orValue(request.namespace) == 'arc-runners' &&
+        ['arc-sigmaphiomicron-com-', 'arc-sigoalumni-org-', 'arc-demo-console-', 'arc-haynes-swarm-'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p)) &&
+        oldObject.metadata.?labels[?'haynesops.com/arc-runner'].orValue('') == 'true' &&
+        oldObject.metadata.?labels[?'haynesops.com/arc-container-mode'].orValue('') == 'dind'
+  allowedValues:
+    - 'oldObject:{"controlName":"Privileged Containers","images":["docker.io/library/docker:29.8.2-dind"],"restrictedField":"spec.initContainers[*].securityContext.privileged","values":["true"]}'

@@ -1,156 +1,368 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/kyverno/main/api/kyverno/v1/clusterpolicy.json
-# Closes the backdoored-image gap for our HIGHEST-trust images: a pure tag/digest bump
-# to a malicious image on our OWN repo path passes diff-scope + the registry allowlist,
-# but NOT this — it requires a keyless cosign signature proving the image was built by
-# OUR GitHub Actions workflow (OIDC identity), not swapped by an attacker.
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/policies.kyverno.io/imagevalidatingpolicy_v1.json
+# Keyless cosign signature checks for our self-built ghcr.io/thaynes43/* images, in
+# AUDIT mode: a missing or wrong signature is reported, never denied.
 #
-# SCOPE: only the images whose build workflows sign (upgrade-agent, upgrade-shepherd,
-# dev-env, comfyui, actions-runner). Other ghcr.io/thaynes43/* images (appdaemon, hass-immich-addon,
-# todos-for-dues, ytdl-sub-config-manager) are NOT covered yet — add them here as
-# their builds gain `cosign sign` (appdaemon is the next one, in hass-sandbox).
+# OP1231 port of the legacy ClusterPolicy `verify-thaynes43-images` (verifyImages
+# rules, which Kyverno 1.20 no longer executes): one ImageValidatingPolicy per legacy
+# verifyImages entry, because each entry has its own signer identity:
+#   verify-thaynes43-images                 rule verify-self-built (haynes-ops workflows)
+#   verify-thaynes43-dev-env-operator       rule verify-dev-env-v2, operator entry
+#   verify-thaynes43-dev-env-codex-login    rule verify-dev-env-v2, codex login entry
+#   verify-thaynes43-dev-env-agent          rule verify-dev-env-v2, agent image entry
+#   verify-thaynes43-cigar-journal          rule verify-cigar-journal
+# Same images, identities and settings (Rekor tlog + SCT, Sigstore public roots,
+# required, no digest mutation or requirement), Pods (and pods/ephemeralcontainers)
+# plus the legacy autogen controllers.
 #
-# PHASE: Audit first (observe the report), then flip to Enforce once the running/summoned
-# pods are all on signed digests. fail-open (failurePolicy: Ignore). background:false —
-# verifyImages verifies at admission (it needs the request + reaches Fulcio/Rekor).
+# MATCHING: the legacy engine matched imageReferences against the NORMALIZED image:
+# registry/path, then `@digest` if there is one (the tag dropped) or else `:tag`
+# (`:latest` if none). A `<repo>*` pattern matches the same references as written; a
+# `<repo>:<tag glob>` pattern therefore never matched a tag@digest pin, and matched an
+# untagged reference as `:latest`. The CEL `expression` refs below keep exactly that,
+# so the same images are verified and reported as before. Every legacy subject wildcard
+# is an anchored regular expression here.
 #
-# STATUS (2026-10-07): the Cosign-type attestor reads legacy
-# `sha256-<digest>.sig` tags. The haynes-ops image workflows now keep cosign v3.1.3
-# and explicitly emit that format with --new-bundle-format=false,
-# --use-signing-config=false and --registry-referrers-mode=legacy. Their existing
-# bundle-only digests need the verified repair-image-signatures.yml helper;
-# rebuilding a tag does not repair an older pinned digest. Keep Audit until the
-# running digests have legacy signatures or the verifier supports bundles.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# SCOPE/HISTORY (unchanged): only images whose build workflows sign. Other
+# ghcr.io/thaynes43/* images (appdaemon, hass-immich-addon, todos-for-dues,
+# ytdl-sub-config-manager) are NOT covered yet. The haynes-ops image workflows keep
+# cosign v3.1.3 and emit legacy `sha256-<digest>.sig` signatures
+# (--new-bundle-format=false, --use-signing-config=false,
+# --registry-referrers-mode=legacy); bundle-only digests need the
+# repair-image-signatures.yml helper. The dev-env entries share the "no signatures
+# found" gap (haynes-ops #3092); do not switch any of these to Deny before that is fixed.
+#
+# Differences that are the 1.20 engine's, not these policies': no `kyverno.io/verify-images`
+# annotation is written and images are verified on every admission (Kyverno #16336).
+# Audit never denies, so admission results are unchanged. fail-open (failurePolicy
+# Ignore); admission only (no background verification), as before.
+---
+# verify-self-built: images built and signed by the haynes-ops workflows (any ref).
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
 metadata:
   name: verify-thaynes43-images
 spec:
-  background: false
-  webhookConfiguration:
-    failurePolicy: Ignore
-  rules:
-    - name: verify-self-built
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/thaynes43/upgrade-agent*"
-            - "ghcr.io/thaynes43/upgrade-shepherd*"
-            # 2026-10-06: v1 only (`0.*`). Every v1 pin (dev-env HR, dev-env-ops HR, vexa
-            # scribe-notes job) is 0.6.x. The old `dev-env*` glob also matched the v2
-            # images (dev-env-operator:sha-*, dev-env:2.*) that verify-dev-env-v2 owns.
-            - "ghcr.io/thaynes43/dev-env:0.*"
-            - "ghcr.io/thaynes43/comfyui*"
-            - "ghcr.io/thaynes43/actions-runner:*"
-          failureAction: Audit
-          mutateDigest: false   # we pin tag@digest in the manifests; don't rewrite
-          verifyDigest: false
-          required: true
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    # The GitHub Actions OIDC identity of our build workflows on main.
-                    subject: "https://github.com/thaynes43/haynes-ops/.github/workflows/*"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
-    # 2026-10-06 (dev-env v2, plan 01 item 8.2): the thaynes43/dev-env repo signs
-    # `dev-env-operator:sha-<short>` from .github/workflows/publish.yml on main, and the
-    # v2 agent image `dev-env:2.x.y` from publish-agent.yml on a v2.x.y release tag
-    # (KICKOFF B5, D-53). Each image has its own verifyImages entry below: the operator's
-    # subject allows any workflow of that repo but ONLY on refs/heads/main (unlike the
-    # haynes-ops rule above, which has no ref pin); the agent's is that one workflow on
-    # refs/tags/v2.*. Separate rule so a
-    # haynes-ops workflow cannot vouch for a v2 image or the reverse. `dev-env:2.*`
-    # keeps v1's 0.x tags out. Same attestor settings as verify-self-built, same cosign
-    # v3.1.3 signing pin: so it has the SAME "no signatures found" gap (haynes-ops
-    # #3092, legacy .sig vs Sigstore bundle). Audit, so nothing is gated; do not flip
-    # to Enforce before #3092 is fixed. verify-self-built's v1 glob was narrowed to
-    # `dev-env:0.*` on 2026-10-06 so the two rules no longer overlap. Both rules are
-    # still Audit and still unverifying (#3092). Move to ImageValidatingPolicy with #3405.
-    - name: verify-dev-env-v2
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      verifyImages:
-        # The operator image: signed by thaynes43/dev-env publish.yml on main.
-        - imageReferences:
-            - "ghcr.io/thaynes43/dev-env-operator*"
-          failureAction: Audit
-          mutateDigest: false
-          verifyDigest: false
-          required: true
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    # thaynes43/dev-env workflows, main branch only.
-                    subject: "https://github.com/thaynes43/dev-env/.github/workflows/*@refs/heads/main"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
-        # The staging-only Codex login helper is signed by this exact main workflow.
-        # Keep the existing Audit behavior while the Sigstore bundle gap is open.
-        - imageReferences:
-            - "ghcr.io/thaynes43/dev-env-codex-login:*"
-          failureAction: Audit
-          mutateDigest: false
-          verifyDigest: false
-          required: true
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    subject: "https://github.com/thaynes43/dev-env/.github/workflows/publish.yml@refs/heads/main"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
-        # The agent image `dev-env:2.x.y` (thaynes43/dev-env KICKOFF B5, D-53): signed by
-        # publish-agent.yml, which runs from a release tag, so the certificate subject
-        # ends in `@refs/tags/v2.x.y`, not `@refs/heads/main`. A separate entry so a
-        # main-branch workflow cannot vouch for the agent image, or a tag for the operator.
-        # `dev-env:2.*` keeps v1's 0.x tags out.
-        - imageReferences:
-            - "ghcr.io/thaynes43/dev-env:2.*"
-          failureAction: Audit
-          mutateDigest: false
-          verifyDigest: false
-          required: true
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    subject: "https://github.com/thaynes43/dev-env/.github/workflows/publish-agent.yml@refs/tags/v2.*"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
-    - name: verify-cigar-journal
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      verifyImages:
-        - imageReferences:
-            - "ghcr.io/thaynes43/cigar-journal:*"
-          failureAction: Audit
-          mutateDigest: false
-          verifyDigest: false
-          required: true
-          attestors:
-            - count: 1
-              entries:
-                - keyless:
-                    # Signed by the cigar-journal repo's publish workflow
-                    # (release tags; workflow_dispatch runs sign from main).
-                    subject: "https://github.com/thaynes43/cigar-journal/.github/workflows/*"
-                    issuer: "https://token.actions.githubusercontent.com"
-                    rekor:
-                      url: https://rekor.sigstore.dev
+  failurePolicy: Ignore
+  validationActions:
+    - Audit
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  images:
+    - name: containers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?containers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: initContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?initContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: ephemeralContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?ephemeralContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+  matchImageReferences:
+    - glob: "ghcr.io/thaynes43/upgrade-agent*"
+    - glob: "ghcr.io/thaynes43/upgrade-shepherd*"
+    # v1 only (`0.*`); the v2 images belong to the dev-env policies below.
+    - expression: >-
+        !ref.contains('@') &&
+        (ref.lastIndexOf(':') > ref.lastIndexOf('/') ? ref : ref + ':latest')
+          .matches('^ghcr\\.io/thaynes43/dev-env:0\\..*$')
+    - glob: "ghcr.io/thaynes43/comfyui*"
+    - expression: >-
+        !ref.contains('@') &&
+        (ref.lastIndexOf(':') > ref.lastIndexOf('/') ? ref : ref + ':latest')
+          .matches('^ghcr\\.io/thaynes43/actions-runner:.*$')
+  validationConfigurations:
+    required: true
+    mutateDigest: false
+    verifyDigest: false
+  attestors:
+    - name: haynesops
+      cosign:
+        keyless:
+          identities:
+            - subjectRegExp: '^https://github\.com/thaynes43/haynes-ops/\.github/workflows/.*$'
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers)
+          .all(image, verifyImageSignatures(image, [attestors.haynesops]) > 0)
+      message: failed to verify image signature (verify-thaynes43-images)
+---
+# The dev-env operator image: any thaynes43/dev-env workflow, main branch only.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-thaynes43-dev-env-operator
+spec:
+  failurePolicy: Ignore
+  validationActions:
+    - Audit
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  images:
+    - name: containers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?containers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: initContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?initContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: ephemeralContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?ephemeralContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+  matchImageReferences:
+    - glob: "ghcr.io/thaynes43/dev-env-operator*"
+  validationConfigurations:
+    required: true
+    mutateDigest: false
+    verifyDigest: false
+  attestors:
+    - name: devenvmain
+      cosign:
+        keyless:
+          identities:
+            - subjectRegExp: '^https://github\.com/thaynes43/dev-env/\.github/workflows/.*@refs/heads/main$'
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers)
+          .all(image, verifyImageSignatures(image, [attestors.devenvmain]) > 0)
+      message: failed to verify image signature (verify-thaynes43-dev-env-operator)
+---
+# The staging-only Codex login helper: exactly publish.yml on main.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-thaynes43-dev-env-codex-login
+spec:
+  failurePolicy: Ignore
+  validationActions:
+    - Audit
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  images:
+    - name: containers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?containers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: initContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?initContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: ephemeralContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?ephemeralContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+  matchImageReferences:
+    - expression: >-
+        !ref.contains('@') &&
+        (ref.lastIndexOf(':') > ref.lastIndexOf('/') ? ref : ref + ':latest')
+          .matches('^ghcr\\.io/thaynes43/dev-env-codex-login:.*$')
+  validationConfigurations:
+    required: true
+    mutateDigest: false
+    verifyDigest: false
+  attestors:
+    - name: devenvpublish
+      cosign:
+        keyless:
+          identities:
+            - subject: https://github.com/thaynes43/dev-env/.github/workflows/publish.yml@refs/heads/main
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers)
+          .all(image, verifyImageSignatures(image, [attestors.devenvpublish]) > 0)
+      message: failed to verify image signature (verify-thaynes43-dev-env-codex-login)
+---
+# The v2 agent image dev-env:2.x.y: publish-agent.yml on a v2.* release tag.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-thaynes43-dev-env-agent
+spec:
+  failurePolicy: Ignore
+  validationActions:
+    - Audit
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  images:
+    - name: containers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?containers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: initContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?initContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: ephemeralContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?ephemeralContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+  matchImageReferences:
+    - expression: >-
+        !ref.contains('@') &&
+        (ref.lastIndexOf(':') > ref.lastIndexOf('/') ? ref : ref + ':latest')
+          .matches('^ghcr\\.io/thaynes43/dev-env:2\\..*$')
+  validationConfigurations:
+    required: true
+    mutateDigest: false
+    verifyDigest: false
+  attestors:
+    - name: devenvagent
+      cosign:
+        keyless:
+          identities:
+            - subjectRegExp: '^https://github\.com/thaynes43/dev-env/\.github/workflows/publish-agent\.yml@refs/tags/v2\..*$'
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers)
+          .all(image, verifyImageSignatures(image, [attestors.devenvagent]) > 0)
+      message: failed to verify image signature (verify-thaynes43-dev-env-agent)
+---
+# cigar-journal: the cigar-journal repo's publish workflows (release tags; workflow_dispatch from main).
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: verify-thaynes43-cigar-journal
+spec:
+  failurePolicy: Ignore
+  validationActions:
+    - Audit
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  images:
+    - name: containers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?containers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: initContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?initContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+    - name: ephemeralContainers
+      expression: >-
+        (object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          .?ephemeralContainers.orValue([]).map(c, string(c.?image.orValue(''))).filter(i, i.trim() != '')
+  matchImageReferences:
+    - expression: >-
+        !ref.contains('@') &&
+        (ref.lastIndexOf(':') > ref.lastIndexOf('/') ? ref : ref + ':latest')
+          .matches('^ghcr\\.io/thaynes43/cigar-journal:.*$')
+  validationConfigurations:
+    required: true
+    mutateDigest: false
+    verifyDigest: false
+  attestors:
+    - name: cigarjournal
+      cosign:
+        keyless:
+          identities:
+            - subjectRegExp: '^https://github\.com/thaynes43/cigar-journal/\.github/workflows/.*$'
+              issuer: https://token.actions.githubusercontent.com
+        ctlog:
+          url: https://rekor.sigstore.dev
+  validations:
+    - expression: >-
+        (images.containers + images.initContainers + images.ephemeralContainers)
+          .all(image, verifyImageSignatures(image, [attestors.cigarjournal]) > 0)
+      message: failed to verify image signature (verify-thaynes43-cigar-journal)
