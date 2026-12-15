@@ -1,14 +1,14 @@
 ---
 # Admission decisions of the Kyverno policies, per rule, with the real Kyverno engine
-# (OP1231). Every case runs on the Kyverno CLI of the installed release and the next
-# one; while the legacy kyverno.io ClusterPolicies exist, the same cases also run on
-# them, so both engines must decide alike.
+# (OP1231). Every case runs on the Kyverno CLI of the installed release (1.20.0, chart
+# 3.10.0). Keep this pin equal to the chart's appVersion when the chart moves.
 name: Kyverno policy tests
 on:
   pull_request:
     branches: [main]
     paths:
       - kubernetes/main/apps/kyverno/policies/**
+      - kubernetes/main/apps/kyverno/kyverno/app/ocirepository.yaml
       - scripts/tests/kyverno-policies/**
       - .github/workflows/kyverno-policies-test.yml
 permissions:
@@ -34,7 +34,6 @@ jobs:
             echo "$2  $RUNNER_TEMP/kyverno-$1.tar.gz" | sha256sum --check
             tar -xzf "$RUNNER_TEMP/kyverno-$1.tar.gz" -C "$RUNNER_TEMP/kyverno-$1" kyverno
           }
-          fetch 1.19.2 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
           fetch 1.20.0 06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2
       - name: Static exception checks
         working-directory: scripts/tests/kyverno-policies
@@ -42,8 +41,7 @@ jobs:
       - name: Allow/deny decisions per rule (image signatures reach ghcr.io and Sigstore)
         working-directory: scripts/tests/kyverno-policies
         env:
-          KYVERNO_CLIS: ${{ runner.temp }}/kyverno-1.19.2/kyverno,${{ runner.temp }}/kyverno-1.20.0/kyverno
-          KYVERNO_LEGACY_CLI: ${{ runner.temp }}/kyverno-1.19.2/kyverno
+          KYVERNO_CLIS: ${{ runner.temp }}/kyverno-1.20.0/kyverno
           KYVERNO_TEST_NETWORK: "1"
           GOMAXPROCS: "2"
         run: nice -n 19 python3 -B -m unittest -v test_policies
