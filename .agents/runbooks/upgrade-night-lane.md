@@ -642,6 +642,16 @@ The outcome of the call:
   rejects persistent or unknown volume types, backup dependencies, shared changes,
   downstream Kustomizations and targets that span multiple workloads. The ordinary
   gate also requires a readable, unsuspended night CronJob and healthy Ceph.
+- Inventory checks use API group and kind and reject duplicate objects. The leaf
+  Kustomization may inventory one local `source.toolkit.fluxcd.io` OCIRepository
+  named `app-template` when its one HelmRelease points to it through
+  `spec.chartRef`. A missing `chartRef.namespace` resolves to the release's own
+  namespace. Other Kustomizations in the namespace can apply the same component.
+  The leaf's own inventory proves inclusion, and its HelmRelease must carry the
+  leaf's Flux ownership labels. The source must point to the app-template chart
+  URL and have a settled artifact. The tick checks its UID, generation and
+  artifact revision again under the change lock. The exact-head image pin proof
+  still limits the proposed change to one line in the HelmRelease.
 - The leaf needs one unique Gatus inventory mapping and one matching raw Prometheus
   series with a fresh successful sample. After the merge, verification requires the
   squash revision to be applied, the exact expected image digest on the new pods,

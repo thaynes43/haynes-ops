@@ -636,6 +636,10 @@ if (cmd === 'kubectl' && argv[0] === 'get') {
     if (name === 'upgrade-lane-state' && pz) items = [...items.filter(c => c.metadata.name !== name), { metadata: { name, resourceVersion: '9' }, data: { pause: pz } }];
     out({ items: name ? items.filter(c => c.metadata?.name === name) : items });
   }
+  if (argv[1] === 'ocirepositories.source.toolkit.fluxcd.io' && ns === 'fixture' && name === 'app-template' &&
+      lock()?.data.holder && w.pilotChartOnRecheck) {
+    out(w.pilotChartOnRecheck);
+  }
   const v = w.k8s[argv[1] + '@' + ns] ?? w.k8s[argv[1]]; if (v === 'FAIL' || v === undefined) fail(); out(v === 'GARBAGE' ? 'not json' : v);
 }
 if (cmd === 'kubectl' && (argv[0] === 'create' || argv[0] === 'replace')) {
@@ -737,6 +741,9 @@ process.exit(0);
   // Synthetic replay and app evidence. The only sockets in these fixtures are
   // local to the test's Prometheus stub above.
   const PILOT_PR = 60123, PILOT_HEAD = '1'.repeat(40), PILOT_PATH = 'kubernetes/main/apps/fixture/leaf/app/helmrelease.yaml';
+  const SOURCE_KIND = 'ocirepositories.source.toolkit.fluxcd.io';
+  const SOURCE_ID = 'fixture_app-template_source.toolkit.fluxcd.io_OCIRepository';
+  const chartRevision = `5.4.0@sha256:${'4'.repeat(64)}`;
   const PILOT_REVERT_PULLS = `repos/${M.REPO}/pulls?state=all&head=${encodeURIComponent(`thaynes43:night/revert-${PILOT_PR}`)}&per_page=2`;
   const PILOT_REVERT_REFS = `repos/${M.REPO}/git/matching-refs/heads/night`;
   const PRIOR_AT = '2026-11-02T06:30:00Z';
@@ -767,19 +774,41 @@ process.exit(0);
     w.pilotGatus = health(healthRow());
     w.pilotPr = PILOT_PR;
     w.pilotMergedAt = NOW;
+    // Sanitized OP1236/12694 layout, with the same ownership and group/kind pairs
+    // as the live shape. PR, Flux artifacts, replicas and health samples are fake.
+    const neighbor = ks('fixture', 'neighbor', './kubernetes/main/apps/fixture/neighbor/app');
+    neighbor.status.inventory = { entries: [{ id: SOURCE_ID }] };
     const k = ks('fixture', 'leaf', './kubernetes/main/apps/fixture/leaf/app');
-    k.status.inventory = { entries: ['fixture_leaf_helm.toolkit.fluxcd.io_HelmRelease', 'fixture_fixture-leaf-gatus-ep__ConfigMap'].map(id => ({ id })) };
-    w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items.push(k);
+    k.status.inventory = { entries: [
+      'fixture_leaf_helm.toolkit.fluxcd.io_HelmRelease',
+      'fixture_leaf-configmap__ConfigMap',
+      SOURCE_ID,
+      'fixture_fixture-leaf-gatus-ep__ConfigMap',
+    ].map(id => ({ id })) };
+    w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items.push(neighbor, k);
     w.k8s['helmreleases.helm.toolkit.fluxcd.io'].items.push({ metadata: { namespace: 'fixture', name: 'leaf', labels: flux('leaf', 'fixture') },
-      spec: {}, status: { ...ready(true), inventory: { entries: [{ id: 'fixture_leaf_apps_Deployment' }] } } });
+      spec: { chartRef: { kind: 'OCIRepository', name: 'app-template' } }, status: { ...ready(true), inventory: { entries: [
+        'fixture_leaf__ServiceAccount',
+        'fixture_leaf__Service',
+        'fixture_leaf_apps_Deployment',
+        'fixture_leaf_networking.k8s.io_Ingress',
+      ].map(id => ({ id })) } } });
+    w.k8s[`${SOURCE_KIND}@fixture`] = { items: [{
+      apiVersion: 'source.toolkit.fluxcd.io/v1', kind: 'OCIRepository',
+      metadata: { namespace: 'fixture', name: 'app-template', labels: flux('neighbor', 'fixture'), generation: 1, uid: 'fixture-chart' },
+      spec: { url: 'oci://ghcr.io/bjw-s-labs/helm/app-template', ref: { tag: '5.4.0' } },
+      status: { ...ready(true), observedGeneration: 1, artifact: { revision: chartRevision } },
+    }] };
     const image = `${IMAGE}:1.2.3@${OLD_DIGEST}`, containers = [{ name: 'main', image }];
+    const spec = { containers, volumes: [{ name: 'config', configMap: { name: 'leaf-configmap' } }, { name: 'scratch', emptyDir: {} }] };
     w.k8s['deployments.apps'].items.push({
-      metadata: { namespace: 'fixture', name: 'leaf', uid: 'fixture-deployment', generation: 1 },
-      spec: { replicas: 1, template: { spec: { containers } } },
+      metadata: { namespace: 'fixture', name: 'leaf', uid: 'fixture-deployment', generation: 1,
+        labels: { 'app.kubernetes.io/name': 'leaf', 'app.kubernetes.io/instance': 'leaf' } },
+      spec: { replicas: 1, template: { spec } },
       status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, readyReplicas: 1, availableReplicas: 1 },
     });
     w.k8s['pods@fixture'] = { items: [{ metadata: { namespace: 'fixture', name: 'leaf-aabbccddee-pqrst', uid: 'fixture-pod', labels: { 'pod-template-hash': 'aabbccddee' },
-      ownerReferences: [{ kind: 'ReplicaSet', name: 'leaf-aabbccddee' }] }, spec: { containers }, status: { phase: 'Running',
+      ownerReferences: [{ kind: 'ReplicaSet', name: 'leaf-aabbccddee' }] }, spec: { ...spec }, status: { phase: 'Running',
       conditions: [{ type: 'Ready', status: 'True' }], containerStatuses: [{ name: 'main', ready: true, imageID: `${IMAGE}@${OLD_DIGEST}` }] } }] };
     w.k8s['cronjobs@upgrade-agent'] = { items: [{ metadata: { namespace: 'upgrade-agent', name: 'upgrade-shepherd-upgrade-night', uid: 'fixture-cron' },
       spec: { concurrencyPolicy: 'Forbid', suspend: false } }] };
@@ -1248,6 +1277,11 @@ process.exit(0);
     ok(ms(lv).verdict === 'merged' && ms(lv).merged?.merged === true && lv.summary.would_merge?.reason === 'LIVE: merge step merged', 'live: the verdict is merged, verified by a read', JSON.stringify(ms(lv)).slice(0, 400));
     const cmIdx = lv.calls.findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'create'), mIdx = lv.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
     ok(cmIdx >= 0 && cmIdx < mIdx && lv.calls.slice(cmIdx, mIdx).some(c => c.cmd === 'gh' && c.argv[1] === 'view' && c.argv.join(' ').includes('mergeStateStatus')), 'live: the lock is taken before the merge step reads the PR, and both come before the merge');
+    const chartRead = c => c.cmd === 'kubectl' &&
+      JSON.stringify(c.argv) === JSON.stringify(['get', SOURCE_KIND, '-n', 'fixture', '--field-selector', 'metadata.name=app-template', '-o', 'json']);
+    ok(lv.calls.filter(chartRead).length === 2 && lv.calls.slice(0, cmIdx).some(chartRead) && lv.calls.slice(cmIdx, mIdx).some(chartRead) &&
+      lv.summary.pilot.leaf?.chartSource?.revision === chartRevision,
+    'OP1246: the real-layout tick proves its inventory membership and the same source at selection and locked live preflight');
     ok(lv.lock?.data?.holder && lv.lock.data.phase === 'merged-awaiting-verification' && Date.parse(lv.lock.data.expires_at) - Date.parse(NOW) === 14400e3 && lv.summary.change_lock?.outcome === 'held after merge (merged-awaiting-verification)', 'after a live merge the lock stays held through verification with a 4h lease', JSON.stringify(lv.lock?.data));
     ok(lv.summary.owed_work?.built === true && lv.summary.owed_work?.paused === false, 'OP753: the verifier and revert phase are built for the unpaused tick');
     const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
@@ -1322,6 +1356,88 @@ process.exit(0);
     ok(ms(rol).verdict === 'not-run' && rol.merges.length === 0, 'live with no PR chosen: the merge step does not run', JSON.stringify(ms(rol)));
   }
 
+  // OP1246: exercise the actual leaf gate with one mutation per sanitized shape.
+  {
+    const ksList = w => w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'];
+    const hrList = w => w.k8s['helmreleases.helm.toolkit.fluxcd.io'];
+    const owned = w => ksList(w).items.at(-1).status.inventory.entries;
+    const rendered = w => hrList(w).items.at(-1).status.inventory.entries;
+    const release = w => hrList(w).items.at(-1);
+    const ref = w => release(w).spec.chartRef;
+    const sources = w => w.k8s[`${SOURCE_KIND}@fixture`];
+    const source = w => sources(w).items[0];
+    const sourceEntry = w => owned(w).find(e => e.id === SOURCE_ID);
+    const removeSource = w => owned(w).splice(owned(w).indexOf(sourceEntry(w)), 1)[0];
+    const image = { repo: IMAGE, from: { tag: '1.2.3', digest: OLD_DIGEST }, to: { tag: '1.2.4', digest: NEW_DIGEST } };
+    const testLeaf = (w, read = () => sources(w)) => {
+      const rec = { cluster_effect: 'immediate', targets: [PILOT_PATH.split('/app/')[0]] };
+      const ks = ksList(w), hr = hrList(w);
+      const facts = { ks, hr, rs: w.k8s['replicationsources.volsync.backube'], ceph: w.k8s['cephclusters.ceph.rook.io'],
+        backups: w.k8s['backups.postgresql.cnpg.io'], schedules: w.k8s['scheduledbackups.postgresql.cnpg.io'],
+        controllers: Object.fromEntries(Object.values(M.CONTROLLERS).map(plural => [plural, w.k8s[`${plural}.apps`]])) };
+      return N.pilotLeaf(rec, M.settleScope(rec, ks, hr), facts, () => ({
+        pods: w.k8s['pods@fixture'], cronjobs: w.k8s.cronjobs, pvcs: w.k8s.persistentvolumeclaims,
+      }), rules, Verify, image, read);
+    };
+
+    const explicit = pilotWorld();
+    ref(explicit).namespace = 'fixture';
+    ok(testLeaf(explicit).chartSource?.revision === chartRevision, 'OP1246 accepts an explicit same-namespace chartRef');
+    const legacy = pilotWorld();
+    removeSource(legacy);
+    delete release(legacy).spec.chartRef;
+    ok(testLeaf(legacy, () => { throw new Error('unexpected chart read'); }).workload?.name === 'leaf',
+      'OP1246 preserves the inventory path without a local source');
+
+    for (const [name, mutate, reason] of [
+      ['extra chart source', w => owned(w).push({ id: SOURCE_ID.replace('app-template', 'another-chart') }), /supported namespaced objects/],
+      ['duplicate source entry', w => owned(w).push({ ...sourceEntry(w) }), /without duplicates/],
+      ['duplicate Helm entry', w => rendered(w).push({ ...rendered(w)[0] }), /without duplicates/],
+      ['duplicate entry across inventories', w => rendered(w).push({ ...owned(w)[1] }), /without duplicates/],
+      ['cross-namespace source entry', w => { sourceEntry(w).id = SOURCE_ID.replace(/^fixture_/, 'elsewhere_'); }, /supported namespaced objects/],
+      ['wrong source entry group', w => { sourceEntry(w).id = SOURCE_ID.replace('source.toolkit.fluxcd.io', 'example.invalid'); }, /supported namespaced objects/],
+      ['source inventoried only by the neighbor', w => { removeSource(w); }, /inventoried by the leaf Kustomization/],
+      ['source inventoried by Helm', w => rendered(w).push(removeSource(w)), /inventoried by the leaf Kustomization/],
+      ['release absent from the Flux inventory', w => owned(w).shift(), /inventoried by the leaf Kustomization/],
+      ['release labeled for another Kustomization', w => { release(w).metadata.labels = flux('neighbor', 'fixture'); }, /inventoried by the leaf Kustomization/],
+      ['missing chartRef', w => { delete release(w).spec.chartRef; }, /match its HelmRelease chartRef/],
+      ['chartRef name mismatch', w => { ref(w).name = 'another-chart'; }, /match its HelmRelease chartRef/],
+      ['chartRef kind mismatch', w => { ref(w).kind = 'HelmChart'; }, /match its HelmRelease chartRef/],
+      ['cross-namespace chartRef', w => { ref(w).namespace = 'elsewhere'; }, /match its HelmRelease chartRef/],
+      ['both chart and chartRef', w => { release(w).spec.chart = { spec: { chart: 'another' } }; }, /match its HelmRelease chartRef/],
+      ['live source in another namespace', w => { source(w).metadata.namespace = 'elsewhere'; }, /expected chart/],
+      ['live source with wrong API group', w => { source(w).apiVersion = 'example.invalid/v1'; }, /expected chart/],
+      ['multiple source matches', w => sources(w).items.push({ ...source(w) }), /source is unreadable/],
+      ['source missing from the API', w => { sources(w).items = []; }, /source is unreadable/],
+      ['unreadable source API', w => { w.k8s[`${SOURCE_KIND}@fixture`] = null; }, /source is unreadable/],
+      ['lookalike source URL', w => { source(w).spec.url = 'oci://example.invalid/helm/app-template'; }, /expected chart/],
+      ['source generation not observed', w => { source(w).metadata.generation++; }, /unsettled/],
+      ['unknown source revision', w => { delete source(w).status.artifact; }, /source is unreadable/],
+      ['wrong group on a core object', w => rendered(w).push({ id: 'fixture_other_example.invalid_Service' }), /supported namespaced objects/],
+      ['wrong group on Ingress', w => rendered(w).push({ id: 'fixture_other_example.invalid_Ingress' }), /supported namespaced objects/],
+      ['wrong group on Deployment', w => rendered(w).push({ id: 'fixture_other_example.invalid_Deployment' }), /supported namespaced objects/],
+      ['wrong group on HelmRelease', w => owned(w).push({ id: 'fixture_other_example.invalid_HelmRelease' }), /supported namespaced objects/],
+      ['wrong namespace on another resource', w => rendered(w).push({ id: 'elsewhere_other__Service' }), /supported namespaced objects/],
+      ['arbitrary custom resource', w => owned(w).push({ id: 'fixture_other_example.invalid_Widget' }), /supported namespaced objects/],
+      ['CRD', w => owned(w).push({ id: '_widgets.example.invalid_apiextensions.k8s.io_CustomResourceDefinition' }), /supported namespaced objects/],
+      ['unsupported workload', w => rendered(w).push({ id: 'fixture_other_apps_StatefulSet' }), /supported namespaced objects/],
+      ['malformed inventory entry', w => rendered(w).push({ id: 'malformed' }), /inventories must be complete/],
+    ]) {
+      const w = pilotWorld();
+      mutate(w);
+      const result = testLeaf(w);
+      ok(reason.test(result.why), `OP1246 rejects ${name}`, JSON.stringify(result));
+    }
+
+    const w = pilotWorld();
+    w.pilotChartOnRecheck = structuredClone(sources(w));
+    w.pilotChartOnRecheck.items[0].status.artifact.revision = `5.4.0@sha256:${'5'.repeat(64)}`;
+    const changed = await tick(w, PILOT_LIVE);
+    ok(changed.summary.pilot.leaf?.chartSource?.revision === chartRevision && changed.merges.length === 0 &&
+      changed.summary.merge_step?.lane_refusals.some(b => /leaf identity changed/.test(b)) && changed.lock?.data?.holder === '',
+    'OP1246 refuses a changed chart artifact at the locked preflight', JSON.stringify(changed.summary.merge_step));
+  }
+
   // OP1236: each ordinary-route refusal stands on its own against the same
   // otherwise healthy fixture used by the live stub run.
   {
@@ -1339,6 +1455,14 @@ process.exit(0);
       ['major', w => changeView(w, { labels: [{ name: 'type/major' }] }), {}, /major/],
       ['extra PR commit before the pin', w => { w.prs[PILOT_PR].commits.unshift({ oid: 'e'.repeat(40), authors: [{ login: 'renovate[bot]' }] }); }, {}, /exactly one commit/],
       ['shared', w => changeView(w, { files: [{ path: 'kubernetes/shared/components/arc/dind/dind.yaml' }] }), {}, /not name one private leaf|EXCLUDED/],
+      ['shared app-template edit with the image pin', w => changeView(w, { changedFiles: 2, files: [
+        { path: PILOT_PATH }, { path: 'kubernetes/shared/components/common/repos/app-template/ocirepository.yaml' },
+      ] }), {}, /not name one private leaf|EXCLUDED|has durable state/],
+      ['chartRef changed in the image-pin commit', w => {
+        const file = w.commitFiles[PILOT_HEAD].files[0];
+        file.additions++; file.deletions++;
+        file.patch += '\n-    name: another-chart\n+    name: app-template';
+      }, {}, /edit only one third-party tag/],
       ['multi-target', w => changeView(w, { files: [{ path: PILOT_PATH }, { path: 'kubernetes/main/apps/fixture/another/app/helmrelease.yaml' }], changedFiles: 2 }), {}, /not name one private leaf/],
       ['own image', w => changeView(w, { files: [{ path: 'scripts/audio-authoring/Dockerfile' }] }), {}, /not name one private leaf|checks-incomplete/],
       ['no previous digest', w => { w.commitFiles[PILOT_HEAD].files[0].patch = w.commitFiles[PILOT_HEAD].files[0].patch.replace(`@${OLD_DIGEST}`, ''); }, {}, /digest pin/],

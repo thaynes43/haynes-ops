@@ -498,8 +498,57 @@ export function stateEvidence(k, hr, rs, pods, cronjobs, controllers, pvcs) {
   return { ks: ksId(k), namespace: ns, evidence: [...new Set(evidence)].slice(0, 6), sources };
 }
 
-const leafKinds = new Set(['ConfigMap', 'Service', 'ServiceAccount', 'Deployment', 'HelmRelease', 'HTTPRoute',
-  'Ingress', 'NetworkPolicy', 'PodDisruptionBudget']);
+const leafResources = new Set(['/ConfigMap', '/Service', '/ServiceAccount', 'apps/Deployment',
+  'helm.toolkit.fluxcd.io/HelmRelease', 'gateway.networking.k8s.io/HTTPRoute',
+  'networking.k8s.io/Ingress', 'networking.k8s.io/NetworkPolicy', 'policy/PodDisruptionBudget']);
+const appTemplateName = 'app-template';
+const sourceGroup = 'source.toolkit.fluxcd.io';
+const isAppTemplate = e => e.group === sourceGroup && e.kind === 'OCIRepository' && e.name === appTemplateName;
+
+function leafInventory(k, h, ns, V, readChartSource) {
+  const owned = V.inventoryOf(k), rendered = V.inventoryOf(h);
+  const invalid = { why: 'the leaf inventories must be complete and contain only supported namespaced objects without duplicates' };
+  if (!owned?.length || owned.length !== k.status.inventory.entries.length ||
+      !rendered?.length || rendered.length !== h.status.inventory.entries.length) return invalid;
+  const all = [...owned, ...rendered];
+  if (all.some(e => e.ns !== ns || (!isAppTemplate(e) && !leafResources.has(`${e.group}/${e.kind}`))) ||
+      new Set(all.map(e => `${e.group}/${e.kind}/${e.name}`)).size !== all.length) return invalid;
+
+  const chart = all.find(isAppTemplate);
+  const ref = h.spec?.chartRef;
+  const localRef = ref?.namespace === undefined || ref.namespace === ns;
+  if (!chart && !(localRef && ref?.name === appTemplateName)) return {};
+
+  // The existing exact-head pin proof limits the PR to one image line. The
+  // source must be in this Kustomization's inventory and be the release's sole
+  // chart reference. Several Kustomizations can apply the same namespaced
+  // app-template component, so a label on that object cannot prove membership.
+  const ownedByLeaf = o => {
+    const labels = o.metadata?.labels;
+    return labels?.['kustomize.toolkit.fluxcd.io/name'] === k.metadata.name &&
+      labels?.['kustomize.toolkit.fluxcd.io/namespace'] === k.metadata.namespace;
+  };
+  const releaseEntry = e => e.group === 'helm.toolkit.fluxcd.io' && e.kind === 'HelmRelease' && e.name === h.metadata.name;
+  if (!owned.includes(chart) || h.metadata.namespace !== ns || !owned.some(releaseEntry) || !ownedByLeaf(h) ||
+      !localRef || ref?.kind !== 'OCIRepository' || ref.name !== appTemplateName || h.spec.chart !== undefined) {
+    return { why: 'the local app-template source must be inventoried by the leaf Kustomization and match its HelmRelease chartRef' };
+  }
+
+  const sources = readChartSource(ns);
+  const source = sources?.items?.length === 1 ? sources.items[0] : null;
+  const m = source?.metadata;
+  const state = M.fluxSettleState(source);
+  const revision = source?.status?.artifact?.revision;
+  if (source?.kind !== 'OCIRepository' || typeof source.apiVersion !== 'string' || source.apiVersion.split('/')[0] !== sourceGroup ||
+      m?.namespace !== ns || m.name !== appTemplateName || m.deletionTimestamp ||
+      typeof m.uid !== 'string' || !m.uid || source.spec?.url !== 'oci://ghcr.io/bjw-s-labs/helm/app-template' ||
+      state.state !== 'settled' || state.suspended || typeof revision !== 'string' || !revision.trim()) {
+    return { why: 'the leaf app-template source is unreadable, unsettled or does not match the expected chart' };
+  }
+  return { chartSource: { uid: m.uid, generation: m.generation, revision } };
+}
+
+const readPilotChartSource = ns => kget([`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`]);
 const transientVolumes = new Set(['name', 'emptyDir', 'configMap', 'secret', 'downwardAPI', 'projected']);
 const ephemeralOnly = spec => Array.isArray(spec?.containers) && spec.containers.length > 0 &&
   (spec.volumes || []).every(v => Object.keys(v).length === 2 && Object.keys(v).every(k => transientVolumes.has(k)));
@@ -520,7 +569,7 @@ export function pilotRecordRefusal(rec, pin) {
 
 // Runtime evidence of one namespaced leaf. The inventory is a positive boundary
 // on what Flux manages; controller and pod lists corroborate what actually runs.
-export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, controllers }, nsFacts, rules, V, image) {
+export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, controllers }, nsFacts, rules, V, image, readChartSource = readPilotChartSource) {
   if (![ks, hr, rs, backups, schedules, ceph, ...Object.values(M.CONTROLLERS).map(k => controllers?.[k])].every(l => Array.isArray(l?.items))) {
     return { why: 'unreadable: leaf Flux, workload or storage lists' };
   }
@@ -538,11 +587,11 @@ export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, co
   const ns = k.spec?.targetNamespace || k.metadata.namespace;
   const releases = V.workloadsOf(scope, ks, hr);
   const h = hr.items.filter(h => releases.helmreleases.includes(`${h.metadata.namespace}/${h.metadata.name}`));
-  if (h.length !== 1 || releases.helmreleases.length !== 1 || releases.unread.length ||
-      ![k, h[0]].every(o => {
-        const inv = V.inventoryOf(o);
-        return inv?.length && inv.length === o.status.inventory.entries.length && inv.every(e => e.ns === ns && leafKinds.has(e.kind));
-      })) return { why: 'the leaf inventories must be complete and contain only supported namespaced objects' };
+  if (h.length !== 1 || releases.helmreleases.length !== 1 || releases.unread.length) {
+    return { why: 'the leaf inventories must be complete and identify one HelmRelease' };
+  }
+  const inventory = leafInventory(k, h[0], ns, V, readChartSource);
+  if (inventory.why) return inventory;
   const [w] = releases.workloads, live = M.scopeControllers(scope, ks, hr, controllers);
   if (releases.workloads.length !== 1 || w.kind !== 'Deployment' || w.ns !== ns || live.length !== 1 ||
       live[0].kind !== w.kind || live[0].ns !== w.ns || live[0].name !== w.name) return { why: 'the inventory and live ownership must agree on exactly one Deployment' };
@@ -563,7 +612,7 @@ export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, co
   const rollout = V.factRollout([w], { pods: nsFacts, controllers: () => controllers });
   if (rollout.fact.result !== 'pass' || rollout.noPodRan) return { why: 'the leaf Deployment is not proved running, Ready and rolled out' };
   if (V.pilotImageFact(w, pods, image, image.from).result !== 'pass') return { why: 'the currently running image does not prove the previous digest pin' };
-  return { ks: id, workload: { ns, name: w.name, uid: d.metadata.uid } };
+  return { ks: id, workload: { ns, name: w.name, uid: d.metadata.uid }, ...inventory };
 }
 
 const NIGHT_CONTROLLER = 'upgrade-shepherd-upgrade-night';
