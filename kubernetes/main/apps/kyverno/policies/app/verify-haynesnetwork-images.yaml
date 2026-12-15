@@ -16,7 +16,12 @@
 #     followed by `*` that is the same set as matching the reference as written.
 #   - IDENTITY: the legacy `subject` wildcard as an anchored regular expression; the
 #     issuer exactly; transparency-log (Rekor) and SCT checks on, Sigstore public roots.
-#   - required, no digest mutation, no digest requirement (we pin tag@digest ourselves).
+#   - every matched image verified (the legacy `required`), no digest mutation, no
+#     digest requirement (we pin tag@digest ourselves).
+# LEGACY BYPASS KEPT: when any container image of the object cannot be parsed, the
+# legacy engine verified nothing and admitted it, so this port does too (see
+# variables.unparseable). Closing it is a policy decision, not part of this migration.
+#
 # Differences that are the engine's, not this policy's: the legacy mutating stage wrote
 # a `kyverno.io/verify-images` annotation on admitted objects; ImageValidatingPolicy
 # writes none. (Both re-verify on every admission: 1.19.2's legacy validating stage no
@@ -81,7 +86,10 @@ spec:
   matchImageReferences:
     - glob: "ghcr.io/thaynes43/haynesnetwork*"
   validationConfigurations:
-    required: true
+    # The validation below verifies every matched image itself, which is what the legacy
+    # `required: true` amounted to. `required` here would also fail the kept legacy bypass
+    # (variables.unparseable), where nothing is verified.
+    required: false
     mutateDigest: false
     verifyDigest: false
   attestors:
@@ -93,8 +101,33 @@ spec:
               issuer: https://token.actions.githubusercontent.com
         ctlog:
           url: https://rekor.sigstore.dev
+  variables:
+    # Image references of the object (any image, not only the matched ones; `images` holds
+    # only those) that Kyverno 1.19 could not parse. One of them made the legacy engine's
+    # deferred `images` context load fail, which left the rule no images to verify: the
+    # request was admitted unverified (verified live 2026-12-15: a Job with
+    # ghcr.io/thaynes43/haynesnetwork:v0.1.0, unsigned, beside ghcr.io/Foo/Bar:1 was
+    # admitted). Kept for equivalence; OP1231 flags it for a separate decision.
+    - name: unparseable
+      expression: >-
+        cel.bind(spec, object.kind == 'Pod' ? object.spec : object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec,
+          (spec.?containers.orValue([]) + spec.?initContainers.orValue([]) + spec.?ephemeralContainers.orValue([]))
+            .map(c, string(c.?image.orValue(''))).filter(i, i.trim() != ''))
+        .filter(img,
+          cel.bind(i, img.indexOf('/'),
+          cel.bind(full,
+            (i == -1 || (!img.substring(0, i).contains('.') && !img.substring(0, i).contains(':') &&
+                         img.substring(0, i) != 'localhost' && img.substring(0, i).lowerAscii() == img.substring(0, i)))
+              ? 'docker.io/' + img : img,
+          cel.bind(base, full.contains('@') ? full.substring(0, full.indexOf('@')) : full,
+          cel.bind(name, base.lastIndexOf(':') > base.lastIndexOf('/') ? base.substring(0, base.lastIndexOf(':')) : base,
+          !(full.matches(r'^((?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))*|\[(?:[a-fA-F0-9:]+)\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*)*)(?::[\w][\w.-]{0,127})?(?:@[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,})?$') &&
+            size(name) <= 255 &&
+            (!full.contains('@') || cel.bind(d, full.substring(full.indexOf('@') + 1),
+              d.matches('^sha256:[a-f0-9]{64}$') || d.matches('^sha384:[a-f0-9]{96}$') || d.matches('^sha512:[a-f0-9]{128}$')))))))))
   validations:
     - expression: >-
+        size(variables.unparseable) > 0 ||
         (images.containers + images.initContainers + images.ephemeralContainers)
           .all(image, verifyImageSignatures(image, [attestors.haynesnetwork]) > 0)
       message: >-

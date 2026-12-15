@@ -21,7 +21,8 @@
 #     the rule errored and the fail-open webhook admitted the request with a warning,
 #     whatever other containers held (verified live 2026-12-15 with a server-side dry
 #     run of a Job holding evil.example.io/x:1 and ghcr.io/Foo/Bar:1: admitted). Such an
-#     image cannot be pulled anyway. Parsed with distribution/reference v0.6.0's
+#     image cannot be pulled, but the other containers still run: a legacy bypass, kept
+#     for equivalence and flagged by OP1231 for a separate decision. Parsed with distribution/reference v0.6.0's
 #     grammar, its 255-character name limit and go-digest's sha256/384/512 lengths.
 #   - BLANK IMAGE (empty or whitespace): no `images` entry existed, the rule errored
 #     and the fail-open webhook admitted it. Evaluation stops at the first container,
