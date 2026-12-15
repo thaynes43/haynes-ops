@@ -108,9 +108,13 @@
         'Issue: https://nodejs.org/en/about/previous-releases — Node 22 "Jod" is LTS, maintenance ends 2027-04-30; Node 24 is the next LTS (ends ~2028-04).',
         'Resume: MANUAL — bump the initContainer tag to the then-current LTS (24-bookworm-slim) before 2027-04-30. If node ever gains a consumer outside the authentik helmrelease, split this hold per-consumer.',
         'Recorded: 2026-07-17 by claude per user call (PR #2054 closed): pin to the LTS line until EOL rather than chase majors for a build-only script.',
+        'Amended: 2026-12-15 by claude (OP1217): the matcher now also covers the bare `node` and `docker.io/node` spellings and is scoped to the authentik helmrelease. Node 26 is already merged for the dev-env, upgrade-shepherd and blender-authoring Dockerfiles and the CI node-version inputs (#4376-#4378); those consumers are outside this hold, as the Resume note above requires.',
       ],
       matchDatasources: ['docker'],
-      matchPackageNames: ['docker.io/library/node'],
+      // Renovate names the same image 'node', 'docker.io/node' or 'docker.io/library/node' depending on how the reference is written.
+      matchPackageNames: ['node', 'docker.io/node', 'docker.io/library/node'],
+      // Scoped to the one consumer this hold is about. The Dockerfiles that already moved to node 26 (dev-env, upgrade-shepherd, blender-authoring; PRs #4376-#4378) are NOT held.
+      matchFileNames: ['kubernetes/main/apps/network/authentik/app/helmrelease.yaml'],
       allowedVersions: '<23',
     },
     {
@@ -353,10 +357,14 @@
         'Reason: kubernetes/main/apps/ai/studio-render/app/requirements.txt is exported from the uv.lock of thaynes43/haynes-studio (the command and the lock commit are in the file header). The worker has to run the studio package at exactly those versions: the keyer and encoder builds are cache-key inputs, so a picture keyed with other versions does not match keys made elsewhere. A bump here would move the worker off the lock without anyone deciding it, and the kubernetes/*/apps/ai/** tier auto-merges minor and patch updates.',
         'Issue: OpenProject story 862 in project haynes-studio (https://work.haynesnetwork.com/work_packages/862), haynes-ops PR https://github.com/thaynes43/haynes-ops/pull/4932.',
         'Resume: MANUAL — never by a bump in this file. Update the lock in thaynes43/haynes-studio, regenerate this file from it, and check the versions inside the worker. Remove this hold only if the worker stops following the studio lock.',
-        'Recorded: 2026-11-18 by claude (haynes-studio E1 coordinator) under story 862. Scope: this one file; the studio-render group in groups.json5 stays for the day the hold is lifted.',
+        'Recorded: 2026-11-18 by claude (haynes-studio E1 coordinator) under story 862. Scope: the studio-render requirements files; the studio-render group in groups.json5 stays for the day the hold is lifted.',
+        'Extended: 2026-12-15 by claude (OP1217) per Tom to also cover requirements-op964.txt, which is generated from the same haynes-studio lock (header: uv export --locked, lock commit f431c24). The Studio release guard requires it to stay byte-identical to that export, so a Renovate bump fails the guard. Closed PRs: #5099 #5103 #5104 #5105 #5107 #5108. Resume: same as above, regenerate from the lock.',
       ],
       matchManagers: ['pip_requirements'],
-      matchFileNames: ['kubernetes/main/apps/ai/studio-render/app/requirements.txt'],
+      matchFileNames: [
+        'kubernetes/main/apps/ai/studio-render/app/requirements.txt',
+        'kubernetes/main/apps/ai/studio-render/app/requirements-op964.txt',
+      ],
       enabled: false,
     },
     {
@@ -369,6 +377,58 @@
       matchDatasources: ['docker'],
       matchPackageNames: ['docker.io/openproject/openproject', 'openproject/openproject'],
       automerge: false,
+    },
+    {
+      description: [
+        'HELD ghcr.io/recyclarr/recyclarr 9.0.0 and newer: stay on the v8 line. 8.x releases stay allowed.',
+        'Reason: Tom (2026-12-15, by phone, OP1217): "hold on v8". Renovate PR #5134 (v9) closed.',
+        'Resume: MANUAL — Tom decides when to move to Recyclarr 9; delete this rule in the PR that bumps the image and any config changes together.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/recyclarr/recyclarr'],
+      allowedVersions: '<9.0.0',
+    },
+    {
+      description: [
+        'HELD ghcr.io/home-operations/lidarr 4.0.0 and newer: every upstream v4 release is a pre-release; hold until a stable v4. 3.x releases stay allowed.',
+        'Reason: Tom (2026-12-15, by phone, OP1217): hold until Lidarr 4 is a stable release. Renovate PR #5233 (v4) closed.',
+        'Resume: when Lidarr 4 is a stable upstream release — delete this rule (or widen allowedVersions) then, and let Renovate re-propose.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr, radarr and prowlarr holds above.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/home-operations/lidarr'],
+      allowedVersions: '<4.0.0',
+    },
+    {
+      description: [
+        'HELD Python at 3.12 for the studio-local-model image and the wan-video weights Job: every other minor is held. 3.12.x tag and digest updates stay allowed.',
+        'Reason: scripts/studio-local-model/Dockerfile copies /usr/local/lib/python3.12 and libpython3.12 from its python stage into the llama.cpp runtime, so a different minor breaks the COPY paths and the haynes-studio backend that runs on it. The wan-video provision Job (kubernetes/main/apps/ai/wan-video/local-model-pending/weights/job.yaml) stays on the same interpreter as the image it provisions for. Renovate PR #5046 (3.15.3) closed.',
+        'Resume: MANUAL — when haynes-studio widens requires-python and the image is rebuilt and tested for the new interpreter, change the Dockerfile COPY paths, the Job image and this bound in the same PR.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Scope: these two files only.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['python', 'docker.io/python', 'docker.io/library/python'],
+      matchFileNames: [
+        'scripts/studio-local-model/Dockerfile',
+        'kubernetes/main/apps/ai/wan-video/local-model-pending/weights/job.yaml',
+      ],
+      // A regex keeps Docker patch tags such as 3.12.16-slim-bookworm eligible; npm-semver's fallback treats their suffix as a prerelease.
+      allowedVersions: '/^3\\.12(?:[.-]|$)/',
+    },
+    {
+      description: [
+        'HELD the setup-python interpreter in .github/workflows/flux-local.yaml (the Studio release guard job) at the 3.12 patch line.',
+        'Reason: the guard builds and tests Studio against the Python 3.12 environment the haynes-studio lock was resolved for (uv export --python 3.12), so the CI interpreter must be 3.12. Renovate PR #5080 changes setup-python input 3.12 to 3.15. Match the interpreter dependency package actions/python-versions, not the actions/setup-python action itself.',
+        'Resume: MANUAL — move together with the studio-local-model, wan-video and studio-render Python holds when haynes-studio widens requires-python. Python 3.12 patch releases and setup-python action tag/SHA updates remain allowed.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same extraction shape as the COPY-window hold above (github-actions, datasource github-releases, depType uses-with). Exact workflow scope only. Closed PRs: #5080.',
+      ],
+      matchManagers: ['github-actions'],
+      matchDatasources: ['github-releases'],
+      matchPackageNames: ['actions/python-versions'],
+      matchDepTypes: ['uses-with'],
+      matchFileNames: ['.github/workflows/flux-local.yaml'],
+      allowedVersions: '/^3\\.12(?:\\.\\d+)?$/',
     },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding

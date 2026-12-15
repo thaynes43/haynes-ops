@@ -254,7 +254,7 @@ const laneRecordOf = (n, mutate) => {
   expectItem('map: an update inside one of our own images is own-image', conv(4662), { source: 'own-image', lane: 'A-night', 'installed.kind': 'semver' });
   expectItem('map: own-image wins over a digest-only update', conv(4334), { source: 'own-image' });
   expectItem('map: a hold is held, lane B-owner', conv(3915), { state: 'held', lane: 'B-owner', class: 'hold' });
-  expectItem('map: a hold finding is held even when the top class is major', conv(4376), { state: 'held', lane: 'B-owner', class: 'major' });
+  expectItem('map: a hold finding is held even when the top class is major', conv(4610), { state: 'held', lane: 'B-owner', class: 'major' });
   const excluded = laneRecordOf(4384);
   expectItem('map: an excluded PR with a hold remains held', F.fromLaneRecord(excluded, { repo: REPO }), { lane: 'excluded', state: 'held' });
   const withoutHold = { ...excluded, findings: excluded.findings.filter(f => !/^[A-Z-]+\/(hold|vet-hold):/.test(f)) };
