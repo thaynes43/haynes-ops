@@ -590,9 +590,10 @@ if (cmd === 'kubectl' && argv[0] === 'get') {
     if (base === 'GARBAGE') out('not json');
     let items = [...base.items, ...(lock() ? [lock()] : []), ...(HISTF && fs.existsSync(HISTF) && !w.historyHiddenOnRead ? [JSON.parse(fs.readFileSync(HISTF, 'utf8'))] : []), ...(fs.existsSync(MARKF) && !w.markerHiddenOnRead ? [JSON.parse(fs.readFileSync(MARKF, 'utf8'))] : [])];
     const led = LEDF && fs.existsSync(LEDF) ? fs.readFileSync(LEDF, 'utf8') : (w.ledger ?? null);
+    if (name === 'upgrade-lane-state' && w.externalStateBeforeActivity && !fs.existsSync(RVF)) bumpRv();
     const previous = items.find(c => c.metadata.name === 'upgrade-lane-state');
     const a = fs.existsSync(ACTF) ? fs.readFileSync(ACTF, 'utf8') : previous?.data?.activity;
-    if (led !== null || w.stateRvOnRead || a !== undefined) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), {
+    if (led !== null || w.stateRvOnRead || a !== undefined || (w.externalStateBeforeActivity && fs.existsSync(RVF))) items = [...items.filter(c => c.metadata.name !== 'upgrade-lane-state'), {
       metadata: { name: 'upgrade-lane-state', resourceVersion: w.stateRvOnRead || stateRv() },
       data: { ...previous?.data, ...(led !== null ? { retry_ledger: led } : {}), ...(a !== undefined ? { activity: a } : {}) } }];
     const reads = name === 'upgrade-lane-state' ? Number(fs.existsSync(LOCKF + '.state-reads') ? fs.readFileSync(LOCKF + '.state-reads', 'utf8') : 0) + 1 : 0;
@@ -1289,9 +1290,12 @@ process.exit(0);
     const act = r => r.writes.filter(c => c.argv.includes('--field-manager=upgrade-night-activity')).map(c => JSON.parse(JSON.parse(c.stdin).data.activity));
     ok(declared.status === 0 && declared.rec(pr).backup?.stateful && writeAt >= 0 && callAt > writeAt &&
       declared.merges.length === 1 && a?.pr === pr && a.head === head && a.until - a.started_at === 14400 &&
-      a.scope.join() === 'Deployment/media/plex-hw-canary,Kustomization/media/plex-hw-canary' &&
+      a.scope.join() === 'Deployment/media/plex-hw-canary,Kustomization/kube-system/node-out-of-service,Kustomization/media/plex-hw-canary' &&
       declared.summary.activity?.head === head, 'OP754: declare exact stateful scope durably before the merge and keep it after the call',
-    JSON.stringify({ blockers: blk(declared, pr), verdict: declared.summary.merge_step, activity: a, order: [writeAt, callAt] }).slice(0, 1400));
+    JSON.stringify({ blockers: blk(declared, pr), activity: a, order: [writeAt, callAt], verdict: declared.summary.merge_step }).slice(0, 1400));
+    const ledgerApply = declared.calls.find(c => c.argv.includes('--field-manager=upgrade-night-ledger'));
+    ok(declared.summary.pr_records?.written && ledgerApply && JSON.parse(ledgerApply.stdin).metadata.resourceVersion === '9',
+      'OP754: the activity write advances the routine PR ledger precondition by its own CAS write', JSON.stringify(declared.summary.pr_records));
 
     const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
     const candidate = Verify.candidatesOf(doc, { practice: false }).list.find(c => c.pr === pr);
@@ -1324,6 +1328,11 @@ process.exit(0);
     ok(refused.status === 2 && refused.merges.length === 0 && refused.ghWrites.length === 0 &&
       /scoped activity could not be written/.test(refused.summary.merge_step?.why || ''),
     'OP754: failure to declare holds the stateful merge and fails the Job', JSON.stringify(refused.summary.merge_step));
+    const intervening = await tick({ ...w, externalStateBeforeActivity: true }, live);
+    ok(intervening.status === 0 && intervening.merges.length === 1 && intervening.ghWrites.length === 0 &&
+      /another writer changed the lane state/.test(intervening.summary.pr_records?.why_not || '') &&
+      !intervening.writes.some(c => c.argv.includes('--field-manager=upgrade-night-ledger')),
+    'OP754: a foreign state write before declaration invalidates the initial routine PR snapshot', JSON.stringify(intervening.summary.pr_records));
     const dry = await tick(w, { ...live, UPGRADE_NIGHT_MODE: 'dryrun' });
     ok(dry.status === 0 && dry.merges.length === 0 && act(dry).length === 0 && dry.summary.activity === null,
       'OP754: a stateful dry-run does not declare or merge', JSON.stringify(dry.summary.merge_step));

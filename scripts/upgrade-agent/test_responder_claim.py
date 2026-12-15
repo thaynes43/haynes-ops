@@ -285,7 +285,7 @@ test('OP754: expiry boundary disables the context', lambda: activity_fixture(pat
 test('OP754: future-dated or unbounded declarations give no context',
      lambda: activity_fixture(patch=dict(started_at=NOW + 1, until=NOW + 14401)))
 test('OP754: an overlong declaration gives no context', lambda: activity_fixture(patch=dict(until=NOW + 14400)))
-test('OP754: a cleared declaration gives no context', lambda: activity_fixture(patch=dict(schema=None)))
+test('OP754: an unrecognized declaration schema gives no context', lambda: activity_fixture(patch=dict(schema=None)))
 
 
 def multiple_holders():

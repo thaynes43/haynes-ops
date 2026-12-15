@@ -542,8 +542,8 @@ export function activityComplete(a, doc, history) {
     item.rollback.sha === merged && ['done', 'reverted', 'escalated'].includes(item.state));
 }
 
-function activityTracker({ rules, run, clock, write }) {
-  let failed = false;
+function activityTracker({ rules, run, clock, write, stateVersion }) {
+  let failed = false, foreignVersion = false;
   const read = () => M.readNamedConfigMap(rules.night.state_configmap, run)?.cm;
   const save = (cm, value) => {
     const rv = cm?.metadata?.resourceVersion;
@@ -551,10 +551,17 @@ function activityTracker({ rules, run, clock, write }) {
     const w = writeLaneState({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, resourceVersion: rv },
       data: { activity: JSON.stringify(value) } }, ACTIVITY_MANAGER);
     if (!w.ok || !w.rv) failed = true;
+    else if (rv === stateVersion) stateVersion = w.rv;
+    else foreignVersion = true;
     return w.ok && !!w.rv;
   };
   return {
     get failed() { return failed; },
+    // The activity manager only changes its own key. A chain of its successful
+    // CAS writes can advance the tick's ledger snapshot; an intervening writer
+    // still invalidates the snapshot that authorized routine PR writes.
+    get stateVersion() { return stateVersion; },
+    get foreignVersion() { return foreignVersion; },
     prune(cm, doc, history) {
       const active = readActivity(cm.data.activity, clock());
       if (write && cm.data.activity && cm.data.activity !== 'null' && (!active || activityComplete(active, doc, history)) && save(cm, null)) return null;
@@ -771,7 +778,7 @@ async function tick() {
     }
   } catch (e) { log(`ERROR upgrade-night: reading revert history: ${M.publicDetail(e.message)}`); }
 
-  const activity = activityTracker({ rules, run, clock, write: WRITE_STATE });
+  const activity = activityTracker({ rules, run, clock, write: WRITE_STATE, stateVersion: stateCm?.metadata?.resourceVersion ?? null });
   const existingActivity = stateCm?.data?.activity ? activity.prune(stateCm, savedHistory?.doc, history) : null;
   const outstanding = owedItems(history);
   if (cms && !control) return 1; // malformed control is a failed tick and preserves prior state
@@ -1037,17 +1044,19 @@ async function tick() {
   // ledger with no halt, and no pause (read again here). Never a merge. A local run plans.
   const rcd = M.recordConfig(rules);
   const prWrite = M.prWriteAllowed(token);
+  const activityHold = activity.failed ? 'the activity state write failed'
+    : activity.foreignVersion ? 'another writer changed the lane state before the activity write; no routine PR write this tick' : null;
   let phaseWhy = !WRITE_STATE ? 'a local run (no --write-state): planned, nothing written'
-    : noSelection ? noSelection : activity.failed ? 'the activity state write failed' : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
+    : noSelection ? noSelection : activityHold ? activityHold : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
   if (!phaseWhy) phaseWhy = M.pauseRefusal(M.readPause(rules, run), 'before the PR writes');
   // F6/F8 (story 549 review): every ledger write carries the resourceVersion of the last
   // read or write of upgrade-lane-state, and before any GitHub write the tick proves the
   // ledger writable with one such write. A Job that overlaps this one and wrote the state
   // since makes that write fail, and this tick then writes nothing to GitHub; so does a
   // ledger that cannot be written (the halt it may need to hold would be lost).
-  let ledgerRv = stateCm?.metadata?.resourceVersion ?? null;
+  let ledgerRv = activity.stateVersion;
   const persistLedger = l => {
-    if (!WRITE_STATE) return false;
+    if (!WRITE_STATE || activity.foreignVersion) return false;
     const w = writeLaneState(ledgerManifest(l, ledgerRv), LEDGER_MANAGER);
     if (w.ok && w.rv) ledgerRv = w.rv;
     return w.ok;
