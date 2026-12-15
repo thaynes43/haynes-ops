@@ -51,7 +51,7 @@ spec:
             image:
               # The health gate's image and digest: bash, curl, jq, coreutils.
               repository: ghcr.io/thaynes43/upgrade-agent
-              tag: 0.1.0@sha256:300bc6124d28dbee9819b4ce38dd42e5116e65154ae6b64c4f680e618c77c875
+              tag: 0.1.0@sha256:42709a6321961edf3362812f6ec6f44dd5f4d386dc078d99e4fbc46ff6330610
             command: ["/bin/bash", "/opt/cigar-curation/summon.sh"]
             resources:
               requests:
