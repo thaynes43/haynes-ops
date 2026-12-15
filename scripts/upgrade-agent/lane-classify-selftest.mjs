@@ -81,6 +81,10 @@ if (process.argv.includes('--print-shared-components')) {
 }
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const holdRules = L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules;
+// PR 3915 in the queue fixture was held by a rule OP1248 deleted from holds.json5 (its resume condition
+// was met). The tests that pin 3915 as held classify against the live holds plus a frozen copy of it.
+const frozenHold = L.parseJson5(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/holds-frozen-k8s-archive-guard-20261110.json5'), 'utf8')).packageRules;
+const holdRulesAt3915 = [...holdRules, ...frozenHold];
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
 const NOW = Date.parse(fx.now);
 
@@ -88,9 +92,9 @@ let fails = 0, passes = 0;
 const ok = (cond, name, detail = '') => { if (cond) passes++; else { fails++; console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`); } };
 const clone = o => JSON.parse(JSON.stringify(o));
 const fact = n => { const p = fx.prs.find(x => x.facts.number === n); if (!p) throw new Error(`no fixture #${n}`); return clone(p.facts); };
-const cls = (facts) => L.classify(facts, rules, { now: NOW, holdRules });
-const expectLane = (name, facts, lane, klass, rulesX = rules) => {
-  const r = L.classify(facts, rulesX, { now: NOW, holdRules });
+const cls = (facts, holds = holdRules) => L.classify(facts, rules, { now: NOW, holdRules: holds });
+const expectLane = (name, facts, lane, klass, rulesX = rules, holds = holdRules) => {
+  const r = L.classify(facts, rulesX, { now: NOW, holdRules: holds });
   ok(r.lane === lane && (!klass || r.class === klass), name, `got ${r.lane}/${r.class}: ${r.reason}`);
   return r;
 };
@@ -184,11 +188,12 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
 
 // ── 2. other rules ────────────────────────────────────────────────────────────
 {
-  expectLane('a hold matches by package and file (k8s.io 0.37 in archive-guard)', fact(3915), 'LANE-B-OWNER', 'hold');
+  expectLane('a hold matches by package and file (k8s.io 0.37 in archive-guard, frozen copy of the deleted rule)', fact(3915), 'LANE-B-OWNER', 'hold', rules, holdRulesAt3915);
+  ok(cls(fact(3915)).class !== 'hold', 'OP1248: without the frozen copy, the live holds no longer hold k8s.io 0.37 in archive-guard');
   const h = fact(3915);
   for (const p of h.packages) p.to = 'v0.36.6';
   for (const c of h.checks) if (c.conclusion === 'FAILURE') c.conclusion = 'SUCCESS';
-  expectLane('the same packages inside allowedVersions are not held', h, 'LANE-A', 'no-cluster-effect');
+  expectLane('the same packages inside allowedVersions are not held', h, 'LANE-A', 'no-cluster-effect', rules, holdRulesAt3915);
   expectLane('python 3.15 in studio-render is held', fact(4642), 'LANE-B-OWNER', 'hold');
   expectLane('a digest update inside a held line is not held (python 3.14 base)', fact(4334), 'LANE-A', 'no-cluster-effect');
   const q = fact(4477);
@@ -545,7 +550,7 @@ function prTrigger(text) {
   ok(reviewed.length === 27, `27 reviewed PRs in the fixture (${reviewed.length})`);
   const rows = [];
   for (const { facts, review } of reviewed) {
-    const r = cls(clone(facts));
+    const r = cls(clone(facts), holdRulesAt3915);
     ok(r.lane === pinned[facts.number], `reviewed #${facts.number}: lane pinned`, `got ${r.lane}/${r.class}, pinned ${pinned[facts.number]}`);
     if (r.lane === 'LANE-A') ok(['MERGE', 'MERGE-WITH-PRECONDITION'].includes(review.verdict), `safety: #${facts.number} is LANE-A only if a reviewer would merge it`, review.verdict);
     rows.push(`#${facts.number}  ${review.verdict.padEnd(23)} ${r.lane.padEnd(12)} ${r.class}`);

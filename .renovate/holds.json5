@@ -315,30 +315,6 @@
     },
     {
       description: [
-        'HELD Kubernetes Go modules (k8s.io/api, apimachinery, apiserver and their monorepo siblings) 0.37 and newer in scripts/tests/dev-env-archive-guard/go.mod only. 0.36.x patches stay allowed.',
-        'Reason: the archive-guard test module compiles github.com/kyverno/kyverno v1.19.2, the latest stable release and the version the cluster runs (chart 3.9.2, appVersion v1.19.2). It does not compile against k8s.io 0.37: kyverno@v1.19.2/pkg/admissionpolicy/mutate.go:346:42 fails with "cannot use newVersionedObject (variable of interface type k8s.io/apimachinery/pkg/runtime.Object) as k8s.io/apiserver/pkg/admission.LazyObject value in assignment" (run 42070300885, head 2ca786e6 of PR 3915). Kyverno main and v1.20.0-rc use 0.37; no stable release does. The module must keep building the same Kyverno the cluster runs.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/3915 (0.37.2, to be closed by Renovate under this hold); failing run https://github.com/thaynes43/haynes-ops/actions/runs/42070300885.',
-        'Resume: MANUAL — when Kyverno 1.20.0 is released and deployed, bump kyverno and k8s.io together in one change and delete this rule. No vendor patch, stub or weakened assertion.',
-        'Recorded: 2026-11-10 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Scope: this one go.mod; the names are the k8s.io monorepo modules it requires (direct and indirect), not klog, utils or kube-openapi, which have their own version lines.',
-      ],
-      matchManagers: ['gomod'],
-      matchDatasources: ['go'],
-      matchPackageNames: [
-        'k8s.io/api',
-        'k8s.io/apimachinery',
-        'k8s.io/apiserver',
-        'k8s.io/apiextensions-apiserver',
-        'k8s.io/cli-runtime',
-        'k8s.io/client-go',
-        'k8s.io/component-base',
-        'k8s.io/kubectl',
-        'k8s.io/pod-security-admission',
-      ],
-      matchFileNames: ['scripts/tests/dev-env-archive-guard/go.mod'],
-      allowedVersions: '<0.37.0',
-    },
-    {
-      description: [
         'HELD Python for the studio-render worker (HelmRelease image docker.io/library/python) at 3.12: every other minor is held. 3.12.x tag and digest updates stay allowed.',
         'Reason: the worker runs the haynes-studio package at its lock. That package requires Python 3.11 or 3.12, and its keyer and encoder builds are cache-key inputs, so the interpreter has to be the one the lock was resolved for. The older reason still holds for 3.14 and newer: the pod pip-installs kubernetes/main/apps/ai/studio-render/app/requirements.txt at start, the slim image has no compiler, and the start script deletes every older venv before it builds the new one (the for-loop over /studio/.venv/*), so a failed build leaves the worker with no environment.',
         'Issue: OpenProject story 862 in project haynes-studio (https://work.haynesnetwork.com/work_packages/862), haynes-ops PR https://github.com/thaynes43/haynes-ops/pull/4932. Earlier: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4642 (3.15-slim-bookworm). Sibling of the Python hold above (PR #4220), which covers three Dockerfiles under the dockerfile manager.',
