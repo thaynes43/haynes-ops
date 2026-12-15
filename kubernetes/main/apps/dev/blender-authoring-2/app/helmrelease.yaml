@@ -29,7 +29,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/blender-authoring
-              tag: 0.1.1@sha256:770c55c761485c80d4f9378cd7ac6a2ae6e806257da6344db45302b3399356ef
+              tag: 0.1.1@sha256:2529a777649c31eb9bace6bc156ebd925850e0d3238a5c52557478bdbba980b1
             probes:
               startup:
                 enabled: true
