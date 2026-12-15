@@ -25,6 +25,37 @@ spec:
     config:
       clients:
         - url: http://loki-headless.observability.svc.cluster.local:3100/loki/api/v1/push
+      snippets:
+        # Pipeline for the kubernetes-pods job. Setting this list replaces the
+        # chart default, so `cri: {}` (the chart's only default stage) comes first.
+        pipelineStages:
+          - cri: {}
+          # OP1235 (Tom, 2026-12-15: "Redact, let old lines age out"). The
+          # Traefik JSON access log keeps RequestPath (and the Referer header)
+          # with the query string, so clients that pass credentials there, such
+          # as Plex's ?X-Plex-Token=, wrote live tokens into Loki. Mask only the
+          # VALUE of credential-named query parameters before the line is
+          # pushed; the path and every other parameter stay for triage.
+          # Scoped to the Traefik containers: no other stream is touched.
+          # Credential names (case-insensitive): any name ending in token,
+          # secret, password, passwd, apikey, api_key, api-key or signature
+          # (X-Plex-Token, access_token, flow_token, client_secret,
+          # X-Amz-Signature, ...) plus the exact names code (OAuth code), sig,
+          # jwt and auth. Not matched, on purpose: X-Plex-Client-Identifier,
+          # code_challenge, key / ratingKey (Plex metadata keys).
+          # Delimiters: ? and &, the \u0026 escape that Go's JSON encoder
+          # writes for &, and the URL-encoded %3F / %26 / %3D of a nested
+          # URL such as authentik's ?next=. A value runs to the next delimiter or the
+          # closing quote; JSON (\u00XX) and percent (%XX) escapes inside it
+          # are consumed, except the & escapes that end it.
+          # Only unnamed capture group = the value, which `replace` swaps for
+          # REDACTED. Tested with promtail 3.5.1 -dry-run on synthetic lines.
+          - match:
+              selector: '{namespace="network", container=~"traefik-external|traefik-internal"}'
+              stages:
+                - replace:
+                    expression: '(?i)(?:[?&]|\\u0026|%3f|%26)(?:[a-z0-9_.-]*(?:token|secret|password|passwd|apikey|api_key|api-key|signature)|code|sig|jwt|auth)(?:=|%3d)((?:[^\\"&\s%]|%(?:[013-9a-f][0-9a-f]|2[0-57-9a-f])|\\u00(?:[013-9a-f][0-9a-f]|2[0-57-9a-f]))+)'
+                    replace: REDACTED
     serviceMonitor:
       enabled: true
     # #3389: requests sized from Prometheus (7d p95, 30d peak); no CPU limit.
