@@ -5,9 +5,6 @@ Every resource under cases/ carries the decision it must get, in annotations:
   kyverno-test.haynesops.com/expect     allow | deny
   kyverno-test.haynesops.com/operation  CREATE (default) | UPDATE (old object == new)
   kyverno-test.haynesops.com/requester  a username (e.g. the dev-env broker), optional
-  kyverno-test.haynesops.com/legacy     context-error: the legacy CLI reports an engine
-                                         error where the admission webhook denied (it could
-                                         not build its policy context for an invalid image)
 
 The policies under kubernetes/main/apps/kyverno/policies/app are evaluated with every
 Kyverno CLI in KYVERNO_CLIS (comma-separated paths). While the legacy kyverno.io
@@ -92,11 +89,9 @@ def evaluate(cli, policy, exceptions, docs, operation, requester):
     return results
 
 
-def decision(results, legacy_context_error, legacy, error_denies):
+def decision(results, legacy, error_denies):
     statuses = {r['result'] for r in results}
     if 'fail' in statuses:
-        return 'deny'
-    if legacy and legacy_context_error and 'error' in statuses:
         return 'deny'
     if not legacy and error_denies and 'error' in statuses:
         return 'deny'
@@ -130,7 +125,7 @@ class PolicyDecisions(unittest.TestCase):
                 for d in group:
                     key = (d['kind'], d['metadata'].get('namespace', ''), d['metadata']['name'])
                     ann = d['metadata']['annotations']
-                    got = decision(results.get(key, []), ann.get(A + 'legacy') == 'context-error', legacy, error_denies)
+                    got = decision(results.get(key, []), legacy, error_denies)
                     with self.subTest(engine=('legacy ' if legacy else '') + Path(cli).parent.name, case=key,
                                       operation=operation):
                         self.assertEqual(got, ann[A + 'expect'], json.dumps(results.get(key, []))[:1500])

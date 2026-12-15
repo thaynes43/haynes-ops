@@ -48,13 +48,8 @@ def decisions(cli, policies, exceptions, resources):
 
 
 def verdict(results, legacy):
-    statuses = {s for s, _ in results}
-    if 'fail' in statuses:
-        return 'deny'
-    # the legacy webhook denied when it could not parse an image (policy context error)
-    if legacy and any(s == 'error' and 'invalid image' in m for s, m in results):
-        return 'deny'
-    return 'allow'
+    # every policy compared here is fail-open: only `fail` denies, `error` admits
+    return 'deny' if any(s == 'fail' for s, _ in results) else 'allow'
 
 
 def main(corpus):

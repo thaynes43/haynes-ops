@@ -17,9 +17,12 @@
 #     default registry docker.io (`busybox`, `library/x` -> docker.io); otherwise the
 #     first component is the registry, port included. `index.docker.io/...` is NOT
 #     docker.io (it was not allowlisted before either).
-#   - UNPARSEABLE IMAGE: the legacy engine could not build its policy context and
-#     denied the request. Checked with distribution/reference v0.6.0's grammar, its
-#     255-character name limit and go-digest's sha256/384/512 lengths.
+#   - UNPARSEABLE IMAGE: the legacy engine could not build its `images` context, so
+#     the rule errored and the fail-open webhook admitted the request with a warning,
+#     whatever other containers held (verified live 2026-12-15 with a server-side dry
+#     run of a Job holding evil.example.io/x:1 and ghcr.io/Foo/Bar:1: admitted). Such an
+#     image cannot be pulled anyway. Parsed with distribution/reference v0.6.0's
+#     grammar, its 255-character name limit and go-digest's sha256/384/512 lengths.
 #   - BLANK IMAGE (empty or whitespace): no `images` entry existed, the rule errored
 #     and the fail-open webhook admitted it. Evaluation stops at the first container,
 #     in the legacy order (containers, initContainers, ephemeralContainers), that is
@@ -102,7 +105,8 @@ spec:
         variables.oldSpec.?containers.orValue([]).map(c, {'g': 'containers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.oldSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.oldSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))})
-    # The image references of the new object that Kyverno 1.19 would have parsed.
+    # The image references of the new object that Kyverno 1.19 would have parsed, and
+    # those it could not parse (any of which made the whole rule error: admitted).
     - name: newImages
       expression: >-
         variables.newContainers.filter(e, e.i.trim() != '').map(e, e.i)
@@ -140,14 +144,12 @@ spec:
                  ? 'docker.io' : img.substring(0, i)) in variables.allowed ? 'pass' : 'fail'))))
     - name: newResult
       expression: >-
+        size(variables.unparseable) > 0 ? 'error' :
         cel.bind(np, variables.newStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
     - name: oldResult
       expression: >-
         cel.bind(np, variables.oldStatuses.filter(s, s != 'pass'), size(np) == 0 ? 'pass' : np[0])
   validations:
-    - expression: size(variables.unparseable) == 0
-      messageExpression: >-
-        'failed to create policy context: invalid image reference(s): ' + variables.unparseable.join(', ')
     - expression: >-
         variables.newResult != 'fail' || (variables.isUpdate && variables.oldResult == 'fail')
       messageExpression: >-
