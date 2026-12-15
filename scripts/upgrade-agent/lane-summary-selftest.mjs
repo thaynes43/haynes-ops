@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Offline morning-template tests (stories 554, 890). The fixtures exercise the stored facts,
-// count window, phone byte limit, claims and delivery copy. No child, network, clock wait or
-// real delivery. --sample prints the stored records and the five-PR regression.
-import { readFileSync } from 'node:fs';
+// Offline morning-template tests (stories 554, 890, 1230). Runner fixtures use fake gh and
+// kubectl. No network or delivery. --sample prints the stored records and five-PR regression.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -418,6 +419,16 @@ section('6. byte limit: upgrades go before any punch-list item');
   const twoBusy = compose({ ...multiple, records: majorWaits }).morning;
   ok(twoBusy.bytes === 998 && twoBusy.lines_cut === 1 && lines(twoBusy.text)[0].includes('2 failed verification, 16 need you'), 'at the deployed cap the two-failure digest keeps both totals and cuts one row', twoBusy.text);
   ok(lines(twoBusy.text)[1] === 'UNREADABLE FACTS' && twoBusy.text.endsWith(keptOutage) && majorWaits.every(x => twoBusy.text.includes(`- #${x.pr} `)), 'at the deployed cap compact coverage restores an outage and keeps all 16 owner waits', twoBusy.text);
+  for (const pendingApproval of [null, [], ['home-assistant to 2026.12.2']]) {
+    const withPending = [
+      capped({ claims, verify: { outage }, pendingApproval }, 200),
+      capped({ ...multiple, pendingApproval }, 200),
+      compose({ ...multiple, records: majorWaits, pendingApproval }).morning,
+    ];
+    ok(withPending.every((record, i) => record.text === [tight, twoTight, twoBusy][i].text
+      && record.facts.renovate_pending_approval.count === (pendingApproval?.length ?? null)),
+    `dashboard count ${pendingApproval?.length ?? 'unknown'} stays in facts when critical text fills the cap`);
+  }
   const busy = {
     now: at('2026-11-13T10:30:00Z'),
     doc: null,
@@ -519,6 +530,133 @@ section('10. original 13 Nov fixture retains coverage');
   ok(m.morning.facts.verified.length === 5 && !t.includes('passed'), 'passed verdict list retained in facts only');
   ok(bytes(t) <= 1000 && m.morning.lines_cut === 0, 'whole original sample now fits');
   if (SAMPLE) console.log(`\n----- sample 2026-11-13 (${bytes(t)} bytes) -----\n${t}\n-----`);
+}
+
+section('11. Renovate pre-PR dashboard facts and bounded delivery (OP1230)');
+const dashboardFixtures = join(ROOT, 'scripts/upgrade-agent/fixtures');
+const dashboardBody = readFileSync(join(dashboardFixtures, 'morning-pending-approval.md'), 'utf8');
+const haTitle = 'fix(container): update image ghcr.io/home-assistant/home-assistant to v2026.12.2';
+const pendingNames = ['home-assistant to v2026.12.2', 'Example server to v2.3.4'];
+const dashboardClear = dashboardBody.replace(/^## Pending Approval\n[\s\S]+?(?=^## Awaiting Schedule)/m, '');
+const haRow = ` - [ ] <!-- approve-branch=renovate/home-assistant --> ${haTitle}`;
+const dupAndChecked = dashboardBody.replace(haRow, `${haRow}\n${haRow.replace('[ ]', '[x]')}`)
+  .replace('[ ] <!-- approve-branch=renovate/example', '[x] <!-- approve-branch=renovate/example')
+  .replace('[ ] <!-- approve-all-pending-prs', '[x] <!-- approve-all-pending-prs');
+{
+  const names = body => JSON.stringify(S.parsePendingApproval(body));
+  const expected = JSON.stringify(pendingNames);
+  ok(names(dashboardBody) === expected, 'real dashboard task syntax, mixed sections and bulk row yield just the two pending names');
+  ok(names(dupAndChecked.replaceAll('\n', '\r\n')) === expected, 'checked rows remain observations, CRLF works and repeated branch counts once');
+  ok(names(dashboardBody.replace(haRow, `### Home automation\n\n${haRow}\n\n### Others`)) === expected,
+    'categorized dashboard headings preserve branch membership');
+  ok(names(dashboardBody.replace(haRow, haRow.replace(haTitle, `[${haTitle}](../pull/123)`)))
+    === JSON.stringify([pendingNames[1]]), 'a pending-section row with a PR link is outside the pre-PR count');
+  ok(names(dashboardClear) === '[]', 'recognized dashboard without the Pending Approval section has a clear queue');
+  const cutAtInnerClose = body => body.slice(0, body.indexOf('</details>') + '</details>'.length);
+  ok([dashboardBody, dashboardClear].every(body => S.parsePendingApproval(cutAtInnerClose(body)) === null),
+    'an inner closing tag does not mask a truncated inventory, with or without pending rows');
+  ok(S.parsePendingApproval(dashboardBody.replace(haRow, ' - [ ] broken row')) === null
+    && S.parsePendingApproval(dashboardBody.replace('## Pending Approval', '### Pending Approval')) === null
+    && S.parsePendingApproval(dashboardBody.slice(0, dashboardBody.indexOf('## Awaiting Schedule'))) === null
+    && S.parsePendingApproval(dashboardClear.replace('</details>', '').replace('</details>', '')) === null
+    && S.parsePendingApproval('## Detected Dependencies\n\nunrecognized') === null,
+  'malformed rows, headings, and truncated or unrecognized dashboards stay unknown');
+  ok(S.parsePendingApproval(dashboardBody.replace(haRow, haRow + ' ' + 'x'.repeat(65536))) === null, 'oversize dashboard stays unknown');
+  const multibyteDashboard = dashboardBody.replace('example v2.3.3', '火'.repeat(30_000));
+  ok(bytes(multibyteDashboard) > 64 * 1024 && names(multibyteDashboard) === expected,
+    'multibyte inventory within GitHub’s body length limit still yields the pending rows');
+  const status = S.parsePendingApproval(dashboardBody.replace('Example server', 'Example\u202e ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'));
+  ok(status?.[1].includes('[redacted]') && !/[\p{Cc}\p{Cf}]/u.test(status[1]) && !status[1].includes('ghp_'), 'pending labels use the existing outside-text sanitation');
+
+  const records = Array.from({ length: 70 }, (_, i) => ({ pr: 6000 + i, lane: 'BLOCKED', class: 'check-failing', package: `package-${i}` }));
+  const verify = { failed: { ...vrec(5000, 'critical-app'), verdict: 'failed', attribution: 'own-regression' } };
+  const doc = { events: [ev('revert-merged', '2026-11-13T10:35:00Z', 'reverted', 5001)], items: { reverted: { name: 'reverted-app' } } };
+  const crowded = compose({ now: LAST - 15e3, pendingApproval: [...pendingNames, ...records.map(r => r.package)], records, verify, doc });
+  const text = crowded.delivery.morning_text;
+  ok(crowded.morning.lines_cut > 0 && bytes(text) <= 1000 && first(crowded).includes(`72 pre-PR pending (${pendingNames.join(', ')})`),
+    'crowded phone text keeps the full pending count and recognizable names');
+  ok(text.includes('NIGHT INCOMPLETE') && text.includes('FAILED:\n- #5000 critical-app') && text.includes('REVERTED:\n- #5001 reverted-app'),
+    'crowded phone text keeps coverage, verification failure and revert');
+  ok(crowded.morning.facts.renovate_pending_approval.names.length === 72 && !text.includes('package-69'),
+    'all pending labels remain in facts even when the report is cut');
+  const tight = compose({ now: LAST - 15e3, pendingApproval: pendingNames, records,
+    rules: { ...rules, night: { ...rules.night, summary: { ...rules.night.summary, max_bytes: 200 } } } });
+  ok(tight.morning.bytes <= 200 && first(tight).includes('2 pre-PR pending') && tight.morning.text.includes('NIGHT INCOMPLETE'),
+    'minimum byte cap preserves the pending count and incomplete warning');
+  const unicode = compose({ pendingApproval: ['火'.repeat(40)] });
+  ok(unicode.morning.bytes <= 1000 && unicode.morning.text.includes('火') && !unicode.morning.text.includes('�'),
+    'UTF-8 preview preserves complete characters');
+}
+
+section('12. real morning tick, isolated runner and dashboard (OP1230)');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'lane-summary-'));
+  try {
+    const fixture = readFileSync(join(dashboardFixtures, 'morning-dashboard-runner.cjs'), 'utf8');
+    for (const cmd of ['gh', 'kubectl']) writeFileSync(join(dir, cmd), `#!${process.execPath}\n${fixture}`, { mode: 0o700 });
+    const callsPath = join(dir, 'calls.jsonl');
+    const worldPath = join(dir, 'world.json');
+    const noNetwork = join(dir, 'no-network.mjs');
+    writeFileSync(noNetwork, 'globalThis.fetch = () => process.exit(98);\n');
+    const env = {
+      PATH: dir, HOME: dir, GH_TOKEN_FILE: join(dir, 'no-token'), GH_TOKEN_PERMISSIONS_FILE: join(dir, 'no-permissions'),
+      SUMMARY_TEST_WORLD: worldPath, SUMMARY_TEST_CALLS: callsPath, FAKE_NOW: '2026-12-15T10:45:00.000Z',
+      UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '',
+    };
+    const issue = { number: 1, state: 'open', title: 'Renovate Dashboard 🤖', user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, body: dupAndChecked };
+    const isDashboard = x => x.cmd === 'gh' && x.argv[1] === `repos/${REPO}/issues/1`;
+    const tick = (dashboard, prior = null) => {
+      writeFileSync(worldPath, JSON.stringify({ dashboard, prior }));
+      writeFileSync(callsPath, '');
+      const child = spawnSync(process.execPath, ['--import', noNetwork, '--import', join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs'),
+        join(RES, 'run-night.mjs'), '--write-state'], { env, encoding: 'utf8', timeout: 30_000, killSignal: 'SIGKILL' });
+      const calls = readFileSync(callsPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+      const writes = calls.filter(x => x.manifest);
+      const data = key => writes.find(x => Object.hasOwn(x.manifest.data || {}, key))?.manifest.data[key];
+      return { child, calls, morning: JSON.parse(data('morning') || 'null'), delivery: data('morning_text'),
+        records: JSON.parse(data('records') || 'null'), state: JSON.parse(data('summary') || 'null'),
+        work: calls.filter(x => !isDashboard(x)).map(x => [x.cmd, x.argv]) };
+    };
+    const pending = tick(issue);
+    const clear = tick({ ...issue, body: dashboardClear }, pending.morning);
+    const unknowns = [
+      tick(null, pending.morning),
+      tick({ ...issue, user: { ...issue.user, id: 42 } }, pending.morning),
+      tick({ ...issue, user: { ...issue.user, type: 'User' } }),
+      tick({ ...issue, user: { ...issue.user, login: 'other[bot]' } }),
+      tick({ ...issue, state: 'closed' }),
+      tick({ ...issue, title: 'Other issue' }),
+      tick({ ...issue, body: 'incomplete dashboard response' }, pending.morning),
+      tick('malformed JSON: dashboard response diagnostic fixture'),
+    ];
+    const all = [pending, clear, ...unknowns];
+    ok(all.every(r => r.child.status === 0 && r.morning && r.delivery === r.morning.text), 'all fake ticks write the same text to both existing summary copies',
+      all.map(r => `exit ${r.child.status}, morning ${!!r.morning}, delivery ${!!r.delivery}`).join('; '));
+    ok(all.every(r => {
+      const reads = r.calls.filter(isDashboard);
+      return reads.length === 1 && JSON.stringify(reads[0].argv) === JSON.stringify(['api', `repos/${REPO}/issues/1`]);
+    }), 'exactly one default GET of issue #1 per summary, with no retry or pagination');
+    ok(all.every(r => r.calls.filter(x => x.cmd === 'gh').every(x => L.isReadOnlyCommand(x.cmd, x.argv)) && r.state?.github_writes === 0),
+      'every GitHub command is read-only and the tick reports zero GitHub writes');
+    ok(pending.records?.length === 0 && pending.state?.would_merge === null && pending.morning?.facts.waits.owner.length === 0
+      && pending.morning?.facts.claims.length === 0 && pending.delivery?.includes(`2 pre-PR pending (${pendingNames[0]}`),
+    'HA 2026.12.2 reaches the existing delivery with no PR, candidate, owner decision or claim');
+    ok(JSON.stringify(pending.morning?.facts.renovate_pending_approval) === JSON.stringify({ count: 2, names: pendingNames }),
+      'stored dashboard facts contain only the count and names');
+    ok(clear.delivery?.includes('0 pre-PR pending') && !clear.delivery?.includes('home-assistant') && clear.morning?.facts.renovate_pending_approval?.count === 0,
+      'a recognized clear queue replaces the earlier tick’s pending snapshot');
+    ok(unknowns.every(r => r.delivery?.includes('pre-PR queue unknown') && !r.delivery.includes('0 pre-PR pending')
+      && !r.delivery.includes('home-assistant') && r.morning?.facts.renovate_pending_approval?.count === null),
+    'denied, wrong-source, closed, and malformed results render unknown and clear stale names');
+    ok(all.every(r => !/dashboard response diagnostic fixture|Synthetic dashboard marker|home-assistant|approve-branch/.test(r.child.stdout + r.child.stderr)),
+      'dashboard content and raw read errors stay out of the tick logs');
+    ok(all.every(r => JSON.stringify(r.work) === JSON.stringify(pending.work)
+      && JSON.stringify(r.state?.retry) === JSON.stringify(pending.state?.retry)
+      && JSON.stringify(r.state?.claims) === JSON.stringify(pending.state?.claims)),
+    'dashboard variants leave other calls, retry and claims identical');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

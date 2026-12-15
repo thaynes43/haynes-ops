@@ -1138,17 +1138,27 @@ async function tick() {
     eligible: retryEligible.map(r => r.pr), tried: attempts.map(a => a.pr), attempts, github_writes: retryWrites, max_preflights_per_tick: rcfg.max_preflights_per_tick ?? null,
     by_state: Object.fromEntries([...new Set(records.map(r => r.retry?.state))].map(s => [s, records.filter(r => r.retry?.state === s).map(r => r.pr)])) };
 
-  // THE MORNING SUMMARY (story 554): composed from what this tick holds; no read of its own
+  // THE MORNING SUMMARY (story 554): read the dashboard once for report-only pre-PR facts.
   // Preserve both published copies if this tick could not read the preceding summary.
   let morning = { ok: false, why: 'unreadable: configmaps in upgrade-agent (the prior morning summary)' };
   if (cms && !control?.pause) {
     let S = null;
     try {
       S = await import('./night-summary.mjs');
+      let pendingApproval = null;
+      try {
+        // gh api defaults to GET with no fields. Keep failures and the issue body out of logs.
+        const issue = JSON.parse(run('gh', ['api', `repos/${REPO}/issues/1`], { allowFail: true, timeoutMs: 10_000 }));
+        if (issue?.number === 1 && issue.state === 'open' && !issue.pull_request
+          && issue.title === 'Renovate Dashboard 🤖' && issue.user?.type === 'Bot'
+          && issue.user.login === M.RENOVATE.commit_login && issue.user.id === M.RENOVATE.commit_id) {
+          pendingApproval = S.parsePendingApproval(issue.body);
+        }
+      } catch { /* Unknown dashboard evidence still allows the morning summary. */ }
       const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
-        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed } });
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
   summary.morning = morning.ok ? { night: morning.morning.night, ticks_completed: morning.morning.ticks_completed, finished: morning.morning.finished, bytes: morning.morning.bytes, lines_cut: morning.morning.lines_cut } : { error: morning.why };

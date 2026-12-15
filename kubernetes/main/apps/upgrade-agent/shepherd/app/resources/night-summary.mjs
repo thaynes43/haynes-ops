@@ -6,8 +6,8 @@
 // was reverted and what waits for him"). Runbook: .agents/runbooks/upgrade-night-lane.md,
 // "The morning summary (story 554)". Node 24 only, no dependencies.
 //
-// WHAT. Every tick composes, from what the tick already holds (no read of its own, and no
-// GitHub read): the open-PR records (the table), the verifier's records (data.verify), the
+// WHAT. Every tick composes from what the tick supplies: the open-PR records (the table),
+// the dashboard's pre-PR pending names, the verifier's records (data.verify), the
 // history document (upgrade-ledger, as the history phase left it), the history's own verdict
 // and the claims step, plus work orders that held Lane A during the merge window. The text
 // is in plain words, at most night.summary.max_bytes (1000, under
@@ -49,6 +49,52 @@ export function clean(s, cap) {
 }
 const bytes = s => Buffer.byteLength(s, 'utf8');
 
+// The caller checks the issue's identity. A missing section means clear only in a
+// recognizable dashboard with its dependency inventory. An incomplete section is unknown.
+export function parsePendingApproval(body) {
+  if (typeof body !== 'string' || body.length > 64 * 1024) return null;
+  const lines = body.split(/\r?\n/);
+  const inventory = lines.findIndex(line => line.trimEnd() === '## Detected Dependencies');
+  if (inventory < 0) return null;
+  const footer = lines.findIndex((line, i) => i > inventory && line.trimEnd() === '---');
+  const dependencies = lines.slice(inventory + 1, footer < 0 ? undefined : footer).map(line => line.trim()).filter(Boolean);
+  if (!['</details>', 'None detected'].includes(dependencies.at(-1))) return null;
+  const containers = [];
+  for (const line of dependencies) {
+    if (line.startsWith('<details><summary>') && line.endsWith('</summary>')) containers.push('</details>');
+    else if (line === '<blockquote>') containers.push('</blockquote>');
+    else if (['</details>', '</blockquote>'].includes(line) && containers.pop() !== line) return null;
+  }
+  if (containers.length) return null;
+
+  const headings = lines.flatMap((line, i) => /^ {0,3}#{1,6}[ \t]+Pending[ \t]+Approval\b/i.test(line) ? [i] : []);
+  if (!headings.length) return /<!--\s*approve-(?:branch|all-pending-prs)\b/.test(body) ? null : [];
+  const [start] = headings;
+  if (headings.length !== 1 || start >= inventory || lines[start].trimEnd() !== '## Pending Approval') return null;
+  const end = lines.findIndex((line, i) => i > start && /^ {0,3}#{1,2}[ \t]+/.test(line));
+  const namesByBranch = new Map();
+  for (const line of lines.slice(start + 1, end)) {
+    const row = line.trim();
+    if (!row || /^The following branches are pending approval\./.test(row) || /^### [^#]/.test(row)
+      || /^- \[[ xX]\] <!-- approve-all-pending-prs --> .+$/.test(row)) continue;
+    const match = /^- \[[ xX]\] <!-- approve-branch=(renovate\/[\w./@+-]+) --> ([^<>]+)$/.exec(row);
+    if (!match) return null;
+    const [, branch, title] = match;
+    if (/^\[.+\]\(\.\.\/pull\/\d+\)(?: \(.+\))?$/.test(title)) {
+      namesByBranch.set(branch, null);
+      continue;
+    }
+    const name = clean(title.replaceAll('`', ''))
+      .replace(/^[a-z]+(?:\([^)]+\))?!?: /i, '')
+      .replace(/^(?:update|pin) (?:(?:docker )?image |chart |dependency )?/i, '')
+      .replace(/^\S+/, word => shortName(word, 0));
+    if (!name) return null;
+    // Membership is a dashboard observation. Both checkbox states describe the same row.
+    if (!namesByBranch.has(branch)) namesByBranch.set(branch, name);
+  }
+  return namesByBranch.size ? [...namesByBranch.values()].filter(name => name !== null) : null;
+}
+
 // ── time in the lane's zone ──────────────────────────────────────────────────────────
 export const nightOf = (ms, tz) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms)); } catch { return iso(ms).slice(0, 10); } };
 export const hhmm = (ms, tz) => { try { return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(ms)); } catch { return iso(ms).slice(11, 16); } };
@@ -78,8 +124,9 @@ function shortReason(klass, reason) {
 // in: { now, mode, rules, prev (parseMorning), records (open-PR lane records), verify (the
 // verifier's records, data.verify items), doc (the history document or null), historyNote
 // ({ needs_person, line } from the history phase), claims (summary.claims), and workOrders
-// ({ inWindow, claimed } from the tick's work-order gate) }.
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null }) {
+// ({ inWindow, claimed } from the tick's work-order gate), and pendingApproval (names
+// from this tick, or null for unknown) }.
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -89,6 +136,11 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   const inWindow = at => { const t = Date.parse(at); return Number.isFinite(t) && t > Date.parse(from) && t <= now; };
   const N = cfg.max_name_chars || 40, R = cfg.max_reason_chars || 90;
   const facts = { night, window_from: from, mode, merged: [], verified: [], checking: [], failed: [], reverted: [], waits: { needs_person: [], awaiting_pin: [], blocked: [], owner: [], history: null }, claims: [], unreadable: [] };
+  if (pendingApproval !== undefined) {
+    facts.renovate_pending_approval = pendingApproval === null
+      ? { count: null, names: [] }
+      : { count: pendingApproval.length, names: pendingApproval.map(name => clean(name, N)) };
+  }
 
   // merged and reverted: the history's events in the window
   if (!doc || !Array.isArray(doc.events)) facts.unreadable.push('the history (upgrade-ledger): what merged and what was reverted are not known');
@@ -263,6 +315,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     `${waits.waiting.length} waiting`,
   ];
   if (checksKnown && facts.checking.length) counts.push(`${facts.checking.length} still being checked`);
+  const pending = facts.renovate_pending_approval;
   const modeLabel = facts.mode === 'live' ? '' : ' (dry-run)';
   const lines = [`Updates ${dayLabel(now, tz)}${modeLabel}: ${counts.join(', ')}`];
   const troubleRow = lines.length;
@@ -293,6 +346,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     return `- ${prName(x, cfg)}: ${reasons.join(', ')}${who ? `; ${who}` : ''}`;
   });
   group('FAILED:', failures);
+  const firstRevertRow = lines.length + 1;
   group('REVERTED:', facts.reverted.map(x => {
     const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? ['not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
@@ -306,21 +360,46 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   const wasReverted = x => facts.reverted.some(r => packageKey(r) === packageKey(x) && (!r.to || r.to === x.to) && Date.parse(r.reverted_at || r.at) >= Date.parse(x.at));
   group('UPGRADED:', [...upgrades.values()].map(x => `- ${displayName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}${wasReverted(x) ? ': reverted' : ''}`));
   const maxBytes = cfg.max_bytes || 1000;
-  const fitted = fit(lines, maxBytes);
-  const kept = lines.length - fitted.cut;
-  const lostCoverage = kept <= troubleRow;
-  const lostAllFailures = failures.length > 0 && kept <= firstFailureRow;
-  if (!trouble.length || (!lostCoverage && !lostAllFailures)) return fitted;
-  // Keep compact coverage only if it restores the warning or at least one failure row.
-  const flags = [];
-  if (!finished) flags.push('NIGHT INCOMPLETE');
-  if (unreadableFacts.length || unreadableOwners.length) flags.push('UNREADABLE FACTS');
-  lines[troubleRow] = flags.join('; ');
-  const compact = fit(lines, maxBytes);
-  const compactKept = lines.length - compact.cut;
-  const recoveredCoverage = lostCoverage && compactKept > troubleRow;
-  const recoveredFailure = lostAllFailures && compactKept > firstFailureRow;
-  return recoveredCoverage || recoveredFailure ? compact : fitted;
+  const fitWithCoverage = rows => {
+    const fitted = fit(rows, maxBytes);
+    const kept = rows.length - fitted.cut;
+    const lostCoverage = kept <= troubleRow;
+    const lostAllFailures = failures.length > 0 && kept <= firstFailureRow;
+    if (!trouble.length || (!lostCoverage && !lostAllFailures)) return fitted;
+    // Keep compact coverage only if it restores the warning or at least one failure row.
+    const flags = [];
+    if (!finished) flags.push('NIGHT INCOMPLETE');
+    if (unreadableFacts.length || unreadableOwners.length) flags.push('UNREADABLE FACTS');
+    const compactRows = rows.with(troubleRow, flags.join('; '));
+    const compact = fit(compactRows, maxBytes);
+    const compactKept = rows.length - compact.cut;
+    const recoveredCoverage = lostCoverage && compactKept > troubleRow;
+    const recoveredFailure = lostAllFailures && compactKept > firstFailureRow;
+    return recoveredCoverage || recoveredFailure ? compact : fitted;
+  };
+
+  const baseline = fitWithCoverage(lines);
+  if (!pending) return baseline;
+  // Coverage and the first failure and revert rows take precedence over dashboard text.
+  const kept = lines.length - baseline.cut;
+  const required = Math.max(0,
+    trouble.length && troubleRow < kept ? troubleRow : 0,
+    failures.length && firstFailureRow < kept ? firstFailureRow : 0,
+    facts.reverted.length && firstRevertRow < kept ? firstRevertRow : 0);
+  const status = pending.count === null ? 'pre-PR queue unknown' : `${pending.count} pre-PR pending`;
+  const headline = `${lines[0]}, ${status}`;
+  const fitted = fitWithCoverage(lines.with(0, headline));
+  if (!fitted.text.startsWith(headline) || required >= lines.length - fitted.cut) return baseline;
+
+  // A short preview on the counts line survives cuts to long PR lists.
+  const names = pending.names.slice(0, Math.min(cfg.max_items_per_line, 2))
+    .map(name => bytes(name) <= 46 ? name : clean(name, 13));
+  for (let n = names.length; n > 0; n--) {
+    const preview = `${headline} (${names.slice(0, n).join(', ')})`;
+    const detail = fitWithCoverage(lines.with(0, preview));
+    if (detail.text.startsWith(preview) && required < lines.length - detail.cut) return detail;
+  }
+  return fitted;
 }
 
 // Cut whole lines from the bottom: UPGRADED first, then punch-list entries only if necessary.
@@ -343,12 +422,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.
