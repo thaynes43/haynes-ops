@@ -422,6 +422,8 @@
           "kubernetes/main/apps/ai/llama-server/**",
           "kubernetes/main/apps/kyverno/policies/app/exceptions/llama-card-b-power-cap.yaml",
           "kubernetes/main/apps/kyverno/policies/app/pod-security-baseline.yaml",
+          "kubernetes/main/apps/kyverno/policies/app/legacy/exceptions/llama-card-b-power-cap.yaml",
+          "kubernetes/main/apps/kyverno/policies/app/legacy/pod-security-baseline.yaml",
           "scripts/gpu-soak/render-job.sh",
           "scripts/tests/gpu-cap/**",
           ".github/workflows/gpu-cap-test.yml"
@@ -476,6 +478,21 @@
         ],
         "checks": [
           "Kometa Validate Managed Files - Success"
+        ]
+      },
+      {
+        "id": "kyverno-policies-test",
+        "source": ".github/workflows/kyverno-policies-test.yml",
+        "workflow": "Kyverno policy tests",
+        "filter": "on.pull_request.paths",
+        "paths": [
+          "kubernetes/main/apps/kyverno/policies/**",
+          "scripts/tests/kyverno-policies/**",
+          ".github/workflows/kyverno-policies-test.yml"
+        ],
+        "checks": [
+          "Kyverno Policy Decisions",
+          "Kyverno Policy Update Decisions"
         ]
       },
       {

@@ -1,30 +1,247 @@
 ---
-# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/kyverno/main/api/kyverno/v1/clusterpolicy.json
-# Kyverno-native Pod Security Standards (baseline) — covers hostNamespaces, privileged,
-# capabilities.add, hostPath, hostPorts, procMount, seccomp, sysctls (the
-# holes a hand-rolled pattern would miss). Autogen covers all controllers.
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/policies.kyverno.io/validatingpolicy_v1.json
+# Pod Security Standards (baseline, "latest") as a policies.kyverno.io ValidatingPolicy.
+# OP1231 port of the legacy ClusterPolicy `pod-security-baseline` (a `podSecurity`
+# subrule, which Kyverno 1.20 no longer executes). Behavior is meant to be identical:
+# every admission it denied, this denies; every admission it admitted, this admits.
+# scripts/tests/kyverno-policies proves that per control against the legacy engine.
 #
-# The baseline is enforced without namespace exclusions. Per-workload
-# PolicyExceptions admit approved workloads that need an exception; background
-# reports record violations. The webhook fails open so a Kyverno outage never
-# wedges a Flux apply.
-apiVersion: kyverno.io/v1
-kind: ClusterPolicy
+# WHAT IS CHECKED: the baseline checks of the pod-security-admission library Kyverno
+# 1.19.2 bundled (kyverno/pod-security-admission 40bb0fb, k8s 1.36), at "latest":
+#   HostProcess, Host Namespaces, Privileged Containers, Capabilities (outside the
+#   default set), HostPath Volumes, Host Ports, AppArmor (fields and the beta
+#   annotations), SELinux (1.31 type set; user/role unset), /proc Mount (relaxed when
+#   hostUsers is false, 1.35), Seccomp (fields, 1.19+), Sysctls (1.32 safe set), and
+#   Host Probes / Lifecycle Hooks (1.34; never waivable, as before).
+#   Init, regular and ephemeral containers are all checked.
+#
+# KINDS: Pods plus the controllers the legacy autogen covered (Deployment, DaemonSet,
+# StatefulSet, ReplicaSet, ReplicationController, Job, CronJob). They are matched
+# explicitly instead of through policies.kyverno.io autogen, which has no
+# ReplicationController and rewrites exception expressions differently in 1.19 and
+# 1.20. variables.newSpec / newMeta pick the pod spec and metadata by kind, as the legacy
+# engine's getSpec did: the pod template's, except a CronJob's metadata, which is
+# spec.jobTemplate.metadata (where its AppArmor annotations were read). The
+# pods/ephemeralcontainers subresource (kubectl debug) is matched too: legacy Kyverno
+# added it to every rule matching Pods.
+#
+# EXCEPTIONS (exceptions/*.yaml, namespace kyverno only):
+#   - an exception with no allowedValues exempts the resource fully (as a legacy
+#     exception without podSecurity did);
+#   - an allowedValues entry that is a JSON object waives one control the way a legacy
+#     `podSecurity` exclusion did: {"controlName", "images", "restrictedField",
+#     "values"}, with Kyverno wildcard globs (`*` any run, `?` one character).
+#     Container-level violations need a matching `images` entry; pod-level ones (host
+#     namespaces, hostPath volumes, sysctls, pod securityContext) need `images` empty.
+#     Every bad value must match `values` (empty = any). restrictedField must equal the
+#     field with indexes as `[*]` (empty = any field of the control).
+#
+# UPDATE (legacy allowExistingViolations, on by default): an UPDATE is denied only if the
+# new object violates AND the old object did not. The old object is judged with the
+# waivers of exceptions that matched the OLD object: each exception has an
+# `-old-object` twin that matches on oldObject and grants the same entries prefixed with
+# `oldObject:` (`oldObject:all` = the old object was fully exempt).
+#
+# fail-open (failurePolicy Ignore) like the legacy policy: a Kyverno outage or an
+# evaluation error never wedges a Flux apply. Not generated into a native
+# ValidatingAdmissionPolicy, so enforcement stays in Kyverno's webhook as before.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
 metadata:
   name: pod-security-baseline
+  annotations:
+    policies.kyverno.io/title: Pod Security Standards (baseline)
+    policies.kyverno.io/subject: Pod
+    policies.kyverno.io/description: >-
+      Enforces the Pod Security Standards baseline level (latest) on Pods and pod
+      controllers, with per-workload PolicyExceptions in the kyverno namespace.
 spec:
-  background: true
-  webhookConfiguration:
-    failurePolicy: Ignore
-  rules:
-    - name: baseline
-      match:
-        any:
-          - resources:
-              kinds:
-                - Pod
-      validate:
-        failureAction: Enforce
-        podSecurity:
-          level: baseline
-          version: latest
+  failurePolicy: Ignore
+  validationActions:
+    - Deny
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: true
+  autogen:
+    validatingAdmissionPolicy:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: ["apps"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["daemonsets", "deployments", "replicasets", "statefulsets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["cronjobs", "jobs"]
+  variables:
+    - name: isUpdate
+      expression: request.operation == 'UPDATE' && oldObject != null
+    - name: newSpec
+      expression: >-
+        object.kind == 'Pod' ? object.spec :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
+    - name: newMeta
+      expression: >-
+        object.kind == 'Pod' ? object.metadata :
+        object.kind == 'CronJob' ? object.spec.jobTemplate.?metadata.orValue({}) :
+        object.spec.template.?metadata.orValue({})
+    - name: oldSpec
+      expression: >-
+        !variables.isUpdate ? dyn({}) :
+        oldObject.kind == 'Pod' ? oldObject.spec :
+        oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.spec.template.spec :
+        oldObject.spec.template.spec
+    - name: oldMeta
+      expression: >-
+        !variables.isUpdate ? dyn({}) :
+        oldObject.kind == 'Pod' ? oldObject.metadata :
+        oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.?metadata.orValue({}) :
+        oldObject.spec.template.?metadata.orValue({})
+    - name: tokens
+      expression: exceptions.allowedValues
+    # Parsed podSecurity waivers. Globs become anchored RE2 patterns: escape every
+    # regex metacharacter, then `*` -> `.*` and `?` -> `.` ((?s) so `.` spans any rune).
+    - name: waivers
+      expression: >-
+        variables.tokens
+          .filter(t, t.startsWith('{') || t.startsWith('oldObject:{'))
+          .map(t, cel.bind(isOld, t.startsWith('oldObject:'),
+            cel.bind(w, json.unmarshal(isOld ? t.substring(10) : t),
+              dyn({
+                'old': dyn(isOld),
+                'c': dyn(string(w.?controlName.orValue(''))),
+                'f': dyn(string(w.?restrictedField.orValue(''))),
+                'i': dyn(w.?images.orValue([]).map(p,
+                  '(?s)^' + string(p).replace('\\', '\\\\').replace('.', '\\.').replace('+', '\\+')
+                    .replace('(', '\\(').replace(')', '\\)').replace('|', '\\|').replace('[', '\\[')
+                    .replace(']', '\\]').replace('{', '\\{').replace('}', '\\}').replace('^', '\\^')
+                    .replace('$', '\\$').replace('*', '.*').replace('?', '.') + '$')),
+                'v': dyn(w.?values.orValue([]).map(p,
+                  '(?s)^' + string(p).replace('\\', '\\\\').replace('.', '\\.').replace('+', '\\+')
+                    .replace('(', '\\(').replace(')', '\\)').replace('|', '\\|').replace('[', '\\[')
+                    .replace(']', '\\]').replace('{', '\\{').replace('}', '\\}').replace('^', '\\^')
+                    .replace('$', '\\$').replace('*', '.*').replace('?', '.') + '$'))
+              }))))
+    - name: targets
+      expression: >-
+        [dyn({'spec': dyn(variables.newSpec), 'meta': dyn(variables.newMeta), 'old': dyn(false)})] +
+        (variables.isUpdate
+          ? [dyn({'spec': dyn(variables.oldSpec), 'meta': dyn(variables.oldMeta), 'old': dyn(true)})]
+          : [])
+    # One list of remaining (unwaived) violations per target: [new] or [new, old].
+    # A violation is {c: control, f: field with [*] indexes, s: pod|container,
+    # n: container name, i: container image, v: the bad value}.
+    - name: violations
+      expression: >-
+        variables.targets.map(t,
+          cel.bind(s, t.spec,
+          cel.bind(m, t.meta,
+          cel.bind(sc, s.?securityContext.orValue({}),
+          cel.bind(cs,
+            s.?initContainers.orValue([]).map(c, {'g': dyn('initContainers'), 'c': c}) +
+            s.?containers.orValue([]).map(c, {'g': dyn('containers'), 'c': c}) +
+            s.?ephemeralContainers.orValue([]).map(c, {'g': dyn('ephemeralContainers'), 'c': c}),
+          (
+            (sc.?windowsOptions.?hostProcess.orValue(false) == true
+              ? [{'c': 'HostProcess', 'f': 'spec.securityContext.windowsOptions.hostProcess', 's': 'pod', 'n': '', 'i': '', 'v': 'true'}] : []) +
+            cs.filter(x, x.c.?securityContext.?windowsOptions.?hostProcess.orValue(false) == true)
+              .map(x, {'c': 'HostProcess', 'f': 'spec.' + string(x.g) + '[*].securityContext.windowsOptions.hostProcess', 's': 'container',
+                       'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': 'true'}) +
+            (s.?hostNetwork.orValue(false) == true
+              ? [{'c': 'Host Namespaces', 'f': 'spec.hostNetwork', 's': 'pod', 'n': '', 'i': '', 'v': 'true'}] : []) +
+            (s.?hostPID.orValue(false) == true
+              ? [{'c': 'Host Namespaces', 'f': 'spec.hostPID', 's': 'pod', 'n': '', 'i': '', 'v': 'true'}] : []) +
+            (s.?hostIPC.orValue(false) == true
+              ? [{'c': 'Host Namespaces', 'f': 'spec.hostIPC', 's': 'pod', 'n': '', 'i': '', 'v': 'true'}] : []) +
+            cs.filter(x, x.c.?securityContext.?privileged.orValue(false) == true)
+              .map(x, {'c': 'Privileged Containers', 'f': 'spec.' + string(x.g) + '[*].securityContext.privileged', 's': 'container',
+                       'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': 'true'}) +
+            cs.map(x, x.c.?securityContext.?capabilities.?add.orValue([])
+                .filter(a, !(string(a) in ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
+                                           'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']))
+                .map(a, {'c': 'Capabilities', 'f': 'spec.' + string(x.g) + '[*].securityContext.capabilities.add', 's': 'container',
+                         'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(a), 'k': 'list'})).flatten() +
+            s.?volumes.orValue([]).filter(vol, vol.?hostPath.orValue(null) != null)
+              .map(vol, {'c': 'HostPath Volumes', 'f': 'spec.volumes[*].hostPath', 's': 'pod', 'n': '', 'i': '',
+                         'v': string(vol.hostPath.?path.orValue(''))}) +
+            cs.map(x, x.c.?ports.orValue([]).filter(p, int(p.?hostPort.orValue(0)) != 0)
+                .map(p, {'c': 'Host Ports', 'f': 'spec.' + string(x.g) + '[*].ports[*].hostPort', 's': 'container',
+                         'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(int(p.hostPort))})).flatten() +
+            (sc.?appArmorProfile.orValue(null) != null &&
+             !(string(sc.appArmorProfile.?type.orValue('')) in ['RuntimeDefault', 'Localhost'])
+              ? [{'c': 'AppArmor', 'f': 'spec.securityContext.appArmorProfile.type', 's': 'pod', 'n': '', 'i': '',
+                  'v': string(sc.appArmorProfile.?type.orValue(''))}] : []) +
+            cs.filter(x, x.c.?securityContext.?appArmorProfile.orValue(null) != null &&
+                         !(string(x.c.securityContext.appArmorProfile.?type.orValue('')) in ['RuntimeDefault', 'Localhost']))
+              .map(x, {'c': 'AppArmor', 'f': 'spec.' + string(x.g) + '[*].securityContext.appArmorProfile.type', 's': 'container',
+                       'n': string(x.c.name), 'i': string(x.c.?image.orValue('')),
+                       'v': string(x.c.securityContext.appArmorProfile.?type.orValue(''))}) +
+            m.?annotations.orValue({})
+              .filter(k, string(k).startsWith('container.apparmor.security.beta.kubernetes.io/') &&
+                         cel.bind(av, string(m.annotations[k]), !(av == '' || av == 'runtime/default' || av.startsWith('localhost/'))))
+              .map(k, {'c': 'AppArmor', 'f': 'metadata.annotations[' + string(k) + ']', 's': 'pod', 'n': '', 'i': '',
+                       'v': string(m.annotations[k])}) +
+            (sc.?seLinuxOptions.orValue(null) == null ? [] : cel.bind(se, sc.seLinuxOptions,
+              (string(se.?type.orValue('')) in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] ? [] :
+                [{'c': 'SELinux', 'f': 'spec.securityContext.seLinuxOptions.type', 's': 'pod', 'n': '', 'i': '', 'v': string(se.?type.orValue(''))}]) +
+              (string(se.?user.orValue('')) == '' ? [] :
+                [{'c': 'SELinux', 'f': 'spec.securityContext.seLinuxOptions.user', 's': 'pod', 'n': '', 'i': '', 'v': string(se.user)}]) +
+              (string(se.?role.orValue('')) == '' ? [] :
+                [{'c': 'SELinux', 'f': 'spec.securityContext.seLinuxOptions.role', 's': 'pod', 'n': '', 'i': '', 'v': string(se.role)}]))) +
+            cs.filter(x, x.c.?securityContext.?seLinuxOptions.orValue(null) != null)
+              .map(x, cel.bind(se, x.c.securityContext.seLinuxOptions,
+                (string(se.?type.orValue('')) in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'] ? [] :
+                  [{'c': 'SELinux', 'f': 'spec.' + string(x.g) + '[*].securityContext.seLinuxOptions.type', 's': 'container',
+                    'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(se.?type.orValue(''))}]) +
+                (string(se.?user.orValue('')) == '' ? [] :
+                  [{'c': 'SELinux', 'f': 'spec.' + string(x.g) + '[*].securityContext.seLinuxOptions.user', 's': 'container',
+                    'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(se.user)}]) +
+                (string(se.?role.orValue('')) == '' ? [] :
+                  [{'c': 'SELinux', 'f': 'spec.' + string(x.g) + '[*].securityContext.seLinuxOptions.role', 's': 'container',
+                    'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(se.role)}]))).flatten() +
+            (s.?hostUsers.orValue(true) == false ? [] :
+              cs.filter(x, x.c.?securityContext.?procMount.orValue(null) != null && string(x.c.securityContext.procMount) != 'Default')
+                .map(x, {'c': '/proc Mount Type', 'f': 'spec.' + string(x.g) + '[*].securityContext.procMount', 's': 'container',
+                         'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': string(x.c.securityContext.procMount)})) +
+            (sc.?seccompProfile.orValue(null) != null &&
+             !(string(sc.seccompProfile.?type.orValue('')) in ['Localhost', 'RuntimeDefault'])
+              ? [{'c': 'Seccomp', 'f': 'spec.securityContext.seccompProfile.type', 's': 'pod', 'n': '', 'i': '',
+                  'v': string(sc.seccompProfile.?type.orValue(''))}] : []) +
+            cs.filter(x, x.c.?securityContext.?seccompProfile.orValue(null) != null &&
+                         !(string(x.c.securityContext.seccompProfile.?type.orValue('')) in ['Localhost', 'RuntimeDefault']))
+              .map(x, {'c': 'Seccomp', 'f': 'spec.' + string(x.g) + '[*].securityContext.seccompProfile.type', 's': 'container',
+                       'n': string(x.c.name), 'i': string(x.c.?image.orValue('')),
+                       'v': string(x.c.securityContext.seccompProfile.?type.orValue(''))}) +
+            sc.?sysctls.orValue([])
+              .filter(y, !(string(y.?name.orValue('')) in ['kernel.shm_rmid_forced', 'net.ipv4.ip_local_port_range',
+                  'net.ipv4.tcp_syncookies', 'net.ipv4.ping_group_range', 'net.ipv4.ip_unprivileged_port_start',
+                  'net.ipv4.ip_local_reserved_ports', 'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout',
+                  'net.ipv4.tcp_keepalive_intvl', 'net.ipv4.tcp_keepalive_probes', 'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem']))
+              .map(y, {'c': 'Sysctls', 'f': 'spec.securityContext.sysctls[*].name', 's': 'pod', 'n': '', 'i': '',
+                       'v': string(y.?name.orValue(''))}) +
+            cs.filter(x, [x.c.?livenessProbe, x.c.?readinessProbe, x.c.?startupProbe, x.c.?lifecycle.?postStart, x.c.?lifecycle.?preStop]
+                .exists(o, o.hasValue() && (string(o.value().?httpGet.?host.orValue('')) != '' || string(o.value().?tcpSocket.?host.orValue('')) != '')))
+              .map(x, {'c': 'Host Probes / Lifecycle Hooks', 'f': '', 's': 'container',
+                       'n': string(x.c.name), 'i': string(x.c.?image.orValue('')), 'v': ''})
+          ).filter(v, !(v.c != 'Host Probes / Lifecycle Hooks' &&
+              variables.waivers.exists(w, w.old == t.old && w.c == v.c && (w.f == '' || w.f == v.f) &&
+                (v.s == 'container' ? (size(w.i) > 0 && w.i.exists(r, v.i.matches(r))) : size(w.i) == 0) &&
+                ((v.v == '' && v.?k.orValue('') != 'list') || size(w.v) == 0 || w.v.exists(r, v.v.matches(r))))))
+          )))))
+  validations:
+    - expression: >-
+        size(variables.violations[0]) == 0 ||
+        (variables.isUpdate && !('oldObject:all' in variables.tokens) && size(variables.violations[1]) > 0)
+      messageExpression: >-
+        'It violates PodSecurity "baseline:latest": ' +
+        variables.violations[0].map(v, v.c + ' (' + (v.n != '' ? 'container ' + v.n + ': ' : '') +
+          (v.f != '' ? v.f : 'probe or lifecycle host') + (v.v != '' ? '=' + v.v : '') + ')').join(', ')

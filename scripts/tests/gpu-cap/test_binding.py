@@ -18,6 +18,17 @@ ROOT = Path(__file__).resolve().parents[3]
 APP = ROOT / 'kubernetes/main/apps/ai/llama-server/app'
 POLICIES = ROOT / 'kubernetes/main/apps/kyverno/policies/app'
 EXCEPTION = POLICIES / 'exceptions/llama-card-b-power-cap.yaml'
+# OP1231 migration window: the legacy kyverno.io policy and exception, until removed.
+LEGACY_POLICY = POLICIES / 'legacy/pod-security-baseline.yaml'
+LEGACY_EXCEPTION = POLICIES / 'legacy/exceptions/llama-card-b-power-cap.yaml'
+
+
+def engines():
+    """(policy, exception) pairs to evaluate: the CEL port, and the legacy pair while it exists."""
+    pairs = [(POLICIES / 'pod-security-baseline.yaml', EXCEPTION)]
+    if LEGACY_EXCEPTION.exists():
+        pairs.append((LEGACY_POLICY, LEGACY_EXCEPTION))
+    return pairs
 
 
 class SourceBindingTests(unittest.TestCase):
@@ -28,11 +39,23 @@ class SourceBindingTests(unittest.TestCase):
         self.assertEqual(cap['args'], [(APP / 'card-b-power-cap.sh').read_text()])
 
     def test_exception_pins_reviewed_program_bytes(self):
-        conditions = yaml.safe_load(EXCEPTION.read_text())['spec']['conditions']['all']
-        pins = [c for c in conditions if 'sha256(' in c['key']]
-        self.assertEqual(len(pins), 1)
-        self.assertEqual(pins[0]['operator'], 'Equals')
-        self.assertEqual(pins[0]['value'], hashlib.sha256((APP / 'card-b-power-cap.sh').read_bytes()).hexdigest())
+        # policies.kyverno.io exception (and its -old-object twin): args[0] must equal the
+        # reviewed bytes, compared directly (the exception webhook has no hash function).
+        docs = [d for d in yaml.safe_load_all(EXCEPTION.read_text()) if d]
+        self.assertEqual([d['metadata']['name'] for d in docs],
+                         ['pss-baseline-llama-card-b-power-cap', 'pss-baseline-llama-card-b-power-cap-old-object'])
+        for doc in docs:
+            pins = [c['expression'] for c in doc['spec']['matchConditions'] if c['name'] == 'reviewed-program']
+            self.assertEqual(len(pins), 1)
+            start = pins[0].index("args[0] == r\'\'\'") + len("args[0] == r\'\'\'")
+            self.assertTrue(pins[0].endswith("\'\'\'"))
+            self.assertEqual(pins[0][start:-3], (APP / 'card-b-power-cap.sh').read_text())
+        if LEGACY_EXCEPTION.exists():
+            conditions = yaml.safe_load(LEGACY_EXCEPTION.read_text())['spec']['conditions']['all']
+            pins = [c for c in conditions if 'sha256(' in c['key']]
+            self.assertEqual(len(pins), 1)
+            self.assertEqual(pins[0]['operator'], 'Equals')
+            self.assertEqual(pins[0]['value'], hashlib.sha256((APP / 'card-b-power-cap.sh').read_bytes()).hexdigest())
 
     def test_no_runtime_script_configmap(self):
         k = yaml.safe_load((APP / 'kustomization.yaml').read_text())
@@ -103,19 +126,21 @@ class AdmissionBindingTests(unittest.TestCase):
                 elif name == 'wrong-node-field': env['POD_NODE_NAME']['valueFrom']['fieldRef']['fieldPath'] = 'metadata.name'
                 elif name == 'wrong-driver-capabilities': env['NVIDIA_DRIVER_CAPABILITIES']['value'] = 'all'
                 cases.append((name, x, False))
-            for name, resource, allowed in cases:
-                with self.subTest(case=name):
-                    path = directory / (name + '.yaml')
-                    path.write_text(yaml.safe_dump(resource))
-                    result = subprocess.run([os.environ['GPU_CAP_KYVERNO'], 'apply',
-                                             str(POLICIES / 'pod-security-baseline.yaml'), '--resource', str(path),
-                                             '--exception', str(EXCEPTION), '--detailed-results'],
-                                            env=dict(os.environ, GOMAXPROCS='2'), text=True,
-                                            capture_output=True, timeout=30)
-                    records.append({'case': name, 'expected_allowed': allowed, 'returncode': result.returncode,
-                                    'stdout': result.stdout, 'stderr': result.stderr})
-                    self.assertEqual(result.returncode, 0 if allowed else 1, result.stdout + result.stderr)
-                    self.assertIn('error: 0', result.stdout, 'a policy engine error is not an expected rejection')
+            for policy, exception in engines():
+                for name, resource, allowed in cases:
+                    with self.subTest(case=name, policy=str(policy.relative_to(POLICIES))):
+                        path = directory / (name + '.yaml')
+                        path.write_text(yaml.safe_dump(resource))
+                        result = subprocess.run([os.environ['GPU_CAP_KYVERNO'], 'apply',
+                                                 str(policy), '--resource', str(path),
+                                                 '--exception', str(exception), '--detailed-results'],
+                                                env=dict(os.environ, GOMAXPROCS='2'), text=True,
+                                                capture_output=True, timeout=30)
+                        records.append({'case': name, 'policy': str(policy.relative_to(POLICIES)),
+                                        'expected_allowed': allowed, 'returncode': result.returncode,
+                                        'stdout': result.stdout, 'stderr': result.stderr})
+                        self.assertEqual(result.returncode, 0 if allowed else 1, result.stdout + result.stderr)
+                        self.assertIn('error: 0', result.stdout, 'a policy engine error is not an expected rejection')
             if os.environ.get('GPU_CAP_EVIDENCE'):
                 Path(os.environ['GPU_CAP_EVIDENCE']).write_text(json.dumps(records, indent=2) + '\n')
             print(f'Actual Kyverno engine: {len(records)} cases evaluated without cluster access')

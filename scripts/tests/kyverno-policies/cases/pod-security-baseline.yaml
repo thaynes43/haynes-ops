@@ -1,0 +1,2740 @@
+# Admission cases for pod-security-baseline; see ../test_policies.py for the annotations.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: baseline-ok
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      runAsNonRoot: true
+      capabilities:
+        drop:
+        - ALL
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostprocess-pod
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    windowsOptions:
+      hostProcess: true
+  hostNetwork: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostprocess-container
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      windowsOptions:
+        hostProcess: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostprocess-false
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      windowsOptions:
+        hostProcess: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-network
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  hostNetwork: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-pid
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  hostPID: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-ipc
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  hostIPC: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-namespaces-false
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-container
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-init
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  initContainers:
+  - name: init
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-ephemeral
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  ephemeralContainers:
+  - name: debug
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: privileged-false
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caps-net-admin
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      capabilities:
+        add:
+        - NET_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caps-net-raw
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      capabilities:
+        add:
+        - NET_RAW
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caps-default-set
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      capabilities:
+        add:
+        - CHOWN
+        - NET_BIND_SERVICE
+        - SYS_CHROOT
+        - KILL
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caps-init-sys-admin
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  initContainers:
+  - name: init
+    image: busybox:1.36
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: caps-drop-only
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      capabilities:
+        drop:
+        - ALL
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-path
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  volumes:
+  - name: h
+    hostPath:
+      path: /etc
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: empty-dir
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  volumes:
+  - name: e
+    emptyDir: {}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-port
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    ports:
+    - containerPort: 80
+      hostPort: 8080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: host-port-zero
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    ports:
+    - containerPort: 80
+      hostPort: 0
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: container-port
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    ports:
+    - containerPort: 80
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-pod-unconfined
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    appArmorProfile:
+      type: Unconfined
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-pod-runtimedefault
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    appArmorProfile:
+      type: RuntimeDefault
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-container-localhost
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      appArmorProfile:
+        type: Localhost
+        localhostProfile: p
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-container-unconfined
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      appArmorProfile:
+        type: Unconfined
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-annotation-unconfined
+  namespace: default
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-annotation-runtime
+  namespace: default
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: runtime/default
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: apparmor-annotation-localhost
+  namespace: default
+  annotations:
+    container.apparmor.security.beta.kubernetes.io/app: localhost/p
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-pod-spc
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    seLinuxOptions:
+      type: spc_t
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-pod-engine
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    seLinuxOptions:
+      type: container_engine_t
+      level: s0:c1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-pod-user
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    seLinuxOptions:
+      user: system_u
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-pod-role
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    seLinuxOptions:
+      role: system_r
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-container-type
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      seLinuxOptions:
+        type: container_t
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: selinux-container-user
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      seLinuxOptions:
+        user: unconfined_u
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: procmount-unmasked
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      procMount: Unmasked
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: procmount-default
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      procMount: Default
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: procmount-unmasked-userns
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      procMount: Unmasked
+  hostUsers: false
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: seccomp-pod-unconfined
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    seccompProfile:
+      type: Unconfined
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: seccomp-container-unconfined
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      seccompProfile:
+        type: Unconfined
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: seccomp-runtime-default
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      seccompProfile:
+        type: RuntimeDefault
+  securityContext:
+    seccompProfile:
+      type: Localhost
+      localhostProfile: p.json
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sysctl-safe
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    sysctls:
+    - name: net.ipv4.tcp_rmem
+      value: 4096 87380 6291456
+    - name: net.ipv4.ip_local_port_range
+      value: 1024 65535
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: sysctl-unsafe
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  securityContext:
+    sysctls:
+    - name: kernel.msgmax
+      value: '65536'
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-host
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    livenessProbe:
+      httpGet:
+        host: 10.0.0.1
+        port: 80
+        path: /
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-tcp-host
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    readinessProbe:
+      tcpSocket:
+        host: example.com
+        port: 80
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lifecycle-host
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    lifecycle:
+      postStart:
+        httpGet:
+          host: example.com
+          port: 80
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-no-host
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    livenessProbe:
+      httpGet:
+        port: 80
+        path: /
+    startupProbe:
+      tcpSocket:
+        port: 80
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-privileged
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: deploy-privileged
+  template:
+    metadata:
+      labels:
+        app: deploy-privileged
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-ok
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: deploy-ok
+  template:
+    metadata:
+      labels:
+        app: deploy-ok
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-apparmor-template
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: deploy-apparmor-template
+  template:
+    metadata:
+      labels:
+        app: deploy-apparmor-template
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: unconfined
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ds-host-pid
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: ds-host-pid
+  template:
+    metadata:
+      labels:
+        app: ds-host-pid
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+      hostPID: true
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sts-host-path
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: sts-host-path
+  template:
+    metadata:
+      labels:
+        app: sts-host-path
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+      volumes:
+      - name: h
+        hostPath:
+          path: /var
+  serviceName: sts-host-path
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: rs-privileged
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: rs-privileged
+  template:
+    metadata:
+      labels:
+        app: rs-privileged
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: rc-privileged
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    app: rc-privileged
+  template:
+    metadata:
+      labels:
+        app: rc-privileged
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: job-ok
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  template:
+    metadata:
+      labels:
+        app: job-ok
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: job-host-network
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  template:
+    metadata:
+      labels:
+        app: job-host-network
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+      hostNetwork: true
+      restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-host-network
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: cron-host-network
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.36
+          hostNetwork: true
+          restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-ok
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: cron-ok
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.36
+          restartPolicy: Never
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-apparmor-jobtemplate
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: cron-apparmor-jobtemplate
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.36
+          restartPolicy: Never
+    metadata:
+      annotations:
+        container.apparmor.security.beta.kubernetes.io/app: unconfined
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-apparmor-pod-template
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  schedule: 0 * * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: cron-apparmor-pod-template
+          annotations:
+            container.apparmor.security.beta.kubernetes.io/app: unconfined
+        spec:
+          containers:
+          - name: app
+            image: busybox:1.36
+          restartPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-apparmor-own-metadata
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    container.apparmor.security.beta.kubernetes.io/app: unconfined
+spec:
+  selector:
+    matchLabels:
+      app: deploy-apparmor-own-metadata
+  template:
+    metadata:
+      labels:
+        app: deploy-apparmor-own-metadata
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rook-ceph-osd-0
+  namespace: rook-ceph
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+  hostNetwork: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cilium-operator
+  namespace: kube-system
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: cilium-operator
+  template:
+    metadata:
+      labels:
+        app: cilium-operator
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: not-cilium
+  namespace: kube-system
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: not-cilium
+  template:
+    metadata:
+      labels:
+        app: not-cilium
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-apiserver-talosm01
+  namespace: kube-system
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+  hostNetwork: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /dev
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-exporter
+  namespace: observability
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: node-exporter
+  template:
+    metadata:
+      labels:
+        app: node-exporter
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: observability
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: gasha01-rbd-ceph-csi-rbd-nodeplugin
+  namespace: ceph-csi
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: gasha01-rbd-ceph-csi-rbd-nodeplugin
+  template:
+    metadata:
+      labels:
+        app: gasha01-rbd-ceph-csi-rbd-nodeplugin
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: other-csi-nodeplugin
+  namespace: ceph-csi
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: other-csi-nodeplugin
+  template:
+    metadata:
+      labels:
+        app: other-csi-nodeplugin
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: multus
+  namespace: network
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: multus
+  template:
+    metadata:
+      labels:
+        app: multus
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: music-assistant
+  namespace: home-automation
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: music-assistant
+  template:
+    metadata:
+      labels:
+        app: music-assistant
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+  serviceName: music-assistant
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mover-by-label
+  namespace: media
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+  labels:
+    app.kubernetes.io/created-by: volsync
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+  hostNetwork: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /dev
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deploy-volsync-label
+  namespace: media
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/created-by: volsync
+spec:
+  selector:
+    matchLabels:
+      app: deploy-volsync-label
+  template:
+    metadata:
+      labels:
+        app: deploy-volsync-label
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: volsync-src-photos
+  namespace: photos
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  template:
+    metadata:
+      labels:
+        app: volsync-src-photos
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+      restartPolicy: Never
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: init-pvc-1234
+  namespace: database
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+  hostNetwork: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /dev
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: init-pvc-5678
+  namespace: database
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  template:
+    metadata:
+      labels:
+        app: init-pvc-5678
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+      restartPolicy: Never
+---
+apiVersion: v1
+kind: ReplicationController
+metadata:
+  name: rc-in-rook-ceph
+  namespace: rook-ceph
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    app: rc-in-rook-ceph
+  template:
+    metadata:
+      labels:
+        app: rc-in-rook-ceph
+    spec:
+      containers:
+      - name: app
+        image: busybox:1.36
+        securityContext:
+          privileged: true
+      hostNetwork: true
+      volumes:
+      - name: h
+        hostPath:
+          path: /dev
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: arc-demo-console-abc12-runner-x
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+  labels:
+    haynesops.com/arc-runner: 'true'
+    haynesops.com/arc-container-mode: dind
+spec:
+  containers:
+  - name: runner
+    image: ghcr.io/actions/actions-runner:2.330.0
+  initContainers:
+  - name: dind
+    image: docker.io/library/docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: arc-haynes-swarm-short-image
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    haynesops.com/arc-runner: 'true'
+    haynesops.com/arc-container-mode: dind
+spec:
+  containers:
+  - name: runner
+    image: ghcr.io/actions/actions-runner:2.330.0
+  initContainers:
+  - name: dind
+    image: docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: arc-haynes-swarm-privileged-runner
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    haynesops.com/arc-runner: 'true'
+    haynesops.com/arc-container-mode: dind
+spec:
+  containers:
+  - name: runner
+    image: docker.io/library/docker:29.8.2-dind
+    securityContext:
+      privileged: true
+  initContainers:
+  - name: dind
+    image: docker.io/library/docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: arc-sigoalumni-org-no-label
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    haynesops.com/arc-runner: 'true'
+spec:
+  containers:
+  - name: runner
+    image: busybox:1.36
+  initContainers:
+  - name: dind
+    image: docker.io/library/docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: arc-sigmaphiomicron-com-hostpath
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    haynesops.com/arc-runner: 'true'
+    haynesops.com/arc-container-mode: dind
+spec:
+  containers:
+  - name: runner
+    image: busybox:1.36
+  initContainers:
+  - name: dind
+    image: docker.io/library/docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /var/run
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: other-runner-name
+  namespace: arc-runners
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    haynesops.com/arc-runner: 'true'
+    haynesops.com/arc-container-mode: dind
+spec:
+  containers:
+  - name: runner
+    image: busybox:1.36
+  initContainers:
+  - name: dind
+    image: docker.io/library/docker:29.8.2-dind
+    restartPolicy: Always
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-ok
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-ok
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-ok
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-render-dri
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-render-dri
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-render-dri
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/dri/renderD128
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-inputs
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-inputs
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-inputs
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /var/lib/maintenance-inputs/job-1
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-not-broker
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-agents:someone
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-not-broker
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-not-broker
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-net-admin
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-net-admin
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-net-admin
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - NET_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-etc
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-etc
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-etc
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /etc
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-init-caps
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-init-caps
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-init-caps
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: main
+    image: busybox:1.36
+  initContainers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-wrong-owner
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-wrong-owner
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: Deployment
+    name: maint-wrong-owner
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-wrong-grant
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: someone-else
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-wrong-grant
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-wrong-sa
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+    kyverno-test.haynesops.com/requester: system:serviceaccount:dev-env-system:dev-env-broker
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-wrong-sa
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-wrong-sa
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: default
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: maint-update-by-other
+  namespace: dev-agents
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/operation: UPDATE
+    kyverno-test.haynesops.com/requester: system:serviceaccount:kube-system:generic-garbage-collector
+  labels:
+    dev-env.haynesops.com/maintenance: 0f0e7a4c-0000-4000-8000-000000000001
+    dev-env.haynesops.com/grant: maint-update-by-other
+  ownerReferences:
+  - apiVersion: dev-env.haynesops.com/v1alpha1
+    kind: AccessGrant
+    name: maint-update-by-other
+    uid: 0f0e7a4c-0000-4000-8000-000000000001
+    controller: true
+spec:
+  serviceAccountName: dev-env-maintenance
+  volumes:
+  - name: dev
+    hostPath:
+      path: /dev/nvidia0
+  containers:
+  - name: maint
+    image: ghcr.io/thaynes43/dev-env:2.116.1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - SYS_RAWIO
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-test-soak
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-test-other-image
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/other:1
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-test-extra-cap
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - NET_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-test-privileged
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+    securityContext:
+      privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-test-empty-cap
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        - ''
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: egpu-test-job
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  template:
+    metadata:
+      labels:
+        app: egpu-test-job
+    spec:
+      containers:
+      - name: soak
+        image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+        securityContext:
+          capabilities:
+            add:
+            - SYS_ADMIN
+      restartPolicy: Never
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egpu-test-deploy
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: egpu-test-deploy
+  template:
+    metadata:
+      labels:
+        app: egpu-test-deploy
+    spec:
+      containers:
+      - name: soak
+        image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+        securityContext:
+          capabilities:
+            add:
+            - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egpu-other-ns
+  namespace: media
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  containers:
+  - name: soak
+    image: ghcr.io/thaynes43/comfyui:0.39.0-2@sha256:991867f5dafc1eddc9ed70b307d8bf1d2d91c50f53a428a6315e8fd7dbe1a61b
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-abc
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llama-server
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  selector:
+    matchLabels:
+      app: llama-server
+  template:
+    metadata:
+      labels:
+        app: llama-server
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: talosw04
+      automountServiceAccountToken: false
+      initContainers:
+      - name: power-cap
+        image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+        command:
+        - /bin/sh
+        - -c
+        args:
+        - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+          \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1;\
+          \ }\nsmi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting\
+          \ that\n# device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query\
+          \ below still requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state()\
+          \ {\n  state=$(smi --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite\
+          \ or non-positive limits, and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4\
+          \ || $1 != uuid || ($2 != \"Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR\
+          \ != 1 || bad) }\n  ' || fail 'unreadable or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut\
+          \ -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid\
+          \ --format=csv,noheader,nounits) || fail 'cannot verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately\
+          \ lower limit; never turn 150 W into 250 W. An inconsistent\n# low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <=\
+          \ 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250) }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled\
+          \ ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed;\
+          \ model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n\
+          \  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed; model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced;\
+          \ no GPU load started\"\n"
+        env:
+        - name: NVIDIA_VISIBLE_DEVICES
+          value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+        - name: NVIDIA_DRIVER_CAPABILITIES
+          value: utility
+        - name: POD_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        securityContext:
+          capabilities:
+            add:
+            - SYS_ADMIN
+            drop:
+            - ALL
+      - name: power-gate
+        image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+        command:
+        - /bin/sh
+        - -c
+        args:
+        - 'true'
+      containers:
+      - name: llama-server
+        image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-wrong-node
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw01
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-script
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-token
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-sidecar
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+    restartPolicy: Always
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-envfrom
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+    envFrom:
+    - configMapRef:
+        name: x
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-extra-env
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: PATH
+      value: /tmp
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-gate-cap
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: llama-server-wrong-image
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+  labels:
+    app.kubernetes.io/name: llama-server
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: talosw04
+  automountServiceAccountToken: false
+  initContainers:
+  - name: power-cap
+    image: ghcr.io/ggml-org/llama.cpp:other
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - "#!/bin/sh\n# Card B only. No CUDA context, model, benchmark, other GPU or power-limit increase.\n# Shared by the startup init container and render-job.sh --cap-only.\n# Use bare shell variables:\
+      \ Flux substitutes braced variable syntax in rendered resources.\nset -eu\nexport LC_ALL=C\ngpu=GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b\n\nfail() { echo \"card-b-power-cap: $*\" >&2; exit 1; }\n\
+      smi() { timeout 15 nvidia-smi -i \"$gpu\" \"$@\"; }\n\n[ \"$POD_NODE_NAME\" = talosw04 ] || fail 'refusing another node'\n# The NVIDIA runtime rewrites a pinned UUID to \"void\" after mounting that\n\
+      # device when NVIDIA_DRIVER_CAPABILITIES=utility. void is that rewrite, not a\n# request for every GPU. Any other value is a different selection and must not\n# reach nvidia-smi. The query below still\
+      \ requires Card B's UUID.\ncase \"$NVIDIA_VISIBLE_DEVICES\" in\n  \"$gpu\"|void) ;;\n  *) fail \"refusing visible-device selection '$NVIDIA_VISIBLE_DEVICES'\" ;;\nesac\n\nread_state() {\n  state=$(smi\
+      \ --query-gpu=uuid,persistence_mode,power.limit,enforced.power.limit --format=csv,noheader,nounits) || fail 'GPU state query failed'\n  # Reject missing/extra GPUs, non-finite or non-positive limits,\
+      \ and unknown modes.\n  printf '%s\\n' \"$state\" | awk -F, -v uuid=\"$gpu\" '\n    { for (i=1; i<=NF; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", $i) }\n    NF != 4 || $1 != uuid || ($2 != \"\
+      Enabled\" && $2 != \"Disabled\") ||\n      $3 !~ /^[0-9]+([.][0-9]+)?$/ || $4 !~ /^[0-9]+([.][0-9]+)?$/ ||\n      $3+0 <= 0 || $4+0 <= 0 { bad=1 }\n    END { exit (NR != 1 || bad) }\n  ' || fail 'unreadable\
+      \ or unexpected GPU identity/limit'\n  mode=$(printf '%s\\n' \"$state\" | cut -d, -f2 | tr -d '[:space:]')\n  configured=$(printf '%s\\n' \"$state\" | cut -d, -f3 | tr -d '[:space:]')\n  enforced=$(printf\
+      \ '%s\\n' \"$state\" | cut -d, -f4 | tr -d '[:space:]')\n  echo \"card-b-power-cap: $state\"\n}\n\nread_state\nprocesses=$(smi --query-compute-apps=pid --format=csv,noheader,nounits) || fail 'cannot\
+      \ verify idle GPU'\n[ -z \"$processes\" ] || fail 'GPU has an active or unreadable compute-process list; no changes made'\n\n# Keep a deliberately lower limit; never turn 150 W into 250 W. An inconsistent\n\
+      # low configured/high enforced limit is an error, not permission to increase it.\nif awk -v p=\"$configured\" 'BEGIN { exit !(p <= 250) }'; then\n  awk -v p=\"$enforced\" 'BEGIN { exit !(p <= 250)\
+      \ }' || fail 'configured/enforced limits disagree'\n  ceiling=$configured\nelse\n  ceiling=250\nfi\n\nif [ \"$mode\" != Enabled ]; then\n  smi -pm 1 || fail 'persistence mode failed; model must remain\
+      \ stopped'\nfi\nif awk -v p=\"$configured\" 'BEGIN { exit !(p > 250) }'; then\n  smi -pl 250 || fail '250 W write failed; model must remain stopped'\nfi\n\nread_state\n[ \"$mode\" = Enabled ] || fail\
+      \ 'persistence mode did not remain enabled'\nawk -v c=\"$configured\" -v e=\"$enforced\" -v ceiling=\"$ceiling\" '\n  BEGIN { exit !(c <= ceiling && e <= ceiling) }\n' || fail 'cap read-back failed;\
+      \ model must remain stopped'\necho \"card-b-power-cap: verified $configured W configured / $enforced W enforced; no GPU load started\"\n"
+    env:
+    - name: NVIDIA_VISIBLE_DEVICES
+      value: GPU-18bf6eab-c76a-26ba-74c8-76093b705b8b
+    - name: NVIDIA_DRIVER_CAPABILITIES
+      value: utility
+    - name: POD_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    securityContext:
+      capabilities:
+        add:
+        - SYS_ADMIN
+        drop:
+        - ALL
+  - name: power-gate
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+    command:
+    - /bin/sh
+    - -c
+    args:
+    - 'true'
+  containers:
+  - name: llama-server
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b11096@sha256:0192ab2545efcbe79c240645e34abd8fffbe4813aedcef5a0e3a886ef6d6d82f
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: update-existing-violation
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/operation: UPDATE
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+  hostNetwork: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: update-compliant
+  namespace: default
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/operation: UPDATE
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rook-ceph-mon-a
+  namespace: rook-ceph
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+    kyverno-test.haynesops.com/operation: UPDATE
+spec:
+  containers:
+  - name: app
+    image: busybox:1.36
+    securityContext:
+      privileged: true
+  hostNetwork: true
+  volumes:
+  - name: h
+    hostPath:
+      path: /dev

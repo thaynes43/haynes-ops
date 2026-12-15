@@ -1,9 +1,8 @@
----
-# Legit privileged RBAC that restrict-rbac-escalation would otherwise flag/deny. Two
+# Legit privileged RBAC that restrict-rbac-escalation would otherwise deny. Two
 # classes, both enumerated from the Phase-A audit once the reports-controller could see
 # RBAC (2026-07-02):
 #
-#  1. Kubernetes BUILT-IN roles/bindings (admin, edit, cluster-admin, system:*) — they
+#  1. Kubernetes BUILT-IN roles/bindings (admin, edit, cluster-admin, system:*): they
 #     carry `*` verbs/resources or escalate/bind, but they're apiserver-managed
 #     (kubernetes.io/bootstrapping: rbac-defaults) and NEVER applied via Flux, so they
 #     are matched by that label, not by name.
@@ -16,49 +15,30 @@
 #       - dev-env-broker (dev-env v2's access broker: `bind` on the five dev-env-grant-*
 #         ClusterRoles by resourceNames and nothing else; dev-env-system/rbac/app/broker.yaml)
 #
-# NOT a requester/subject exclude (invalid under background:true) and NOT a
-# kustomize-/helm-controller exclude (that's the apply path a malicious shepherd PR
-# takes — must stay covered).
-apiVersion: kyverno.io/v2
+# NOT a requester/subject exclude and NOT a kustomize-/helm-controller exclude (that's
+# the apply path a malicious shepherd PR takes; it must stay covered).
+#
+# OP1231: policies.kyverno.io port of the legacy kyverno.io/v2 exception of the same
+# name. allowedValues names the waived rules, as the legacy `ruleNames` did.
+---
+apiVersion: policies.kyverno.io/v1
 kind: PolicyException
 metadata:
   name: rbac-legit-privileged
   namespace: kyverno
 spec:
-  exceptions:
-    - policyName: restrict-rbac-escalation
-      ruleNames:
-        - no-privileged-role-binding
-        - autogen-no-privileged-role-binding
-        - no-wildcard-or-escalate-role
-        - autogen-no-wildcard-or-escalate-role
-  match:
-    any:
-      # 1. Kubernetes built-in RBAC (apiserver-managed, bootstrap label).
-      - resources:
-          kinds:
-            - ClusterRole
-            - ClusterRoleBinding
-            - Role
-            - RoleBinding
-          selector:
-            matchLabels:
-              kubernetes.io/bootstrapping: rbac-defaults
-      # 2a. Infra bindings to cluster-admin / a controller role, by name.
-      - resources:
-          kinds:
-            - ClusterRoleBinding
-            - RoleBinding
-          names:
-            - cluster-reconciler-flux-system
-            - headlamp-admin
-            - cilium
-            - rook-ceph-system
-      # 2b. Infra roles carrying wildcard/escalate, by name.
-      - resources:
-          kinds:
-            - ClusterRole
-          names:
-            - crd-controller-flux-system
-            - openebs-localpv-provisioner
-            - dev-env-broker
+  policyRefs:
+    - name: restrict-rbac-escalation
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: legit-privileged-rbac
+      expression: |-
+        (object.kind in ['ClusterRole', 'ClusterRoleBinding', 'Role', 'RoleBinding'] &&
+          object.metadata.?labels[?'kubernetes.io/bootstrapping'].orValue('') == 'rbac-defaults') ||
+        (object.kind in ['ClusterRoleBinding', 'RoleBinding'] &&
+          object.metadata.?name.orValue(request.name) in ['cluster-reconciler-flux-system', 'headlamp-admin', 'cilium', 'rook-ceph-system']) ||
+        (object.kind == 'ClusterRole' &&
+          object.metadata.?name.orValue(request.name) in ['crd-controller-flux-system', 'openebs-localpv-provisioner', 'dev-env-broker'])
+  allowedValues:
+    - 'no-privileged-role-binding'
+    - 'no-wildcard-or-escalate-role'
