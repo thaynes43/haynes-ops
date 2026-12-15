@@ -9,12 +9,22 @@ spec:
   evaluation:
     background:
       enabled: false
+  # Pods only, never pod controllers: two resource rules, so Kyverno does not autogen
+  # this policy onto Deployments/Jobs/CronJobs. Kyverno 1.20 autogens a single
+  # pods(+ephemeralcontainers) rule, and the generated webhook matchConditions test
+  # `object.apiVersion`, which is null on DELETE: with failurePolicy Fail that denied
+  # every controller-owned Pod/Job/ReplicaSet delete cluster-wide (2026-12-15, after
+  # the 1.20 upgrade). Kyverno 1.19 did not autogen it.
   matchConstraints:
     resourceRules:
       - apiGroups: ['']
         apiVersions: [v1]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [pods, pods/ephemeralcontainers]
+        resources: [pods]
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [pods/ephemeralcontainers]
   matchConditions:
     - name: broker-or-maintenance
       expression: >-
