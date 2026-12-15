@@ -30,8 +30,11 @@ spec:
           # ruled on 2026-09-22 (#2960: comfyui -> 3090 #0 / 01:00.0 the hot
           # slot, llama-server -> 3090 #1 / 02:00.0 the cool one, both by UUID;
           # see #3052). NVIDIA_DRIVER_CAPABILITIES=utility is what
-          # makes the runtime inject the `nvidia-smi` binary this exporter
-          # shells out to.
+          # makes the runtime inject the driver library `libnvidia-ml.so.1`,
+          # which the exporter's NVML backend (v2 default) loads directly, and
+          # the `nvidia-smi` binary the runbooks `kubectl exec` into this pod.
+          # Without that library v2 exits at startup (CrashLoop, which pages as
+          # GpuExporterDown) instead of serving a failed collection.
           runtimeClassName: nvidia
           # One term per GPU node label -> nodeSelectorTerms are OR'd, which a
           # plain nodeSelector cannot express. Matches (verified 2026-09-21):
@@ -84,23 +87,33 @@ spec:
           app:
             image:
               repository: ghcr.io/utkuozdemir/nvidia_gpu_exporter
-              tag: 1.19.0@sha256:4b18ec4390279d90c8f40e952ba1d575f7df1691f29bb5be79843238483b35f5
+              tag: 2.2.0@sha256:f15ad30a2f0176bfe4a16f1218c9a4a1e42fbf962ed701b0ad7b1250148ef5f9
             # No --query-field-names: AUTO (the default) discovers every field
             # this driver reports, so a driver upgrade that adds fields needs no
             # edit here.
             args:
               - --web.listen-address=:9835
+              # NVML, the v2 default, pinned so a future default change cannot
+              # move us silently (owner ruling 2026-12-15 on #4985, OP1217:
+              # "Upgrade and move alerts"). It reads libnvidia-ml in-process
+              # instead of forking nvidia-smi. Every metric the rules and the
+              # dashboard use keeps its name, labels and units; only the
+              # collection status metric changed, from
+              # nvidia_smi_command_exit_code to nvidia_smi_nvml_return_code
+              # (0 = ok, 15 = GPU is lost, 9 = driver not loaded).
+              - --collect.backend=nvml
               # Currently the upstream default, pinned deliberately: it bounds a
-              # wedged driver, so a hung nvidia-smi surfaces as
+              # wedged driver, so a hung NVML call surfaces as
               # nvidia_smi_last_collect_success 0 instead of hanging the scrape.
               - --collect.timeout=10s
             env:
               NVIDIA_VISIBLE_DEVICES: all
               NVIDIA_DRIVER_CAPABILITIES: utility
             probes:
-              # Process-level on purpose: a failing nvidia-smi must keep the pod
-              # scrapeable so the failure is visible as a metric, not as a
-              # CrashLoop that also removes the target.
+              # Process-level on purpose: a failing collection (a lost GPU, a
+              # wedged driver) must keep the pod scrapeable so the failure is
+              # visible as a metric, not as a CrashLoop that also removes the
+              # target.
               liveness:
                 enabled: true
                 custom: true
@@ -132,9 +145,11 @@ spec:
                 cpu: 10m
                 memory: 32Mi
               limits:
-                # The exporter itself is ~25Mi; the headroom is for the
-                # nvidia-smi child it forks on each collection. An OOMKill here
-                # is a silent monitoring gap, so do not shave this.
+                # The headroom is for the NVIDIA driver library the NVML
+                # backend maps into the exporter process (v1 forked an
+                # nvidia-smi child instead), plus a runbook `nvidia-smi` exec.
+                # An OOMKill here is a silent monitoring gap, so do not shave
+                # this.
                 memory: 256Mi
     defaultPodOptions:
       securityContext:
@@ -172,7 +187,8 @@ spec:
                 sourceLabels: ["__meta_kubernetes_pod_node_name"]
                 targetLabel: kubernetes_node
     persistence:
-      # readOnlyRootFilesystem is on; give nvidia-smi a writable scratch dir.
+      # readOnlyRootFilesystem is on; give the driver library and a runbook
+      # `nvidia-smi` exec a writable scratch dir.
       tmp:
         type: emptyDir
         globalMounts:
