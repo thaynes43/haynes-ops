@@ -485,6 +485,7 @@
         "filter": "on.pull_request.paths",
         "paths": [
           "kubernetes/main/apps/kyverno/policies/**",
+          "kubernetes/main/apps/kyverno/kyverno/app/ocirepository.yaml",
           "scripts/tests/kyverno-policies/**",
           ".github/workflows/kyverno-policies-test.yml"
         ],

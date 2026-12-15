@@ -10,11 +10,10 @@ cases/default-cpu-request.yaml instead says which Namespaces get a generated
 LimitRange (`expect: generate | skip`).
 
 The policies under kubernetes/main/apps/kyverno/policies/app are evaluated with every
-Kyverno CLI in KYVERNO_CLIS (comma-separated paths). While the legacy kyverno.io
-ClusterPolicies still exist (policies/app/legacy, OP1231 migration window), the same
-cases also run against them with KYVERNO_LEGACY_CLI, so one expectation proves both
-engines decide alike. Image-signature cases reach ghcr.io and Sigstore; they run only
-with KYVERNO_TEST_NETWORK=1.
+Kyverno CLI in KYVERNO_CLIS (comma-separated paths). During the OP1231 migration the
+same cases also ran against the legacy kyverno.io ClusterPolicies, so these
+expectations are the legacy engine's decisions (#5295). Image-signature cases reach
+ghcr.io and Sigstore; they run only with KYVERNO_TEST_NETWORK=1.
 
 A `fail` result denies (every policy here is Enforce/Deny). An `error` result admits
 for a ValidatingPolicy (failurePolicy Ignore: Kyverno's vpol handler blocks an error only
@@ -37,12 +36,12 @@ APP = ROOT / 'kubernetes/main/apps/kyverno/policies/app'
 CASES = Path(__file__).resolve().parent / 'cases'
 A = 'kyverno-test.haynesops.com/'
 
-# case file stem -> (policy file, legacy policy file, needs network, CEL error denies)
+# case file stem -> (policy file, needs network, an `error` result denies)
 POLICIES = {
-    'pod-security-baseline': ('pod-security-baseline.yaml', 'legacy/pod-security-baseline.yaml', False, False),
-    'restrict-image-registries': ('restrict-image-registries.yaml', 'legacy/restrict-image-registries.yaml', False, False),
-    'restrict-rbac-escalation': ('restrict-rbac-escalation.yaml', 'legacy/restrict-rbac-escalation.yaml', False, False),
-    'verify-haynesnetwork-images': ('verify-haynesnetwork-images.yaml', 'legacy/verify-haynesnetwork-images.yaml', True, True),
+    'pod-security-baseline': ('pod-security-baseline.yaml', False, False),
+    'restrict-image-registries': ('restrict-image-registries.yaml', False, False),
+    'restrict-rbac-escalation': ('restrict-rbac-escalation.yaml', False, False),
+    'verify-haynesnetwork-images': ('verify-haynesnetwork-images.yaml', True, True),
 }
 
 
@@ -92,11 +91,9 @@ def evaluate(cli, policy, exceptions, docs, operation, requester):
     return results
 
 
-def decision(results, legacy, error_denies):
+def decision(results, error_denies):
     statuses = {r['result'] for r in results}
-    if 'fail' in statuses:
-        return 'deny'
-    if not legacy and error_denies and 'error' in statuses:
+    if 'fail' in statuses or (error_denies and 'error' in statuses):
         return 'deny'
     return 'allow'
 
@@ -105,13 +102,9 @@ class PolicyDecisions(unittest.TestCase):
     maxDiff = None
 
     def run_policy(self, stem):
-        engines = [(c, False) for c in clis()]
-        legacy_cli = os.environ.get('KYVERNO_LEGACY_CLI')
-        if legacy_cli and (APP / 'legacy').is_dir():
-            engines.append((legacy_cli, True))
-        if not engines:
-            self.skipTest('set KYVERNO_CLIS (and KYVERNO_LEGACY_CLI) to evaluate')
-        new_file, legacy_file, network, error_denies = POLICIES[stem]
+        if not clis():
+            self.skipTest('set KYVERNO_CLIS to evaluate')
+        policy_file, network, error_denies = POLICIES[stem]
         if network and os.environ.get('KYVERNO_TEST_NETWORK') != '1':
             self.skipTest('set KYVERNO_TEST_NETWORK=1 for image signature cases')
         docs = load_cases(stem)
@@ -120,16 +113,16 @@ class PolicyDecisions(unittest.TestCase):
             ann = d['metadata']['annotations']
             groups.setdefault((ann.get(A + 'operation', 'CREATE'), ann.get(A + 'requester', '')), []).append(d)
         checked = 0
-        for cli, legacy in engines:
-            policy = APP / (legacy_file if legacy else new_file)
-            exceptions = sorted((APP / ('legacy/exceptions' if legacy else 'exceptions')).glob('*.yaml'))
+        for cli in clis():
+            policy = APP / policy_file
+            exceptions = sorted((APP / 'exceptions').glob('*.yaml'))
             for (operation, requester), group in sorted(groups.items()):
                 results = evaluate(cli, policy, exceptions, group, operation, requester)
                 for d in group:
                     key = (d['kind'], d['metadata'].get('namespace', ''), d['metadata']['name'])
                     ann = d['metadata']['annotations']
-                    got = decision(results.get(key, []), legacy, error_denies)
-                    with self.subTest(engine=('legacy ' if legacy else '') + Path(cli).parent.name, case=key,
+                    got = decision(results.get(key, []), error_denies)
+                    with self.subTest(engine=Path(cli).parent.name, case=key,
                                       operation=operation):
                         self.assertEqual(got, ann[A + 'expect'], json.dumps(results.get(key, []))[:1500])
                     checked += 1
