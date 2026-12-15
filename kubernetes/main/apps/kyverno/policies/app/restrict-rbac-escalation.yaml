@@ -67,6 +67,27 @@ spec:
     - name: subjects
       expression: >-
         variables.isUpdate ? [object, oldObject] : [object]
+    # Bounded-cost guard (OP1244). Kyverno stops a CEL program that exceeds its per-program
+    # cost limit (1,000,000) with an error, and this fail-open policy then ADMITS the
+    # object. So the first validation requires the object to be within bounds no real
+    # role comes near (live maxima 2026-12-15: the aggregated admin role, 78 rules holding
+    # 466 verbs and resources; 16-character verbs, 44-character resources), checking O(1)
+    # sizes first and bounded loops after (`&&` stops at the first false), and caps the
+    # strings the checks compare or
+    # regex-match that the API server does not already limit. The worst object inside the
+    # bounds, on both sides of an UPDATE, evaluates without error (update_test.go
+    # TestCostBounds); one outside them is denied here instead of slipping through.
+    - name: withinBounds
+      expression: >-
+        variables.subjects.all(o,
+          size(string(o.?roleRef.?name.orValue(''))) <= 253 &&
+          (o.?rules.orValue(null) == null || (size(o.rules) <= 256 &&
+            ([0] + o.rules.map(r, r == null ? 0 :
+              (r.?verbs.orValue(null) == null ? 0 : size(r.verbs)) +
+              (r.?resources.orValue(null) == null ? 0 : size(r.resources)))).sum() <= 2048 &&
+            o.rules.all(r, r == null ||
+              ((r.?verbs.orValue(null) == null || r.verbs.all(v, size(string(v)) <= 32)) &&
+               (r.?resources.orValue(null) == null || r.resources.all(x, size(string(x)) <= 128)))))))
     - name: bindingViolations
       expression: >-
         variables.subjects.map(o,
@@ -87,13 +108,20 @@ spec:
               ('*' in verbs && '*' in resources) ||
               verbs.exists(v, v in ['escalate', 'bind', 'impersonate'])))))
   validations:
+    - expression: variables.withinBounds
+      message: >-
+        Refused: the object exceeds the sizes the RBAC check can evaluate (more than 256
+        rules or 2048 verbs and resources in all; or a verb over 32, a resource over 128 or a
+        roleRef name over 253 characters).
     - expression: >-
+        !variables.withinBounds ||
         !variables.bindingViolations[0] ||
         'no-privileged-role-binding' in variables.tokens ||
         (variables.isUpdate && variables.bindingViolations[1])
       message: >-
         Binding to a privileged built-in (cluster-admin/admin/edit) or a controller role is not allowed.
     - expression: >-
+        !variables.withinBounds ||
         !variables.roleViolations[0] ||
         'no-wildcard-or-escalate-role' in variables.tokens ||
         (variables.isUpdate && variables.roleViolations[1])

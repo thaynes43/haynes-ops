@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -293,5 +294,187 @@ func TestCaseFilesPresent(t *testing.T) {
 	}
 	if !strings.HasSuffix(app, "policies/app") {
 		t.Fatal(app)
+	}
+}
+
+// OP1244: Kyverno stops a CEL program past its per-program cost limit with an error, and a
+// fail-open policy then admits the object. Each policy's first validation bounds the object
+// (variables.withinBounds). These cases pin both halves: the costliest object INSIDE the
+// bounds, on both sides of an UPDATE (the old side is judged too) and with an exception's
+// waivers in play, evaluates without error (run fails on any evaluation error); one step
+// outside a bound is denied by the guard.
+func TestCostBounds(t *testing.T) {
+	long := func(prefix string, n int) string { return prefix + strings.Repeat("a", n-len(prefix)) }
+	// nc containers; the capability and port budget (64 together, across all containers) is
+	// spent on the first container when concentrated, else spread over all of them.
+	pssSpec := func(nc int, concentrated bool, img string) obj {
+		var cs []any
+		for i := 0; i < nc; i++ {
+			caps, ports := []any{}, []any{}
+			n := 1 // 24 containers: 2+2 on the first 8 and 1+1 on the rest spend all 64
+			if i < 8 {
+				n = 2
+			}
+			if concentrated {
+				n = 0
+				if i == 0 {
+					n = 32
+				}
+			}
+			for j := 0; j < n; j++ {
+				caps = append(caps, long(fmt.Sprintf("CAP_%02d_", j), 64))
+				ports = append(ports, obj{"containerPort": 1000 + j, "hostPort": 2000 + j})
+			}
+			probe := obj{"httpGet": obj{"host": "example.com", "port": 80}}
+			cs = append(cs, obj{"name": fmt.Sprintf("c%d", i), "image": img, "ports": ports,
+				"livenessProbe": probe, "readinessProbe": probe, "startupProbe": probe,
+				"securityContext": obj{"privileged": true, "procMount": "Unmasked",
+					"capabilities":   obj{"add": caps},
+					"seLinuxOptions": obj{"user": long("u", 253), "role": long("r", 253), "type": long("t", 253)},
+					"seccompProfile": obj{"type": "Unconfined"}, "appArmorProfile": obj{"type": "Unconfined"},
+					"windowsOptions": obj{"hostProcess": true}}})
+		}
+		vols, sysctls := []any{}, []any{}
+		for i := 0; i < 256; i++ {
+			if i < 32 {
+				vols = append(vols, obj{"name": fmt.Sprintf("v%d", i), "hostPath": obj{"path": long("/", 4096)}})
+			} else {
+				vols = append(vols, obj{"name": fmt.Sprintf("v%d", i), "emptyDir": obj{}})
+			}
+		}
+		for i := 0; i < 16; i++ {
+			sysctls = append(sysctls, obj{"name": long(fmt.Sprintf("k%02d.", i), 253), "value": "1"})
+		}
+		return obj{"hostNetwork": true, "hostPID": true, "hostIPC": true, "containers": cs, "volumes": vols,
+			"securityContext": obj{"sysctls": sysctls, "seLinuxOptions": obj{"user": long("u", 253), "role": long("r", 253), "type": long("t", 253)},
+				"seccompProfile": obj{"type": "Unconfined"}, "appArmorProfile": obj{"type": "Unconfined"}}}
+	}
+	pssPod := func(name, ns string, labels obj, nc int, concentrated bool, img string) obj {
+		p := pod(name, ns, labels, pssSpec(nc, concentrated, img))
+		ann := obj{}
+		for i := 0; i < 256; i++ {
+			if i < 32 {
+				ann[fmt.Sprintf("container.apparmor.security.beta.kubernetes.io/c%d", i)] = long("x", 512)
+			} else {
+				ann[fmt.Sprintf("example.com/a%d", i)] = "v"
+			}
+		}
+		p["metadata"].(obj)["annotations"] = ann
+		return p
+	}
+	img512 := long("ghcr.io/", 512)
+	arc := obj{"haynesops.com/arc-runner": "true", "haynesops.com/arc-container-mode": "dind"}
+	pss, _ := loadPolicy(t, "pod-security-baseline.yaml")
+	var pssCases []admissionCase
+	for _, concentrated := range []bool{false, true} {
+		k := fmt.Sprintf(" (concentrated=%v)", concentrated)
+		pssCases = append(pssCases,
+			admissionCase{name: "pss worst inside bounds, both sides" + k, gvr: pods, kind: "Pod",
+				old: pssPod("w1", "default", nil, 24, concentrated, img512), new: pssPod("w1", "default", obj{"a": "b"}, 24, concentrated, img512),
+				allow: true, why: "evaluates without error; pre-existing violation"},
+			admissionCase{name: "pss worst inside bounds, new side" + k, gvr: pods, kind: "Pod",
+				old: pod("w2", "default", nil, containers("busybox")), new: pssPod("w2", "default", nil, 24, concentrated, img512),
+				allow: false, why: "evaluates without error, denied with the full message"},
+			admissionCase{name: "pss worst inside bounds, waivers in play" + k, gvr: pods, kind: "Pod",
+				old: pssPod("arc-demo-console-w3", "arc-runners", arc, 24, concentrated, img512), new: pssPod("arc-demo-console-w3", "arc-runners", arc, 24, concentrated, img512),
+				allow: true, why: "the arc-dind exception's waivers are matched against every violation without error"},
+			admissionCase{name: "pss worst inside bounds, waivers, new side" + k, gvr: pods, kind: "Pod",
+				old: pod("arc-demo-console-w4", "arc-runners", arc, containers("busybox")), new: pssPod("arc-demo-console-w4", "arc-runners", arc, 24, concentrated, img512),
+				allow: false, why: "evaluates without error, denied"})
+	}
+	over := pssSpec(24, true, "busybox")
+	over["containers"].([]any)[0].(obj)["ports"] = append(over["containers"].([]any)[0].(obj)["ports"].([]any), obj{"containerPort": 999})
+	pssCases = append(pssCases,
+		admissionCase{name: "pss 25 containers", gvr: pods, kind: "Pod",
+			old: pod("w5", "default", nil, containers("busybox")), new: pod("w5", "default", nil, containers(strings.Split(strings.Repeat("busybox ", 25), " ")[:25]...)),
+			allow: false, why: "guard"},
+		admissionCase{name: "pss 65 capabilities and ports", gvr: pods, kind: "Pod",
+			old: pod("w7", "default", nil, containers("busybox")), new: pod("w7", "default", nil, over),
+			allow: false, why: "guard"},
+		admissionCase{name: "pss 513-character image", gvr: pods, kind: "Pod",
+			old: pod("w6", "default", nil, containers("busybox")), new: pod("w6", "default", nil, containers(long("ghcr.io/", 513))),
+			allow: false, why: "guard"})
+	for _, c := range pssCases {
+		run(t, pss, c)
+	}
+
+	valid := "ghcr.io/" + strings.Repeat("a", 240) + ":" + strings.Repeat("t", 128) + "@sha256:" + strings.Repeat("0", 64)
+	regSpec := func(img, last string) obj {
+		var cs, vols []any
+		for i := 0; i < 32; i++ {
+			image := img
+			if i == 31 && last != "" {
+				image = last
+			}
+			cs = append(cs, obj{"name": fmt.Sprintf("c%d", i), "image": image})
+			vols = append(vols, obj{"name": fmt.Sprintf("v%d", i), "image": obj{"reference": img}})
+		}
+		for i := 32; i < 128; i++ {
+			vols = append(vols, obj{"name": fmt.Sprintf("v%d", i), "emptyDir": obj{}})
+		}
+		return obj{"containers": cs, "volumes": vols}
+	}
+	reg, _ := loadPolicy(t, "restrict-image-registries.yaml")
+	for _, c := range []admissionCase{
+		{name: "registry worst inside bounds, both sides fail", gvr: pods, kind: "Pod",
+			old: pod("r1", "default", nil, regSpec(img512, "")), new: pod("r1", "default", obj{"a": "b"}, regSpec(img512, "")),
+			allow: true, why: "evaluates without error; pre-existing violation"},
+		{name: "registry worst inside bounds, new side", gvr: pods, kind: "Pod",
+			old: pod("r2", "default", nil, regSpec(valid, "")), new: pod("r2", "default", nil, regSpec(valid, "evil.io/x:1")),
+			allow: false, why: "evaluates without error, denied"},
+		{name: "registry 33 containers", gvr: pods, kind: "Pod",
+			old:   pod("r3", "default", nil, containers("busybox")),
+			new:   pod("r3", "default", nil, obj{"containers": append(regSpec("busybox", "")["containers"].([]any), obj{"name": "x", "image": "busybox"})}),
+			allow: false, why: "guard"},
+		{name: "registry 513-character image", gvr: pods, kind: "Pod",
+			old: pod("r4", "default", nil, containers("busybox")), new: pod("r4", "default", nil, containers(long("ghcr.io/", 513))),
+			allow: false, why: "guard"},
+	} {
+		run(t, reg, c)
+	}
+
+	// nrules rules sharing a budget of nv verbs and nr resources per rule (32- and
+	// 128-character strings); the last rule is the wildcard, so every rule is scanned.
+	rbacRole := func(name string, nrules, nv, nr int, wildcardLast bool) obj {
+		var rules []any
+		for i := 0; i < nrules; i++ {
+			verbs, resources := []any{}, []any{}
+			for j := 0; j < nv; j++ {
+				verbs = append(verbs, long(fmt.Sprintf("v%02d", j), 32))
+			}
+			for j := 0; j < nr; j++ {
+				resources = append(resources, long(fmt.Sprintf("r%04d", j), 128))
+			}
+			rules = append(rules, obj{"apiGroups": []any{""}, "resources": resources, "verbs": verbs})
+		}
+		if wildcardLast {
+			rules = append(rules[:nrules-1], obj{"apiGroups": []any{"*"}, "resources": []any{"*"}, "verbs": []any{"*"}})
+		}
+		return obj{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": obj{"name": name}, "rules": rules}
+	}
+	concentrated := func(name string) obj {
+		r := rbacRole(name, 2, 0, 0, true)
+		r["rules"].([]any)[0] = rbacRole(name, 1, 16, 2030, false)["rules"].([]any)[0]
+		return r
+	}
+	rbac, _ := loadPolicy(t, "restrict-rbac-escalation.yaml")
+	for _, c := range []admissionCase{
+		{name: "rbac worst inside bounds, both sides", gvr: roles, kind: "ClusterRole",
+			old: rbacRole("b1", 256, 4, 4, true), new: rbacRole("b1", 256, 4, 4, true),
+			allow: true, why: "evaluates without error; pre-existing violation"},
+		{name: "rbac worst inside bounds, new side", gvr: roles, kind: "ClusterRole",
+			old: rbacRole("b2", 1, 1, 1, false), new: rbacRole("b2", 256, 4, 4, true),
+			allow: false, why: "evaluates without error, denied"},
+		{name: "rbac worst inside bounds, one huge rule, both sides", gvr: roles, kind: "ClusterRole",
+			old: concentrated("b3"), new: concentrated("b3"),
+			allow: true, why: "evaluates without error; pre-existing violation"},
+		{name: "rbac 257 rules", gvr: roles, kind: "ClusterRole",
+			old: rbacRole("b4", 1, 1, 1, false), new: rbacRole("b4", 257, 1, 1, false),
+			allow: false, why: "guard"},
+		{name: "rbac 2049 verbs and resources", gvr: roles, kind: "ClusterRole",
+			old: rbacRole("b5", 1, 1, 1, false), new: rbacRole("b5", 1, 1, 2048, false),
+			allow: false, why: "guard"},
+	} {
+		run(t, rbac, c)
 	}
 }

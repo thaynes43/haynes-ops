@@ -106,6 +106,43 @@ spec:
         oldObject.kind == 'Pod' ? oldObject.metadata :
         oldObject.kind == 'CronJob' ? oldObject.spec.jobTemplate.?metadata.orValue({}) :
         oldObject.spec.template.?metadata.orValue({})
+    # Bounded-cost guard (OP1244). Kyverno stops a CEL program that exceeds its per-program
+    # cost limit (1,000,000) with an error, and this fail-open policy then ADMITS the
+    # object. So the first validation requires the object to be within bounds no real
+    # workload comes near (live maxima 2026-12-15:
+    # 8 containers, 17 volumes, 26 added capabilities plus ports in one object, 9 annotations,
+    # no sysctls, 179-character images), checking O(1) sizes first and bounded loops after
+    # (`&&` stops at the first false), and caps the strings the checks compare or
+    # regex-match that the API server does not already limit. The worst object inside the
+    # bounds, on both sides of an UPDATE, evaluates without error (update_test.go
+    # TestCostBounds); one outside them is denied here instead of slipping through.
+    - name: specs
+      expression: >-
+        variables.isUpdate ? [variables.newSpec, variables.oldSpec] : [variables.newSpec]
+    - name: metas
+      expression: >-
+        variables.isUpdate ? [variables.newMeta, variables.oldMeta] : [variables.newMeta]
+    - name: withinBounds
+      expression: >-
+        variables.specs.all(s,
+          size(s.?containers.orValue([])) + size(s.?initContainers.orValue([])) + size(s.?ephemeralContainers.orValue([])) <= 24 &&
+          size(s.?volumes.orValue([])) <= 256 &&
+          size(s.?securityContext.?sysctls.orValue([])) <= 16) &&
+        variables.metas.all(m, size(m.?annotations.orValue({})) <= 256) &&
+        variables.specs.all(s,
+          cel.bind(cs, s.?containers.orValue([]) + s.?initContainers.orValue([]) + s.?ephemeralContainers.orValue([]),
+            ([0] + cs.map(c, size(c.?securityContext.?capabilities.?add.orValue([])) + size(c.?ports.orValue([])))).sum() <= 64 &&
+            size(s.?volumes.orValue([]).filter(v, v.?hostPath.orValue(null) != null)) <= 32 &&
+            cs.all(c,
+              size(string(c.?image.orValue(''))) <= 512 &&
+              c.?securityContext.?capabilities.?add.orValue([]).all(a, size(string(a)) <= 64)) &&
+            ([s.?securityContext.?seLinuxOptions.orValue({})] + cs.map(c, c.?securityContext.?seLinuxOptions.orValue({})))
+              .all(se, size(string(se.?user.orValue(''))) <= 253 && size(string(se.?role.orValue(''))) <= 253 &&
+                       size(string(se.?type.orValue(''))) <= 253) &&
+            s.?volumes.orValue([]).all(v, size(string(v.?hostPath.?path.orValue(''))) <= 4096))) &&
+        variables.metas.all(m,
+          cel.bind(aa, m.?annotations.orValue({}).filter(k, string(k).startsWith('container.apparmor.security.beta.kubernetes.io/')),
+            size(aa) <= 32 && aa.all(k, size(string(m.annotations[k])) <= 512)))
     - name: tokens
       expression: exceptions.allowedValues
     # Parsed podSecurity waivers. Globs become anchored RE2 patterns: escape every
@@ -238,7 +275,14 @@ spec:
                 ((v.v == '' && v.?k.orValue('') != 'list') || size(w.v) == 0 || w.v.exists(r, v.v.matches(r))))))
           )))))
   validations:
+    - expression: variables.withinBounds
+      message: >-
+        Refused: the object exceeds the sizes the pod security check can evaluate (more than
+        24 containers, 64 added capabilities and ports across them, 32 hostPath volumes or
+        256 volumes, 16 sysctls, 32 AppArmor or 256 annotations; or an image, capability,
+        SELinux option, hostPath or AppArmor annotation longer than any real one).
     - expression: >-
+        !variables.withinBounds ||
         size(variables.violations[0]) == 0 ||
         (variables.isUpdate && !('oldObject:all' in variables.tokens) && size(variables.violations[1]) > 0)
       messageExpression: >-

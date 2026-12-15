@@ -14,8 +14,9 @@
 #   - IMAGES: every container, init container and ephemeral container image, and every
 #     image volume (volumes[].image.reference, the ImageVolume feature, enabled here),
 #     which mounts an image's content into a container (OP1244; legacy never checked it).
-#   - SIZE GUARD (OP1244): more than 64 images in one object is denied outright, so
-#     the per-image checks never run out of CEL budget and fail open.
+#   - SIZE GUARD (OP1244): an object beyond fixed bounds (32 containers, 32 image
+#     volumes, 128 volumes, 512-character image references) is denied outright, so the
+#     per-image checks never run out of CEL budget and fail open (variables.withinBounds).
 #   - REGISTRY: as Kyverno's `images` context computed it. An image whose first path
 #     component has no '.' or ':', is not `localhost` and is lowercase gets the
 #     default registry docker.io (`busybox`, `library/x` -> docker.io); otherwise the
@@ -107,6 +108,26 @@ spec:
         variables.oldSpec.?initContainers.orValue([]).map(c, {'g': 'initContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.oldSpec.?ephemeralContainers.orValue([]).map(c, {'g': 'ephemeralContainers', 'n': string(c.?name.orValue('')), 'i': string(c.?image.orValue(''))}) +
         variables.oldSpec.?volumes.orValue([]).filter(v, v.?image.orValue(null) != null).map(v, {'g': 'volumes', 'n': string(v.?name.orValue('')), 'i': string(v.image.?reference.orValue(''))})
+    # Bounded-cost guard (OP1244). Kyverno stops a CEL program that exceeds its per-program
+    # cost limit (1,000,000) with an error, and this fail-open policy then ADMITS the
+    # object. So the first validation requires the object to be within bounds no real
+    # workload comes near (live maxima 2026-12-15:
+    # 8 containers, 17 volumes, no image volumes, 179-character images), checking O(1) sizes first and bounded loops after
+    # (`&&` stops at the first false), and caps the strings the checks compare or
+    # regex-match that the API server does not already limit. The worst object inside the
+    # bounds, on both sides of an UPDATE, evaluates without error (update_test.go
+    # TestCostBounds); one outside them is denied here instead of slipping through.
+    - name: withinBounds
+      expression: >-
+        cel.bind(specs, variables.isUpdate ? [variables.newSpec, variables.oldSpec] : [variables.newSpec],
+          specs.all(s,
+            size(s.?containers.orValue([])) + size(s.?initContainers.orValue([])) + size(s.?ephemeralContainers.orValue([])) <= 32 &&
+            size(s.?volumes.orValue([])) <= 128) &&
+          specs.all(s,
+            (s.?containers.orValue([]) + s.?initContainers.orValue([]) + s.?ephemeralContainers.orValue([]))
+              .all(c, size(string(c.?image.orValue(''))) <= 512) &&
+            size(s.?volumes.orValue([]).filter(v, v.?image.orValue(null) != null)) <= 32 &&
+            s.?volumes.orValue([]).all(v, v.?image.orValue(null) == null || size(string(v.image.?reference.orValue(''))) <= 512)))
     # Every container of the new and (UPDATE) old object, judged on its own image:
     # blank | unparseable | pass | fail.
     - name: judged
@@ -141,15 +162,13 @@ spec:
           st.exists(x, x == 'unparseable') ? 'fail' :
           cel.bind(np, st.filter(x, x != 'pass'), size(np) == 0 ? 'pass' : np[0] == 'blank' ? 'error' : np[0]))
   validations:
-    # Cheap guard first: an object with more images than any real workload (8 at most
-    # today) is denied before the per-image checks could exceed Kyverno's per-program
-    # CEL cost limit, which would error and, fail-open, admit it (OP1244 review).
-    - expression: >-
-        size(variables.newContainers) <= 64 && size(variables.oldContainers) <= 64
+    - expression: variables.withinBounds
       message: >-
-        More than 64 container images and image volumes in one object; refused so the
-        registry check cannot be bypassed by exhausting its evaluation budget.
+        Refused: the object exceeds the sizes the registry check can evaluate (more than 32
+        containers, 32 image volumes or 128 volumes, or an image reference over 512
+        characters, longer than any valid one).
     - expression: >-
+        !variables.withinBounds ||
         variables.newResult != 'fail' || (variables.isUpdate && variables.oldResult == 'fail')
       messageExpression: >-
         variables.judged.exists(j, j.side == 'new' && j.status == 'unparseable')
