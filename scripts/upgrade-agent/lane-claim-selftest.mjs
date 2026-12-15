@@ -137,7 +137,7 @@ try {
     ok(!/[\u0000-\u001f]/.test(e.note), 'the note carries no control characters');
     ok(C.claimConfig({ night: { claim: { max_work_seconds: 10800, time_budget_seconds: 180, write: false } } }).ok && !C.claimConfig({ night: { claim: { max_work_seconds: 10800 } } }).ok && !C.claimConfig({ night: { claim: { max_work_seconds: 99999, write: true } } }).ok && !C.claimConfig({}).ok, 'night.claim is checked: write true or false, and max_work_seconds (1800..21600)');
     const rules = JSON.parse(readFileSync(join(RES, 'upgrade-rules.json'), 'utf8'));
-    ok(C.claimConfig(rules).ok && rules.night.claim.max_work_seconds === 10800 && rules.night.claim.write === false && C.claimConfig(rules).write === false, 'git ships a valid bound (10800 s) and write false (story 753 turns it on with the revert)');
+    ok(C.claimConfig(rules).ok && rules.night.claim.max_work_seconds === 10800 && rules.night.claim.write === false && C.claimConfig(rules).write === false, 'git ships a valid bound (10800 s) and keeps claim writes off');
   }
 
   section('2b. claim phase aggregate budget and one read-only snapshot (review M1)');
@@ -383,9 +383,14 @@ try {
     ok(s5.outcome === 'not-in-set' && !s5.wrote && s5.revert_allowed, 'a regression the coordination set does not name: nothing to claim (triage and the gate do not see it)');
     // the tick wires it: live only with --write-state, the lane's own merge and a valid bound
     const rn = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
-    ok(/C\.claimStep\(\{ rec: r, live: MODE === 'live' && WRITE_STATE && !r\.practice && work\.ok && work\.write, now, work, deps,/.test(rn), 'run-night.mjs: live = live mode, --write-state, the lane\'s own merge, a valid night.claim, and night.claim.write');
-    ok(/readOnlyWhy: MODE === 'live' && !r\.practice && work\.ok && !work\.write \? 'read only: night\.claim\.write is off until story 753 builds the revert'/.test(rn), 'run-night.mjs: with write off, a live failed verdict on the lane\'s own merge records why it only reads');
-    ok(rn.indexOf('C.claimStep(') > rn.indexOf('V.verifyPhase(') && rn.indexOf('C.claimStep(') < rn.indexOf('H.historyPhase('), 'run-night.mjs: the step runs after the verifier and before the history');
+    const revert = rn.slice(rn.indexOf('export function revertPhase('), rn.indexOf('async function tick('));
+    const claim = revert.indexOf('C.claimStep({ rec, live: true');
+    ok(claim > 0 && ["if (mode !== 'live')", 'if (!write || !V.verifyConfig(rules).ok', 'if (!work.ok || !work.write)', 'target.sha !== anchor.sha'].every(guard => {
+      const at = revert.indexOf(guard);
+      return at >= 0 && at < claim;
+    }) && /C\.claimStep\(\{ rec: r, live: false/.test(rn), 'run-night.mjs: live claim requires a lane-owned revert, state writes and both history and claim settings');
+    ok(/readOnlyWhy: MODE === 'live' && !r\.practice && work\.ok && !work\.write \? 'read only: night\.claim\.write is off'/.test(rn), 'run-night.mjs: with write off, a live failed verdict on the lane\'s own merge records why it only reads');
+    ok(rn.indexOf('rollback = revertPhase(') > rn.indexOf('V.verifyPhase(') && rn.indexOf('rollback = revertPhase(') < rn.indexOf('H.historyPhase('), 'run-night.mjs: the revert claim runs after the verifier and before the history');
   }
 
   // ── 9. the one write site ─────────────────────────────────────────────────────────

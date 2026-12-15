@@ -255,7 +255,10 @@ const laneRecordOf = (n, mutate) => {
   expectItem('map: own-image wins over a digest-only update', conv(4334), { source: 'own-image' });
   expectItem('map: a hold is held, lane B-owner', conv(3915), { state: 'held', lane: 'B-owner', class: 'hold' });
   expectItem('map: a hold finding is held even when the top class is major', conv(4376), { state: 'held', lane: 'B-owner', class: 'major' });
-  expectItem('map: EXCLUDED is excluded and needed', conv(4384), { lane: 'excluded', state: 'needed' });
+  const excluded = laneRecordOf(4384);
+  expectItem('map: an excluded PR with a hold remains held', F.fromLaneRecord(excluded, { repo: REPO }), { lane: 'excluded', state: 'held' });
+  const withoutHold = { ...excluded, findings: excluded.findings.filter(f => !/^[A-Z-]+\/(hold|vet-hold):/.test(f)) };
+  expectItem('map: an excluded PR without a hold remains needed', F.fromLaneRecord(withoutHold, { repo: REPO }), { lane: 'excluded', state: 'needed' });
   expectItem('map: LANE-B-AGENT is B-agent', conv(4708), { lane: 'B-agent', state: 'needed' });
   const failing = conv(4477, f => { for (const c of f.checks) c.conclusion = 'FAILURE'; });
   expectItem('map: BLOCKED by a failing check is blocked in lane A-night', failing, { lane: 'A-night', state: 'blocked', class: 'check-failing' });

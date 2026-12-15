@@ -223,22 +223,22 @@ export function behindMain(paths, newest, contains) {
 
 // ── the PR preflight (PURE over one gh pr view) ────────────────────────────────────
 const newest = list => list.reduce((a, b) => (String(b.completed_at || b.started_at || '') > String(a.completed_at || a.started_at || '') ? b : a));
-export function prRefusals(view, expectHead, rules, now) {
+export function prRefusals(view, expectHead, rules, now, revert = false) {
   const refusals = [];
   const add = s => { if (!refusals.includes(s)) refusals.push(s); };
   const head = view?.headRefOid;
   if (view?.state !== 'OPEN') add(`not open (state ${view?.state ?? 'unknown'})`);
   if (view?.isDraft !== false) add(view?.isDraft ? 'a draft' : 'unreadable: whether the PR is a draft');
   if (view?.baseRefName !== 'main') add(`base is ${view?.baseRefName ?? 'unknown'}, not main`);
-  if (view?.author?.login !== RENOVATE.pr_author || view?.author?.is_bot !== true || !rules.renovate_pr_authors.includes(view?.author?.login)) add(`opened by ${view?.author?.login ?? 'unknown'} (is_bot ${view?.author?.is_bot ?? 'unknown'}), not the Renovate app`);
+  if (!revert && (view?.author?.login !== RENOVATE.pr_author || view?.author?.is_bot !== true || !rules.renovate_pr_authors.includes(view?.author?.login))) add(`opened by ${view?.author?.login ?? 'unknown'} (is_bot ${view?.author?.is_bot ?? 'unknown'}), not the Renovate app`);
   if (view?.isCrossRepository !== false) add(view?.isCrossRepository ? 'a pull request from another repository' : 'unreadable: whether the PR comes from another repository');
-  if (!String(view?.headRefName || '').startsWith(RENOVATE.branch_prefix)) add(`head branch ${view?.headRefName ?? 'unknown'} is not under ${RENOVATE.branch_prefix}`);
+  if (!revert && !String(view?.headRefName || '').startsWith(RENOVATE.branch_prefix)) add(`head branch ${view?.headRefName ?? 'unknown'} is not under ${RENOVATE.branch_prefix}`);
   if (!SHA.test(expectHead || '')) add('the chosen head is not a 40-character SHA');
   if (!SHA.test(head || '')) add('unreadable: the PR head SHA');
   else if (SHA.test(expectHead || '') && head !== expectHead) add(`head moved: ${short(head)} is not the chosen head ${short(expectHead)}`);
   const commits = Array.isArray(view?.commits) ? view.commits : null;
   if (!commits || !commits.length) add('unreadable: the PR commits');
-  for (const c of commits || []) {
+  for (const c of revert ? [] : commits || []) {
     const who = (c.authors || []).map(a => a?.login || null);
     if (!who.length || who.some(a => !rules.renovate_commit_authors.includes(a))) add(`commit ${short(c.oid)} is not Renovate's alone (${who.map(a => a ?? 'unlinked author').join(', ') || 'no author'})`);
   }
@@ -329,14 +329,22 @@ export const pauseRefusal = (p, when) => (!p ? `unreadable: data.pause on upgrad
 // its mergeability, story 773), the REST commit identities, story 550's R7 (the same
 // three exported functions the tick uses) and the behind-main rule. Every decision below
 // is on the last view read. rereadPause = the wait between reads (sleepSync unless injected).
-export function evaluate({ repo, pr, head, rules, now, run, rereadPause }) {
+export function evaluate({ repo, pr, head, rules, now, run, rereadPause, revert = null }) {
   const r = readMergeViewAnswered(repo, pr, run, { rereadPause });
   const view = r.view;
   if (!view) return { refusals: [r.reads === 1 ? 'unreadable: the pull request (gh pr view)' : `unreadable: the pull request (gh pr view, read ${r.reads} of ${MERGEABLE_REREAD.pauses_ms.length + 1}, while GitHub had not yet computed its mergeability)`], facts: null };
-  const p = prRefusals(view, head, rules, now);
+  const p = prRefusals(view, head, rules, now, !!revert);
   const facts = { head: p.head, files: p.files, mergeable: view.mergeable, merge_state: view.mergeStateStatus, mergeable_reads: r.reads, reference_time: null, main_newer: [], behind_main: [] };
   if (r.why) return { refusals: [...new Set([r.why, ...p.refusals])], facts };
-  const refusals = [...p.refusals, ...commitRefusals(readPrCommits(repo, pr, run), view)];
+  const refusals = [...p.refusals];
+  if (revert) {
+    const pull = readPull(repo, pr, run);
+    const evidence = L.revertEvidence(repo, view.headRefName, head, run, revert);
+    if (!L.laneRevert(pull, rules, evidence) || view.commits?.length !== 1 || view.commits[0].oid !== head) {
+      refusals.push('the PR at this head is not the exact lane revert');
+    }
+    refusals.push(...revertCheckRefusals(repo, head, rules, now, run));
+  } else refusals.push(...commitRefusals(readPrCommits(repo, pr, run), view));
   if (!p.truncated && SHA.test(p.head || '')) {
     const ref = L.checksReferenceTime(p.head_committed_at, p.ev.ran_at);
     facts.reference_time = ref;
@@ -357,12 +365,27 @@ export function evaluate({ repo, pr, head, rules, now, run, rereadPause }) {
   return { refusals: [...new Set(refusals)], facts };
 }
 
+export function revertCheckRefusals(repo, head, rules, now, run) {
+  if (!SHA.test(head || '')) return ['unreadable: the revert head SHA'];
+  const result = L.githubJson(repo, `commits/${head}/check-runs?per_page=100`, run);
+  if (!Array.isArray(result?.check_runs) || result.total_count !== result.check_runs.length || result.total_count >= 100) return ['unreadable: complete check runs for the revert head'];
+  return REQUIRED_CHECKS.flatMap(name => {
+    const check = result.check_runs.filter(c => c.name === name && c.head_sha === head)
+      .sort((a, b) => b.id - a.id)[0];
+    const age = now - Date.parse(check?.completed_at || '');
+    return check?.status === 'completed' && check.conclusion === 'success' &&
+      age >= 0 && age <= rules.check_max_age_days * 864e5 ? [] : [`required check missing, stale or not green on the revert head: ${name}`];
+  });
+}
+
 // PURE: what the lane needs on top of a clean PR: an allowlisted class and a token that
 // can merge (and no wider).
-export function laneRefusals({ klass, liveClasses, token }) {
+export function laneRefusals({ klass, liveClasses, token, revert = null }) {
   const out = [];
-  if (!LANE_A_CLASSES.includes(klass)) out.push(`class ${klass} is not a lane-A class`);
-  else if (!(liveClasses || []).includes(klass)) out.push(`class ${klass} is not in the live allowlist (UPGRADE_NIGHT_LIVE_CLASSES: ${(liveClasses || []).length ? liveClasses.join(', ') : 'empty'})`);
+  if (!(klass === 'lane-revert' && revert)) {
+    if (!LANE_A_CLASSES.includes(klass)) out.push(`class ${klass} is not a lane-A class`);
+    else if (!(liveClasses || []).includes(klass)) out.push(`class ${klass} is not in the live allowlist (UPGRADE_NIGHT_LIVE_CLASSES: ${(liveClasses || []).length ? liveClasses.join(', ') : 'empty'})`);
+  }
   if (!token?.can_merge) out.push(token?.why || 'unreadable: the token permissions');
   return out;
 }
@@ -428,10 +451,15 @@ function installExitRelease() {
   process.once('SIGTERM', () => { releaseOnExit('SIGTERM'); process.exit(143); });
 }
 
-export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, run, env }) {
-  const before = lockStatus(readNamedConfigMap(LOCK.name, run), now);
-  if (!['absent', 'free', 'expired'].includes(before.state)) return { taken: false, before, why: before.why };
-  const data = {
+export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, run, env, revert = null }) {
+  const read = readNamedConfigMap(LOCK.name, run);
+  const before = lockStatus(read, now);
+  const old = read?.cm?.data;
+  const own = mode === 'live' && revert && before.state === 'held' && old.mode === 'live' &&
+    old.holder.startsWith('upgrade-night/') && old.phase === 'merged-awaiting-verification' &&
+    old.pr === String(revert.pr) && old.merge_commit === revert.sha;
+  if (!own && !['absent', 'free', 'expired'].includes(before.state)) return { taken: false, before, why: before.why };
+  const data = own ? { ...old, holder, expires_at: iso(Math.max(Date.parse(old.expires_at), now + leaseSeconds * 1000)) } : {
     schema: LOCK_SCHEMA, holder, purpose, mode, phase: 'taken', pr: pr ? String(pr) : '', head: head || '',
     taken_at: iso(now), expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds),
     // an expired lease taken over keeps what it was doing: a merging or merge-unknown
@@ -441,7 +469,7 @@ export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, r
   const verb = before.state === 'absent' ? 'create' : 'replace';
   const w = writeLock(verb, lockManifest(data, before.state === 'absent' ? null : before.rv), env);
   if (!w.ok) return { taken: false, before, why: `the change lock was not taken (${verb} refused: ${w.detail})` };
-  const held = { holder, rv: w.rv, data, env, merged: false, released: false };
+  const held = { holder, rv: w.rv, data, env, merged: false, released: false, restore: own ? old : null, pr, head };
   HELD = held;
   installExitRelease();
   return { taken: true, before, held };
@@ -452,7 +480,7 @@ export function releaseLock(held, { now, env, note }) {
   if (!held.rv) return { released: false, why: `no resourceVersion came back from the take; the lease frees the lock at ${held.data.expires_at}` };
   const data = { schema: LOCK_SCHEMA, holder: '', phase: 'released', last_holder: held.holder, last_purpose: held.data.purpose || '', last_taken_at: held.data.taken_at, released_at: iso(now), ...(note ? { last_note: note } : {}),
     ...(held.data.took_over_from ? { last_took_over_from: held.data.took_over_from, last_took_over_phase: held.data.took_over_phase || '' } : {}) };
-  const w = writeLock('replace', lockManifest(data, held.rv), env || held.env);
+  const w = writeLock('replace', lockManifest(held.restore || data, held.rv), env || held.env);
   if (w.ok) { held.released = true; held.rv = w.rv; if (HELD === held) HELD = null; }
   return { released: w.ok, released_at: w.ok ? data.released_at : null, why: w.ok ? null : `the release was not written (${w.detail}); the lease frees the lock at ${held.data.expires_at}` };
 }
@@ -465,7 +493,7 @@ export function releaseLock(held, { now, env, note }) {
 // leaves the merging phase to its lease: no handler runs.
 export function beginMerge(held, { now, env, leaseSeconds }) {
   if (!held?.rv) return { ok: false, why: 'the change lock has no known resourceVersion; not merging on it' };
-  const data = { ...held.data, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merge_started_at: iso(now) };
+  const data = { ...held.data, pr: String(held.pr), head: held.head, phase: 'merging', expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merge_started_at: iso(now) };
   const w = writeLock('replace', lockManifest(data, held.rv), env || held.env);
   if (!w.ok || !w.rv) return { ok: false, why: `the change lock could not be moved to phase merging (${w.ok ? 'no resourceVersion came back' : w.detail}); not merging` };
   held.rv = w.rv; held.data = data;
@@ -478,7 +506,7 @@ export function beginMerge(held, { now, env, leaseSeconds }) {
 export function holdAfterMerge(held, { now, env, leaseSeconds, merged, phase = 'merged-awaiting-verification' }) {
   held.merged = true;
   if (!held.rv) return { held: true, why: `no resourceVersion from the take; the lock keeps its first lease (${held.data.expires_at})` };
-  const data = { ...held.data, phase, expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merged_at: iso(now), merge_commit: merged?.merge_commit || '', verification: 'not built (story 553): the lease is the hold' };
+  const data = { ...held.data, phase, expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds), merged_at: iso(now), merge_commit: merged?.merge_commit || '', verification: 'the night verifier reads this merge from the history' };
   const w = writeLock('replace', lockManifest(data, held.rv), env || held.env);
   if (w.ok) { held.rv = w.rv; held.data = data; }
   return { held: true, expires_at: w.ok ? data.expires_at : held.data.expires_at, why: w.ok ? null : `the post-merge hold was not written (${w.detail}); the lock keeps its first lease (${held.data.expires_at})` };
@@ -764,10 +792,15 @@ export function scopeControllers(scope, ks, hr, lists) {
 // READ-ONLY (gh api GET and kubectl get through `run`), once per tick: the source, every
 // Kustomization and HelmRelease, the workload controllers, and main's unfetched commits.
 // undefined = the read failed; source null = the GitRepository does not exist.
+export function readKubeList(run, args) {
+  const j = parse(tryRun(run, 'kubectl', ['get', ...args, '-o', 'json']));
+  return Array.isArray(j?.items) ? j : undefined;
+}
+
 export function readSettleFacts(repo, rules, run) {
   const cfg = settleConfig(rules);
   if (!cfg.ok) return { cfg };
-  const kList = args => { const j = parse(tryRun(run, 'kubectl', ['get', ...args, '-o', 'json'])); return Array.isArray(j?.items) ? j : undefined; };
+  const kList = args => readKubeList(run, args);
   const ks = kList(['kustomizations.kustomize.toolkit.fluxcd.io', '-A']);
   const hr = kList(['helmreleases.helm.toolkit.fluxcd.io', '-A']);
   const sl = kList(['gitrepositories.source.toolkit.fluxcd.io', '-n', cfg.source.namespace, '--field-selector', `metadata.name=${cfg.source.name}`]);
@@ -778,7 +811,7 @@ export function readSettleFacts(repo, rules, run) {
 }
 
 // PURE: the verdict for one target scope on facts from readSettleFacts.
-export function settleVerdict(f, scope, rules) {
+export function settleVerdict(f, scope, rules, revert = null) {
   const cfg = f?.cfg || { ok: false, why: 'unreadable: the settle gate config' };
   const out = { applicable: true, settled: false, blockers: [], source_revision: null, unapplied: [], unsettled: [], cluster_wide_unsettled: [], failing_not_settling: [] };
   const add = b => { if (!out.blockers.includes(b)) out.blockers.push(b); };
@@ -796,7 +829,7 @@ export function settleVerdict(f, scope, rules) {
   if (f.source && !revisionSha(rev)) add(`unreadable: the artifact revision of GitRepository ${src} (${JSON.stringify(rev)})`);
   // F1: nothing unapplied on main touches T, its chain or a cluster-wide part
   if (revisionSha(rev)) {
-    const oc = otherChanges(f.range, scope, rules);
+    const oc = otherChanges(f.range, scope, rules, { exclude: revert ? [revert.sha] : [] });
     if (!oc.complete) add(`F1 unreadable: what main has that Flux has not fetched (${oc.why})`);
     else {
       out.unapplied = oc.changes.map(c => ({ sha: c.sha, pr: c.pr, subject: c.subject, parts: [...new Set(c.matched.map(m => `${m.part} ${m.name}`))] }));
@@ -805,6 +838,8 @@ export function settleVerdict(f, scope, rules) {
   }
   if (!f.ks || !f.hr || !f.source) { out.settled = false; return out; }
   const st = fluxStates(f);
+  const targetRevision = k => !!revert && [k?.status?.lastAppliedRevision, k?.status?.lastAttemptedRevision]
+    .some(rev => revert.revisions.includes(revisionSha(rev)));
   // F2: T's chain has applied the source revision and is settled; T's namespaces' HelmReleases settled
   for (const id of scope.missing || []) add(`F2 Kustomization ${id} in the target's dependsOn chain or applying it does not exist`);
   // S2: a suspended object of T's own scope, its chain or its appliers: a merge would not apply
@@ -812,6 +847,7 @@ export function settleVerdict(f, scope, rules) {
   for (const id of scope.own_hr || []) if ((f.hr.items || []).find(h => `${h.metadata.namespace}/${h.metadata.name}` === id)?.spec?.suspend === true) add(`F2 HelmRelease ${id} is suspended: a lane merge to the target would not apply until someone resumes it`);
   for (const id of [...new Set([...(scope.chain || []), ...(scope.appliers || [])])]) {
     const k = st.byId.get(id); if (!k || k.spec?.suspend === true) continue;
+    if ((scope.own || []).includes(id) && targetRevision(k)) continue;
     const s = st.ksState(id);
     const applier = (scope.appliers || []).includes(id) && !(scope.chain || []).includes(id);
     // a failing applier has not applied the revision, and no baseline gate watches it (S1)
@@ -821,12 +857,13 @@ export function settleVerdict(f, scope, rules) {
   }
   for (const [id, s] of st.hrState) {
     if (!(scope.namespaces || []).includes(id.split('/')[0])) continue;
+    if (revert && (scope.own_hr || []).includes(id)) continue;
     if (s.state === 'failing') out.failing_not_settling.push(`HelmRelease ${id}: ${s.why}`);
     else if (s.state === 'progressing') out.unsettled.push(`HelmRelease ${id}: ${s.why}`);
   }
   if (out.unsettled.length) add(`F2 the target is not settled: ${out.unsettled.slice(0, 4).join('; ')}${out.unsettled.length > 4 ? ` (+${out.unsettled.length - 4} more)` : ''}`);
   for (const kind of Object.values(CONTROLLERS)) if (!Array.isArray(f.controllers?.[kind]?.items)) add(`unreadable: ${kind} (settle gate)`);
-  for (const w of scopeControllers(scope, f.ks, f.hr, f.controllers)) {
+  for (const w of revert ? [] : scopeControllers(scope, f.ks, f.hr, f.controllers)) {
     const r = controllerRollout(w, f.controllers);
     if (r.result !== 'pass') add(`F2 ${r.result === 'unreadable' ? 'unreadable: ' : ''}${r.detail}`);
   }
@@ -836,11 +873,13 @@ export function settleVerdict(f, scope, rules) {
   for (const part of clusterWideParts(rules, f.ks, f.hr)) {
     for (const id of part.ks) {
       const k = st.byId.get(id), s = st.ksState(id);
+      if ((scope.own || []).includes(id) && targetRevision(k)) continue;
       if (s.state === 'progressing') out.cluster_wide_unsettled.push(`${part.id}: Kustomization ${id}: ${s.why}`);
       else if (s.state === 'settled' && k.spec?.suspend !== true && st.ofSource(k) && k.status?.lastAppliedRevision !== rev) out.cluster_wide_unsettled.push(`${part.id}: Kustomization ${id}: has not applied ${short(revisionSha(rev))}`);
       else if (s.state === 'failing') out.failing_not_settling.push(`${part.id}: Kustomization ${id}: ${s.why}`);
     }
     for (const id of part.hr) {
+      if (revert && (scope.own_hr || []).includes(id)) continue;
       const s = st.hrState.get(id);
       if (s?.state === 'progressing') out.cluster_wide_unsettled.push(`${part.id}: HelmRelease ${id}: ${s.why}`);
       else if (s?.state === 'failing') out.failing_not_settling.push(`${part.id}: HelmRelease ${id}: ${s.why}`);
@@ -853,7 +892,21 @@ export function settleVerdict(f, scope, rules) {
   return out;
 }
 // The settle gate for one scope, read now (or on facts the caller already read).
-export const settleCheck = ({ repo = REPO, rules, run, scope, facts }) => settleVerdict(facts || readSettleFacts(repo, rules, run), scope, rules);
+export function settleCheck({ repo = REPO, rules, run, scope, facts, revert = null }) {
+  const f = facts || readSettleFacts(repo, rules, run);
+  if (!revert || !scope || scope.unreadable) return settleVerdict(f, scope, rules);
+  // Also check changes Flux already fetched. Only the offender itself may explain
+  // the target's unsettled rollout. Dependencies and cluster-wide parts still settle.
+  const later = readCommitRange(repo, revert.sha, 'main', run, f.cfg.max_unapplied_commits);
+  const other = otherChanges(later, scope, rules);
+  const safe = other.complete && !other.changes.length;
+  const out = settleVerdict(f, scope, rules, safe ? { ...revert, revisions: [revert.parent, revert.sha, ...later.commits.map(c => c.sha)] } : null);
+  if (!safe) {
+    out.settled = false;
+    out.blockers.push(other.complete ? `another change reaches the revert scope: ${other.changes.map(c => short(c.sha)).join(', ')}` : `unreadable: changes since the reverted merge (${other.why})`);
+  }
+  return out;
+}
 // One log line, and what the state keeps.
 export const settleLine = s => (!s.applicable ? `not applicable (${s.why})`
   : s.settled ? `settled (Flux at ${short(revisionSha(s.source_revision))}; nothing unapplied reaches the target; target and cluster-wide parts settled${s.failing_not_settling.length ? `; ${s.failing_not_settling.length} failing, not settling` : ''})`
@@ -928,7 +981,8 @@ export function callMerge({ repo, pr, head, mode, verdict, lockHeld, env }) {
   checkMergeArgv(argv, head);
   const r = spawnSync('gh', argv, { encoding: 'utf8', env, timeout: GH_TIMEOUT_MS, input: '' });
   // exit null = timed out or killed: GitHub may have merged; callers treat it as unknown
-  return { exit: r.status, signal: r.signal || null, detail: r.status === 0 ? null : r.status === null ? `no exit status (${r.signal || r.error?.code || 'killed'})` : publicDetail(r.stderr || r.error?.message), argv: argv.join(' ') };
+  return { exit: r.status, signal: r.signal || null, denied: /\(HTTP (401|403)\)|Resource not accessible by integration/i.test(r.stderr || ''),
+    detail: r.status === 0 ? null : r.status === null ? `no exit status (${r.signal || r.error?.code || 'killed'})` : publicDetail(r.stderr || r.error?.message), argv: argv.join(' ') };
 }
 // What one merge call ended as: merged (verified), failed (a real exit code and the PR
 // still open at that head) or unknown (anything else, which keeps the post-merge hold).
@@ -948,8 +1002,79 @@ export function verifyMerged(repo, pr, head, run) {
 // owed while paused). Pause stops new merges and new lock takes, not this work;
 // suspend: true stops every tick, this work included. NOT BUILT in story 752: it reads
 // nothing and runs nothing, and says so.
-export function owedWork({ mode, paused }) {
-  return { built: false, mode, paused: !!paused, ran: [], note: 'the verifier (story 553) runs in the tick (summary.verify), not under pause, and does not release the post-merge hold; revert (stories 753, 754) of a merge already made is not built; nothing owed was run here' };
+export function owedWork({ mode, paused, revert = null }) {
+  return { built: true, mode, paused: !!paused, revert, ran: revert ? [revert.outcome] : [],
+    note: paused ? 'pause stops the whole tick; work owed while paused is story 754' : revert?.outcome ?? 'the tick handles verification and revert work before selecting an upgrade' };
+}
+
+// A branch name is unique to its original PR. Read again after an interrupted write:
+// an existing PR (even a closed one) or a ref is never replaced.
+export function findRevert({ target, run, rules, recordedPr = null }) {
+  const branch = L.revertBranch(target.pr);
+  let number = recordedPr;
+  if (!number) {
+    const list = L.githubJson(REPO, `pulls?state=all&head=${encodeURIComponent(`${REPO.split('/')[0]}:${branch}`)}&per_page=2`, run);
+    if (!Array.isArray(list) || list.length > 1) return { why: 'cannot establish a unique revert PR for the branch' };
+    if (!list.length) return { branch };
+    number = list[0].number;
+  }
+  if (!Number.isSafeInteger(number) || number < 1) return { why: 'unreadable: the existing revert PR number' };
+  const pull = readPull(REPO, number, run);
+  if (pull?.number !== number) return { why: 'the existing revert PR could not be read' };
+  const evidence = L.revertEvidence(REPO, branch, pull?.head?.sha, run, target);
+  const record = L.classify({ pull, revertEvidence: evidence, author: pull.user?.login, files: [] }, rules);
+  if (record.class !== 'lane-revert') return { why: 'the existing PR is not the exact lane revert' };
+  return { branch, pull, record };
+}
+
+export function openRevert({ mode, target, token, run, env, rules, authorize, spawn = spawnSync }) {
+  let writes = 0;
+  const finish = (outcome, extra = {}) => ({ outcome, writes, ...extra });
+  if (mode !== 'live' || !token?.can_merge) return finish('refused', { why: 'opening a revert requires live mode and the lane write permissions' });
+  const found = findRevert({ target, run, rules });
+  if (found.why) return finish('refused', { why: found.why });
+  if (found.pull) return finish('found', { pull: found.pull });
+  const { branch } = found;
+  const ref = `refs/heads/${branch}`;
+  const refs = L.githubJson(REPO, `git/matching-refs/heads/${branch}`, run);
+  if (!Array.isArray(refs)) return finish('refused', { why: 'unreadable: the revert branch' });
+  const existing = refs.find(r => r.ref === ref);
+  let head = existing?.object?.sha;
+  const post = (path, body) => {
+    const why = pauseRefusal(readPause(rules, run), 'before a revert write') || authorize();
+    if (why) return { why };
+    writes++;
+    const r = spawn('gh', ['api', '--method', 'POST', `repos/${REPO}/${path}`, '--input', '-'],
+      { input: JSON.stringify(body), encoding: 'utf8', env, timeout: 15000 });
+    if (r.status === 0) return { json: parse(r.stdout) };
+    const http = /\(HTTP (\d{3})\)/.exec(String(r.stderr || ''))?.[1];
+    return { why: `revert write stopped at ${path} (${http ? `HTTP ${http}` : 'no successful response'})`, denied: ['401', '403'].includes(http) };
+  };
+  const stopped = (w, why) => finish('write-stopped', { why: w.why || why, denied: w.denied === true });
+  if (existing) {
+    const evidence = L.revertEvidence(REPO, branch, head, run, target);
+    if (!evidence || !L.exactInverse(target, evidence.before, evidence.after)) return finish('refused', { why: 'existing branch is not the exact inverse' });
+  } else {
+    const main = L.githubJson(REPO, 'git/ref/heads/main', run);
+    const parent = L.gitCommit(REPO, main?.object?.sha, run);
+    const base = L.gitTree(REPO, parent?.tree.sha, run);
+    const tree = base && L.inverseEntries(target, base);
+    if (!tree || (parent.sha !== target.sha && !L.onMain(REPO, target.sha, run, parent.sha))) return finish('refused', { why: 'main no longer has the exact files from the original merge, or its tree is unreadable' });
+    const t = post('git/trees', { base_tree: parent.tree.sha, tree });
+    const inverse = L.gitTree(REPO, t.json?.sha, run);
+    if (!inverse || !L.exactInverse(target, base, inverse)) return stopped(t, 'created tree did not prove the exact inverse');
+    const c = post('git/commits', { message: `Revert #${target.pr}\n\nThis reverts commit ${target.sha}.`, tree: t.json.sha, parents: [parent.sha] });
+    head = c.json?.sha;
+    const commit = L.gitCommit(REPO, head, run);
+    if (!commit || commit.parents[0].sha !== parent.sha || commit.tree.sha !== t.json.sha) return stopped(c, 'created commit did not match the checked tree and parent');
+    const b = post('git/refs', { ref, sha: head });
+    if (b.json?.ref !== ref || b.json?.object?.sha !== head) return stopped(b, 'created branch could not be confirmed');
+  }
+  const p = post('pulls', { title: `Revert "${String(target.title).slice(0, 226)}"`, body: `Reverts #${target.pr}\n\nExact inverse of ${target.sha}.`, base: 'main', head: branch, draft: false });
+  if (p.why || !Number.isSafeInteger(p.json?.number)) return stopped(p, 'the revert PR could not be confirmed');
+  const after = findRevert({ target, run, rules });
+  if (!after.pull || after.pull.number !== p.json.number || after.pull.head.sha !== head) return stopped(after, 'created PR could not be confirmed at its expected head');
+  return finish('opened', { pull: after.pull, record: after.record });
 }
 
 // ── PR records and the stalled-check retry (story 549) ─────────────────────────────
@@ -1452,8 +1577,9 @@ export function writePrRecords({ items, cfg, run, env, live, write = ghWrite, st
 // began (its gates are that old). Live mode re-checks both, and the pause, just before
 // the merge call. rereadPause = the wait between mergeability reads (default sleepSync); the
 // re-reads sit in evaluate(), among the fact reads, so the freshness checks measure them.
-export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause }) {
+export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClasses, token, holder, takeAllowed, windowOpen, tickStartedAt, rereadPause, authorizeRevert }) {
   const cfg = lockConfig(rules);
+  const revert = subject?.class === 'lane-revert' ? subject.revert : null;
   const out = { mode, lock: { configmap: `${LOCK.namespace}/${LOCK.name}`, outcome: 'not-taken' }, verdict: null };
   const notRun = why => ({ verdict: 'not-run', why });
   const refusedEarly = why => (subject ? { pr: subject.pr, head: subject.head, class: subject.class, chosen: subject.chosen, mode, verdict: 'refused', pr_refusals: [why], lane_refusals: [], pr_ready: false, merge_call: mode === 'live' ? 'not made (refused)' : 'not reached (dry-run)' } : notRun(why));
@@ -1469,7 +1595,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
   let held = null, take = null;
   if (takeAllowed) {
     const t0 = clock();
-    take = takeLock({ holder, purpose: subject ? `${mode === 'live' ? 'merge step' : 'dry-run exercise'}: #${subject.pr} ${short(subject.head)}` : `${mode} exercise: no candidate`, mode, pr: subject?.pr, head: subject?.head, now: t0, leaseSeconds: cfg.lease_seconds, run, env });
+    take = takeLock({ holder, purpose: subject ? `${mode === 'live' ? 'merge step' : 'dry-run exercise'}: #${subject.pr} ${short(subject.head)}` : `${mode} exercise: no candidate`, mode, pr: subject?.pr, head: subject?.head, now: t0, leaseSeconds: cfg.lease_seconds, run, env, revert });
     out.lock.before = { state: take.before.state, holder: take.before.holder || null, expires_at: take.before.expires_at || null };
     if (take.taken) { held = take.held; out.lock = { ...out.lock, outcome: 'taken', holder, taken_at: held.data.taken_at, expires_at: held.data.expires_at, ...(take.before.state === 'expired' ? { took_over_from: take.before.holder, took_over_phase: take.before.phase || null } : {}) }; }
     else out.lock.why = take.why;
@@ -1480,13 +1606,13 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
   }
   try {
     if (!subject) { out.verdict = notRun('no lane-A candidate this tick'); return out; }
-    const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause });
+    const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause, revert });
     const prRef = [...(held ? [] : [out.lock.why || 'no change lock held']), ...ev.refusals];
-    const laneRef = laneRefusals({ klass: subject.class, liveClasses, token });
+    const laneRef = laneRefusals({ klass: subject.class, liveClasses, token, revert });
     if (!subject.chosen) laneRef.unshift('not chosen by the tick: it has gate blockers (records[].gates.blockers)');
     // the settle gate (story 551), facts about the subject's target, read afresh under the
     // lock in both modes; and F4, no shepherd Job that can merge running
-    const settle = settleCheck({ rules, run, scope: subject.scope ?? null });
+    const settle = settleCheck({ rules, run, scope: subject.scope ?? null, revert });
     laneRef.push(...settle.blockers.map(b => `settle gate: ${b}`));
     out.settle = settleBrief(settle);
     const jobs0 = readMergingJobs(run);
@@ -1500,7 +1626,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     // is older than its limit at the call): the settle gate again (another actor may have
     // merged while the step read the PR), then the lease, the window and the age of the
     // tick's gates, then the pause, the merging write, F4, and the call
-    const s1 = settleCheck({ rules, run, scope: subject.scope ?? null });
+    const s1 = settleCheck({ rules, run, scope: subject.scope ?? null, revert });
     v.lane_refusals.push(...s1.blockers.map(b => `settle gate at the merge call: ${b}`));
     v.settle_at_merge_call = settleBrief(s1);
     const t = clock();
@@ -1526,12 +1652,24 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
       v.lane_refusals.push(`F4 at the merge call: ${jobs1.why}; yielded-to-shepherd, the next tick tries again`);
       v.merge_call = 'not made (yielded)'; out.verdict = v; return out;
     }
+    if (revert) {
+      const why = authorizeRevert ? authorizeRevert() : 'no regression claim check for the revert';
+      if (why) v.lane_refusals.push(why);
+      v.pr_refusals.push(...revertCheckRefusals(REPO, subject.head, rules, clock(), run));
+      if (clock() - tickStartedAt > cfg.max_gate_age_seconds * 1000 || windowOpen(clock()).open !== true) {
+        v.lane_refusals.push('the revert preflight passed its time bound at the merge call');
+      }
+      if (v.pr_refusals.length || v.lane_refusals.length) {
+        v.merge_call = 'not made (refused)'; out.verdict = v; return out;
+      }
+    }
     // from here, whatever happens next, the lock keeps the post-merge lease (S4: set only now)
     held.merged = true;
     const call = callMerge({ repo: REPO, pr: subject.pr, head: subject.head, mode, verdict: { ok: v.pr_refusals.length === 0 && v.lane_refusals.length === 0, pr: v.pr, head: v.head }, lockHeld: true, env });
     const after = verifyMerged(REPO, subject.pr, subject.head, run);
     v.merge_call = call.argv + (call.exit === 0 ? ' (exit 0)' : ` (exit ${call.exit}: ${call.detail})`);
     v.merged = after;
+    if (revert && call.denied) v.merge_denied = true;
     v.verdict = mergeOutcome(call, after);
     if (v.verdict === 'merge-failed') held.merged = false; // a real failure with the PR still open: release
     out.verdict = v;

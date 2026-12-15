@@ -37,6 +37,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runRevertFixtures } from './fixtures/night-revert.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -50,6 +51,7 @@ const NOW = Date.parse('2026-11-11T16:00:00Z');
 let fails = 0, passes = 0;
 const ok = (cond, name, detail = '') => { if (cond) passes++; else { fails++; console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`); } };
 const has = (list, re) => (list || []).some(x => re.test(x));
+passes += await runRevertFixtures();
 
 // ── 1. the PR preflight (pure) ─────────────────────────────────────────────────
 const view = (f = v => v) => f(structuredClone(fx.view));
@@ -243,8 +245,8 @@ const evalSeq = (views, w = {}) => { const s = seqReader(views, w), p = pauser()
   const src = readFileSync(join(RES, 'night-merge.mjs'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
   const count = re => (src.match(re) || []).length;
   ok(count(/(?<!function )\breadMergeView\(/g) === 2 && /function readMergeViewAnswered\([^)]*\{ rereadPause = sleepSync \} = \{\}\)/.test(src), 'readMergeView() is called only by readMergeViewAnswered() (twice: the first read and each re-read); the default pause is sleepSync', String(count(/(?<!function )\breadMergeView\(/g)));
-  ok(count(/(?<!function )\breadMergeViewAnswered\(/g) === 1 && /export function evaluate\(\{[^}]*rereadPause \}\) \{\n\s*const r = readMergeViewAnswered\(repo, pr, run, \{ rereadPause \}\);/.test(src), 'evaluate() is the one caller of readMergeViewAnswered(), with the injected pause');
-  ok(count(/(?<!function )\bevaluate\(\{[^}]*\brereadPause \}\)/g) === 2 && count(/(?<!function )\bevaluate\(\{/g) === 2, 'both callers of evaluate() (the lane step, the hand run) pass the pause through');
+  ok(count(/(?<!function )\breadMergeViewAnswered\(/g) === 1 && /export function evaluate\(\{[^}]*rereadPause, revert = null \}\) \{\n\s*const r = readMergeViewAnswered\(repo, pr, run, \{ rereadPause \}\);/.test(src), 'evaluate() is the one caller of readMergeViewAnswered(), with the injected pause');
+  ok(count(/(?<!function )\bevaluate\(\{[^}]*\brereadPause(?:, revert)? \}\)/g) === 2 && count(/(?<!function )\bevaluate\(\{/g) === 2, 'both callers of evaluate() (the lane step, the hand run) pass the pause through');
   ok(count(/Atomics\.wait\(/g) === 1 && !/\bsetTimeout\(|\bsetInterval\(|\bsleep\s+\d|execSync\(['"]sleep/.test(src) && count(/\brereadPause\(ms\)/g) === 1, 'night-merge.mjs has one wait, the pause between mergeability reads (no other sleep or timer)');
 }
 
@@ -1038,9 +1040,9 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
     const i = k => body.indexOf(k);
     const live0 = i("if (mode !== 'live') {");
     const s1 = body.indexOf('settleCheck(', live0), fresh = i('const left = Date.parse(held.data.expires_at) - t;'), pz = i("pauseRefusal(readPause(rules, run), 'just before the merge call')"), bm = i('const begin = beginMerge('), f4 = body.indexOf('readMergingJobs(run)', bm), cm = i('callMerge({');
-    ok(i('settleCheck({ rules, run, scope: subject.scope ?? null });\n    laneRef.push') > 0 && i('settleCheck({ rules, run, scope: subject.scope ?? null });\n    laneRef.push') < live0 && i('const jobs0 = readMergingJobs(run);') < live0, 'night-merge.mjs: the step reads the settle facts and F4 before its dry-run return');
+    ok(i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') > 0 && i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') < live0 && i('const jobs0 = readMergingJobs(run);') < live0, 'night-merge.mjs: the step reads the settle facts and F4 before its dry-run return');
     ok(s1 > live0 && s1 < fresh && fresh < pz && pz < bm && bm < f4 && f4 < cm, 'R5 and R1: at the call, the fact reads, then the freshness checks, then the pause, the merging write, F4, and the merge call', JSON.stringify({ s1, fresh, pz, bm, f4, cm }));
-    const ev0 = i('const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause });');
+    const ev0 = i('const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause, revert });');
     ok(ev0 > 0 && ev0 < live0 && ev0 < fresh && body.indexOf('evaluate(', ev0 + 'const ev = evaluate('.length) < 0, 'story 773: the one evaluate() (and so every mergeability re-read) is among the fact reads, before the dry-run return and the freshness checks; no second PR view read before the call', JSON.stringify({ ev0, live0, fresh }));
   }
   // F4: a shepherd Job running at the step read

@@ -38,9 +38,108 @@ import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rememberedReverted } from './record-format.mjs';
 
-export const LANES = ['EXCLUDED', 'LANE-B-OWNER', 'LANE-B-AGENT', 'BLOCKED', 'LANE-A'];
+export const LANES = ['EXCLUDED', 'LANE-B-OWNER', 'LANE-B-AGENT', 'BLOCKED', 'LANE-A', 'lane-revert'];
 const RANK = Object.fromEntries(LANES.map((l, i) => [l, i]));
+
+const GIT_SHA = /^[0-9a-f]{40}$/;
+const REVERT_BRANCH = /^night\/revert-([1-9]\d*)$/;
+export const revertBranch = pr => `night/revert-${pr}`;
+
+export function githubJson(repo, path, run) {
+  try { return JSON.parse(run('gh', ['api', `repos/${repo}/${path}`], { allowFail: true, timeoutMs: 15000 })); } catch { return null; }
+}
+
+export function gitCommit(repo, sha, run) {
+  if (!GIT_SHA.test(sha || '')) return null;
+  const c = githubJson(repo, `git/commits/${sha}`, run);
+  return c?.sha === sha && GIT_SHA.test(c.tree?.sha || '') && c.parents?.length === 1 && GIT_SHA.test(c.parents[0]?.sha || '') ? c : null;
+}
+
+export function gitTree(repo, sha, run) {
+  if (!GIT_SHA.test(sha || '')) return null;
+  const t = githubJson(repo, `git/trees/${sha}?recursive=1`, run);
+  if (t?.sha !== sha || t.truncated !== false || !Array.isArray(t.tree)) return null;
+  const entries = new Map();
+  for (const { path, mode, type, sha: oid } of t.tree) {
+    if (type === 'tree' && mode === '040000') continue;
+    if (!path || entries.has(path) || !GIT_SHA.test(oid || '') ||
+      !((type === 'blob' && ['100644', '100755', '120000'].includes(mode)) || (type === 'commit' && mode === '160000'))) return null;
+    entries.set(path, { path, mode, type, sha: oid });
+  }
+  return entries;
+}
+
+const sameEntry = (a, b) => a?.sha === b?.sha && a?.mode === b?.mode && a?.type === b?.type;
+export function treeChanges(before, after) {
+  return [...new Set([...before.keys(), ...after.keys()])].sort()
+    .filter(path => !sameEntry(before.get(path), after.get(path)))
+    .map(path => ({ path, before: before.get(path), after: after.get(path) }));
+}
+
+export function onMain(repo, sha, run, head = 'main') {
+  if (!GIT_SHA.test(sha || '')) return false;
+  if (head !== 'main' && !GIT_SHA.test(head || '')) return false;
+  const c = githubJson(repo, `compare/${sha}...${head}?per_page=1`, run);
+  return c?.base_commit?.sha === sha && c.behind_by === 0 && ['ahead', 'identical'].includes(c.status);
+}
+
+export function revertTarget(repo, pr, run) {
+  if (!Number.isSafeInteger(pr) || pr < 1) return null;
+  const p = githubJson(repo, `pulls/${pr}`, run);
+  const sha = p?.merge_commit_sha;
+  if (p?.number !== pr || p.merged !== true || p.base?.ref !== 'main' || p.base.repo?.full_name !== repo ||
+    !onMain(repo, sha, run)) return null;
+  const merge = gitCommit(repo, sha, run);
+  const parent = gitCommit(repo, merge?.parents[0]?.sha, run);
+  if (!parent) return null;
+  const before = gitTree(repo, parent.tree.sha, run), after = gitTree(repo, merge.tree.sha, run);
+  if (!before || !after) return null;
+  const changes = treeChanges(before, after);
+  if (!changes.length) return null;
+  return { pr, sha, parent: parent.sha, paths: changes.map(c => c.path), changes, title: p.title };
+}
+
+export function inverseEntries(target, base) {
+  if (!target.changes.every(c => sameEntry(c.after, base.get(c.path)))) return null;
+  return target.changes.map(c => c.before || { ...c.after, sha: null });
+}
+
+export function exactInverse(target, before, after) {
+  const diff = treeChanges(before, after);
+  return diff.length === target.changes.length && diff.every((c, i) => {
+    const t = target.changes[i];
+    return t.path === c.path && sameEntry(t.after, c.before) && sameEntry(t.before, c.after);
+  });
+}
+
+export const revertScope = (files, rules) => {
+  const ce = clusterEffect(files, rules);
+  return { cluster_effect: ce.effect, targets: ce.targets };
+};
+
+export function revertEvidence(repo, branch, head, run, target = null) {
+  const match = REVERT_BRANCH.exec(branch || '');
+  if (!match) return null;
+  const pr = Number(match[1]);
+  target ??= revertTarget(repo, pr, run);
+  if (target?.pr !== pr) return null;
+  const commit = gitCommit(repo, head, run);
+  const parent = gitCommit(repo, commit?.parents[0]?.sha, run);
+  if (!parent || !onMain(repo, parent.sha, run) || (parent.sha !== target.sha && !onMain(repo, target.sha, run, parent.sha))) return null;
+  const before = gitTree(repo, parent.tree.sha, run), after = gitTree(repo, commit.tree.sha, run);
+  return before && after ? { repo, head, target, before, after } : null;
+}
+
+export function laneRevert(pull, rules, evidence) {
+  const bot = rules.night?.pr_record?.author;
+  if (!bot || !evidence || pull?.user?.login !== bot.login || pull.user.type !== bot.type ||
+    pull.head?.ref !== revertBranch(evidence.target.pr) || pull.head.sha !== evidence.head ||
+    pull.head.repo?.full_name !== evidence.repo || pull.base?.ref !== 'main' || pull.base.repo?.full_name !== evidence.repo ||
+    pull.commits !== 1 || !exactInverse(evidence.target, evidence.before, evidence.after)) return null;
+  return evidence.target;
+}
 
 // ── globs (GitHub path-filter / minimatch subset: **, *, ?, {a,b}) ─────────────────
 const globCache = new Map();
@@ -426,6 +525,10 @@ export function classify(facts, rules, opts = {}) {
   const files = facts.files || [];
   const head7 = String(facts.head_sha || '').slice(0, 7);
   const types = updateTypes(facts);
+  const revert = laneRevert(facts.pull, rules, facts.revertEvidence);
+  if (revert) return { schema: 'haynes.upgrade-lane/v1', pr: facts.pull.number, head: facts.pull.head.sha,
+    lane: 'lane-revert', class: 'lane-revert', reason: `exact inverse of #${revert.pr} (${revert.sha})`,
+    title: facts.pull.title, update_type: 'revert', rules: [], checks: {}, files: revert.paths, ...revertScope(revert.paths, rules) };
 
   if (!rules.renovate_pr_authors.includes(facts.author)) add('EXCLUDED', 'not-renovate', `PR author ${facts.author} is not Renovate`);
   if (!/^[0-9a-f]{40}$/.test(facts.head_sha || '')) add('BLOCKED', 'facts-incomplete', 'head SHA unavailable');
@@ -510,6 +613,8 @@ export function classify(facts, rules, opts = {}) {
   // (2026-11-10: the upgrade-shepherd pin waited 55 minutes for the next push).
   const waitImages = ce.own_images.filter(id => { const o = rules.own_images.find(x => x.id === id); return o?.cluster_effect === 'delayed' && o.pin_automerge === true; });
   const wait = waitImages.length && rules.own_image_pin_wait ? { waits_for: rules.own_image_pin_wait.waits_for, images: waitImages, verified_when: rules.own_image_pin_wait.verified_when } : null;
+  const memory = lane === 'EXCLUDED' ? [] : (facts.packages || []).flatMap(p => p.to ? rememberedReverted(opts.historyItems, p.name, p.to) : []);
+  const rollbackBlock = memory.some(x => x.why !== 'revert-failed') ? 'reverted' : memory.length ? 'revert-failed' : null;
   return {
     schema: 'haynes.upgrade-lane/v1',
     pr: facts.number,
@@ -524,7 +629,7 @@ export function classify(facts, rules, opts = {}) {
     package: pk.name ?? null, from: pk.from ?? null, to: pk.to ?? null,
     packages: facts.packages || [],
     update_type: types.join('+') || 'unknown',
-    lane, class: cls, reason,
+    lane: rollbackBlock ? 'BLOCKED' : lane, class: rollbackBlock || cls, reason: rollbackBlock || reason,
     rules: ruleIds,
     findings: findings.map(f => `${f.lane}/${f.class}: ${f.reason}`),
     checks: ev,
@@ -661,6 +766,7 @@ export function gatherFacts(repo, number, run = runReadOnly) {
     try { diff = run('gh', ['api', '-H', 'Accept: application/vnd.github.diff', `repos/${repo}/commits/${v.headRefOid}`], { allowFail: true }); } catch { diff = null; }
     fp = patchFingerprint(diff);
   }
+  const pull = REVERT_BRANCH.test(v.headRefName || '') ? githubJson(repo, `pulls/${number}`, run) : null;
   return {
     number: v.number,
     head_sha: v.headRefOid,
@@ -682,6 +788,7 @@ export function gatherFacts(repo, number, run = runReadOnly) {
     // story 549: the comments that carry the record marker, and Renovate's retry box
     record_comments: recordComments(comments),
     retry_box: retryBox(v.body).state,
+    ...(pull ? { pull, revertEvidence: revertEvidence(repo, v.headRefName, v.headRefOid, run) } : {}),
   };
 }
 

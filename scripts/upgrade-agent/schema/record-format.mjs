@@ -426,7 +426,8 @@ export function fit(schema, value) {
 // is open), reverted_unverified (the revert merged; recovery not verified, where every
 // revert the history records today stays), reverted (recovery verified), or ever-reverted
 // (the version was merged again after its revert; ever_reverted on a history item, or an
-// attempt with result reverted). A version never reverted returns nothing.
+// attempt with result reverted). A failed rollback awaiting human resolution also
+// protects the affected version while the rest of the queue can continue.
 export const REVERT_MEMORY = Object.freeze(['failed', 'reverting', 'reverted_unverified', 'reverted']);
 export function rememberedReverted(items, name, version) {
   const out = [];
@@ -435,8 +436,8 @@ export function rememberedReverted(items, name, version) {
       ? it.item.packages.some(p => p.name === name && (p.to ?? null) === (version ?? null))
       : it?.item?.name === name && (it?.available?.version ?? null) === (version ?? null);
     if (!same) continue;
-    const ever = it.ever_reverted === true || (it.attempts || []).some(a => a?.result === 'reverted');
-    const why = REVERT_MEMORY.includes(it.state) ? it.state : ever ? 'ever-reverted' : null;
+    const ever = it.ever_reverted ?? (it.attempts || []).some(a => a?.result === 'reverted' && !a.drill);
+    const why = REVERT_MEMORY.includes(it.state) ? it.state : ever ? 'ever-reverted' : it.revert_failed ? 'revert-failed' : null;
     if (why) out.push({ item: it, why });
   }
   return out;

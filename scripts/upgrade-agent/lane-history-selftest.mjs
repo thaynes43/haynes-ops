@@ -84,7 +84,8 @@ ok(cfg.max_pr_reads_per_tick > 0 && cfg.time_budget_seconds < 600 && cfg.max_mir
   ok(!/['"](gh|git|flux|curl|helm)['"]\s*,\s*\[[^\]]*['"](merge|comment|edit|close|POST|PATCH|PUT|DELETE)['"]/.test(src) && !/ghWrite|callMerge|writePrRecords/.test(src) && /tryRun\(run, 'gh'/.test(src), 'static: GitHub is only read, through the runner; nothing here writes to GitHub or merges');
   ok((src.match(/\bfetch\s*\(/g) || []).length === 0, 'static: no fetch');
   const night = strip(readFileSync(join(RES, 'run-night.mjs'), 'utf8'));
-  ok(!/import \* as H from/.test(night) && /try \{\s*H = await import\('\.\/upgrade-history\.mjs'\);\s*hist = H\.historyPhase\(/.test(night), 'static (L5): run-night.mjs loads the history module inside the guarded step, so a module that does not load stops only the history');
+  ok(!/import \* as H from/.test(night) && /try \{\s*H = await import\('\.\/upgrade-history\.mjs'\);/.test(night)
+    && /try \{\s*hist = H\.historyPhase\(/.test(night), 'static (L5): the history read and write are separately guarded; an unreadable history holds live selection');
   ok(night.indexOf('H.historyPhase(') > night.indexOf('M.laneMergeStep(') && night.indexOf('H.historyPhase(') < night.indexOf('M.writePrRecords(') && night.lastIndexOf('M.writePrRecords(') > night.indexOf('summary.pr_records = '), 'static (L3): the history runs after the merge step; the terminal mirrors are written after the open-PR records');
   const bad = [[{ ...H.historyManifest(H.emptyDoc(), '5'), metadata: { name: 'upgrade-lane-state', namespace: 'upgrade-agent', resourceVersion: '5' } }, H.MANAGER, 'another ConfigMap'],
     [H.historyManifest(H.emptyDoc(), null), H.MANAGER, 'data without a resourceVersion'], [H.historyManifest(H.emptyDoc(), '5'), 'upgrade-night', 'the tick\'s field manager'],

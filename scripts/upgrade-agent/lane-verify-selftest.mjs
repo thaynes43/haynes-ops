@@ -167,16 +167,53 @@ const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn
   const kz = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/kustomization.yaml'), 'utf8');
   ok(/\n\s+- resources\/night-verify\.mjs\n/.test(kz), 'the scripts ConfigMap (upgrade-shepherd-scripts) carries night-verify.mjs');
   const night = strip(readFileSync(join(RES, 'run-night.mjs'), 'utf8'));
-  ok((night.match(/V\.verifyPhase\(/g) || []).length === 1 && night.indexOf('V.verifyPhase(') > night.indexOf('M.laneMergeStep(') && night.indexOf('V.verifyPhase(') < night.indexOf('H.historyPhase('), 'run-night.mjs: one verify phase, after the merge step and before the history');
-  // story 554: the verifier's records reach the claims step and the morning summary (both read
-  // only in practice), never the history
-  const recUses = night.split('\n').filter(l => /ver\.records/.test(l));
-  ok(/verifyEvents: ver\.events \|\| \[\]/.test(night) && recUses.length === 2 && /Object\.values\(ver\.records \|\| \{\}\)\.filter\(r => r\?\.verdict === 'failed'/.test(recUses[0]) && /const verifyItems = ver\.records \?\?/.test(recUses[1])
-    && !/historyPhase\(\{[^}]*ver\.records/.test(night), 'run-night.mjs: hands the history only the phase\'s events (never practice records); the records go only to the claims step and the morning summary (story 554)', recUses.join(' | ').slice(0, 300));
+  ok((night.match(/V\.verifyPhase\(/g) || []).length === 1 && night.indexOf('V.verifyPhase(') < night.indexOf('rollback = revertPhase(')
+    && night.indexOf('rollback = revertPhase(') < night.indexOf('M.laneMergeStep(') && night.indexOf('M.laneMergeStep(') < night.indexOf('H.historyPhase('),
+  'run-night.mjs: one verify phase, then revert work, then ordinary selection, then history');
+  ok(/const verifyEvents = MODE === 'live' \? \[\.\.\.\(ver\.events \|\| \[\]\), \.\.\.revertEvents\] : \[\]/.test(night)
+    && !/historyPhase\(\{[^}]*ver\.records/.test(night), 'run-night.mjs: sends only live verifier and revert events to history');
   ok(/await import\('\.\/night-verify\.mjs'\)/.test(night) && /catch \(e\) \{ ver = \{ summary: \{ error:/.test(night), 'run-night.mjs: loads the verifier inside a guarded step; a failure is recorded, not thrown');
   ok(/if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ writeLaneState\(verifyManifest\([^;]*VERIFY_MANAGER\); \}\s*catch \(e\) \{ log\(/.test(night) && !/stateManifest\(\{[^)]*verify/.test(night), 'run-night.mjs (L3): the memory is written only under its own manager, never in the tick\'s apply or its error record');
   const hist = strip(readFileSync(join(RES, 'upgrade-history.mjs'), 'utf8'));
   ok(/s\.item\.attempts\.at\(-1\)\?\.actor\?\.kind !== 'lane'/.test(hist), 'upgrade-history.mjs: refuses a verifier event unless the lane made the item\'s current attempt');
+}
+
+// OP753: run the real verifier through the same apply, image, rollout and soak
+// checks with the old version expected and the revert squash as its revision.
+{
+  const pr = 4870, revertSha = '9'.repeat(40), cfg = { write_history_events: true };
+  const doc = V.docOf(views([pr]), { repo: REPO, rules, at: iso(T1), actor: { kind: 'lane', login: null } });
+  const candidate = V.candidatesOf(doc, { practice: false }).list[0];
+  const d = doc.items[candidate.id], from = d.from;
+  const base = { item_id: candidate.id, at: iso(T1 - 60000), actor: { kind: 'lane' }, recorded_by: 'lane',
+    attempt: candidate.attempt, carrier: { repo: REPO, pr }, reason: 'isolated recovery fixture' };
+  const recoveryDoc = planWith(doc, [
+    H.makeEvent({ ...base, type: 'verification-failed', from: 'merged_unverified', to: 'failed', class: 'wrong-image' }),
+    H.makeEvent({ ...base, type: 'revert-opened', from: 'failed', to: 'reverting', evidence: { revert_pr: 6000 } }),
+    H.makeEvent({ ...base, type: 'revert-merged', from: 'reverting', to: 'reverted_unverified',
+      evidence: { revert_pr: 6000, revert_commit: revertSha } }),
+  ], iso(T1)).doc;
+  const w = world();
+  const revision = `main@sha1:${revertSha}`;
+  w.source.status.artifact.revision = revision;
+  w.extraCommits = [{ sha: revertSha, at: base.at, subject: 'revert', pr: 6000,
+    files: fx.range.commits.find(c => c.pr === pr).files }];
+  for (const k of w.ks.items) { k.status.lastAppliedRevision = revision; k.status.lastAttemptedRevision = revision; }
+  const wrong = structuredClone(w);
+  for (const pod of podsIn(w, 'ai', 'piper-')) {
+    for (const c of [...(pod.spec.containers || []), ...(pod.status.containerStatuses || [])]) {
+      if (typeof c.image === 'string') c.image = c.image.replace(d.to, from);
+    }
+  }
+  const q = await twice(w, { prs: [pr], doc: recoveryDoc, cfg });
+  const recovered = q.b.rec(pr);
+  ok(q.a.events.length === 0 && factOf(q.a.rec(pr), 'stable').result === 'waiting' &&
+    q.b.events[0]?.type === 'recovery-verified' && q.b.events[0]?.evidence.revert_commit === revertSha &&
+    recovered.to === from && /2\.5\.2/.test(factOf(recovered, 'image').detail),
+  'OP753 recovery uses the revert revision, previous image and a fresh stable soak', JSON.stringify(recovered));
+  const wrongRecovery = (await twice(wrong, { prs: [pr], doc: recoveryDoc, cfg })).b;
+  ok(!wrongRecovery.events.some(e => e.type === 'recovery-verified') && factOf(wrongRecovery.rec(pr), 'image').result !== 'pass',
+    'OP753 recovery cannot pass while the newer image remains installed', wrongRecovery.rec(pr)?.why);
 }
 
 // ── 2. the real night of 2026-11-13 ──────────────────────────────────────────────
