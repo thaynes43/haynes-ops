@@ -470,6 +470,10 @@ func TestCostBounds(t *testing.T) {
 		}
 		return obj{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": obj{"name": name}, "rules": rules}
 	}
+	labelled := func(r obj) obj {
+		r["metadata"].(obj)["labels"] = obj{"kubernetes.io/bootstrapping": "rbac-defaults"}
+		return r
+	}
 	concentrated := func(name string) obj {
 		r := rbacRole(name, 2, 0, 0, true)
 		r["rules"].([]any)[0] = rbacRole(name, 1, 16, 2030, false)["rules"].([]any)[0]
@@ -489,13 +493,14 @@ func TestCostBounds(t *testing.T) {
 		{name: "rbac 257 rules", gvr: roles, kind: "ClusterRole",
 			old: rbacRole("b4", 1, 1, 1, false), new: rbacRole("b4", 257, 1, 1, false),
 			allow: false, why: "guard", msg: "Refused"},
-		{name: "aggregation controller past the bounds", gvr: roles, kind: "ClusterRole",
-			old: rbacRole("admin-like", 300, 4, 4, false), new: rbacRole("admin-like", 301, 4, 4, false),
+		{name: "bootstrapping aggregate past the bounds", gvr: roles, kind: "ClusterRole",
+			old: labelled(rbacRole("admin-like", 300, 4, 4, false)), new: labelled(rbacRole("admin-like", 301, 4, 4, false)),
 			actor: "system:serviceaccount:kube-system:clusterrole-aggregation-controller",
-			allow: true, why: "aggregation copies already-checked rules; bounding it would silently stop admin/edit/view aggregating"},
-		{name: "anyone else past the bounds", gvr: roles, kind: "ClusterRole",
-			old: rbacRole("admin-like2", 300, 4, 4, false), new: rbacRole("admin-like2", 301, 4, 4, false),
-			allow: false, why: "guard", msg: "Refused"},
+			allow: true, why: "rbac-legit waives both checks for it already; the bound must not stop admin/edit/view aggregating"},
+		{name: "aggregation controller padding an ordinary role", gvr: roles, kind: "ClusterRole",
+			old: rbacRole("padded", 1, 1, 1, false), new: rbacRole("padded", 257, 1, 1, true),
+			actor: "system:serviceaccount:kube-system:clusterrole-aggregation-controller",
+			allow: false, why: "the exemption follows the object's waivers, not the actor", msg: "Refused"},
 		{name: "rbac 2049 verbs and resources", gvr: roles, kind: "ClusterRole",
 			old: rbacRole("b5", 1, 1, 1, false), new: rbacRole("b5", 1, 1, 2048, false),
 			allow: false, why: "guard", msg: "Refused"},

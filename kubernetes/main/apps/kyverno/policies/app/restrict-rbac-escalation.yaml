@@ -108,14 +108,15 @@ spec:
               ('*' in verbs && '*' in resources) ||
               verbs.exists(v, v in ['escalate', 'bind', 'impersonate'])))))
   validations:
-    # The clusterrole-aggregation-controller only copies rules from source ClusterRoles,
-    # each of which this policy checked within its bounds. Bounding its own writes would
-    # silently stop admin/edit/view (rbac-legit grants tokens, it is not a full exemption)
-    # from aggregating once they outgrow the bounds, so its writes skip this guard; past the
-    # bounds the checks below are skipped for it too (OP1244 review).
+    # An object that already holds both waivers (rbac-legit: admin/edit/view and the other
+    # bootstrapping roles, which kube-controller-manager aggregates and which grow with every
+    # CRD) skips the bound: the checks below waive it anyway, so nothing new is granted, and
+    # aggregation keeps working once those roles outgrow the bound. Keyed on the object, not
+    # the actor: an actor exemption would let anyone acting as the aggregation controller
+    # pad a role past the bound to skip every check (OP1244 review).
     - expression: >-
         variables.withinBounds ||
-        request.?userInfo.?username.orValue('') == 'system:serviceaccount:kube-system:clusterrole-aggregation-controller'
+        ('no-privileged-role-binding' in variables.tokens && 'no-wildcard-or-escalate-role' in variables.tokens)
       message: >-
         Refused: the object exceeds the sizes the RBAC check can evaluate (more than 256
         rules or 2048 verbs and resources in all; or a verb over 32, a resource over 128 or a
