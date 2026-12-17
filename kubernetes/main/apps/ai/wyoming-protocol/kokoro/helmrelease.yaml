@@ -48,7 +48,7 @@ spec:
             # digest and piper stays deployed as the fallback TTS engine.
             image:
               repository: ghcr.io/flight777/kokoro-wyoming-ml
-              tag: latest@sha256:46418df6e485de71f7177a61bab931fa8ad9d67c901fc13ba2534b5c19017e6c
+              tag: latest@sha256:38c140b5e3f7fc79dbce2ed8765c0228fa3f96ef7e8250bea36d8a8f68f26cda
             env:
               TZ: America/New_York
               # The image defaults to a Mandarin voice (it exists for a
