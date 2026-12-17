@@ -327,7 +327,7 @@ spec:
           app:
             image:
               repository: docker.io/library/memcached
-              tag: 1.6-alpine@sha256:2ea8616228211d0f4aec2f9be227c81234b443fc5bc56de7ad0c40b0e63342e4
+              tag: 1.6-alpine@sha256:6cddaa7796e9322de7ca2778b48ed7878c51b6514acaa68773f3282a75c76f32
             args:
             - -m
             - '64'
