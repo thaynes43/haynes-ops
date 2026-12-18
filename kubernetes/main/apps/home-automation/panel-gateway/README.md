@@ -14,27 +14,29 @@ No client receives it. Gateway policy declares zero actions and subscribes
 to the entities for active views. HA permissions can exceed that policy.
 Rotation affects both consumers. Reloader watches the gateway inputs.
 
-## Direct access from reserved displays
+## Direct access on the main home LAN
 
-Tom chose permanent IP admission for the read-only pilot under OP1125.
-The isolated private Flux configuration supplies three exact address
-mappings, one for each wall display and one for the Windows test PC.
-The other mount exposes only the bindings. This deployment ignores previous
-tokens. The root opens Home with no activation, cookie or time limit.
+On 18 December 2026 Tom approved read-only access from any client on the
+main home LAN (OP1303). Anyone on that network can view the dashboard,
+including calendar entries and door states. Home opens without registration,
+cookies or an activation code. Keep controls disabled under this policy.
 
-Keep the internal Traefik pods as the only callers, with the proxy replacing
-untrusted forwarding headers and Cilium preserving source addresses. Both
-HTTP and WebSocket admission require a single listed IPv4 address. The
-WebSocket also requires the expected browser origin. Do not expose the
-Service, trust arbitrary forwarded headers, allow a subnet or list a shared
-proxy. A reservation is not proof of device ownership. Remove its address
-and roll the gateway before releasing or reassigning a display reservation.
+The encrypted address map covers the client addresses on that one IPv4
+network. It excludes the router, network and broadcast addresses. Each
+address has a distinct ID. The two displays and the Windows test PC keep
+their original IDs. IDs follow addresses, so they cannot identify people.
+If the home network changes, regenerate the map and recheck both boundaries.
 
-The monitors check the client version, HTTP 403 for an unlisted address,
-and authenticated upstream availability. Verify actual display access
-from the reserved network path at physical handoff. Reverting this change
-restores the previous image and token-only access. Keep reservations
-until Tom authorizes their release.
+Only internal Traefik pods may call the gateway. Keep Cilium source address
+preservation and Traefik replacement of untrusted forwarding headers.
+HTTP and WebSocket admission both require one exact listed address. The
+WebSocket also requires the configured origin. Keep shared proxies, other
+networks and public ingress excluded.
+
+The monitors check the client version, HTTP 403 for an unlisted address
+and authenticated upstream availability. Test a home browser separately.
+To restore the three-client policy, revert the address map and verify that
+the gateway reloads it.
 
 ## Checks and rollback
 
