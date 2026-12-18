@@ -58,7 +58,7 @@ def kubectl():
         elif name == "upgrade-work-orders":
             assert rest[2:] == ["-o", "json"]
             print(ORDERS.read_text())
-        elif name == "upgrade-lane-state":
+        elif name in ("upgrade-lane-state", "upgrade-remediation-state"):
             assert rest[2:] == ["-o", "json", "--request-timeout=10s"]
             emit({"data": {}})
         else:
@@ -109,8 +109,9 @@ def diagnose():
     # Record only identity and fixture measurements, never the prompt/report.
     event("diagnosis", storm=storm, labels=alert["labels"],
           startsAt=alert["startsAt"],
-          restarts=alert["annotations"].get("fixture_restart_count"))
-    emit({"result": "ACTION: investigate | CAUSE: fixture | FIX: fixture"})
+          restarts=alert["annotations"].get("fixture_restart_count"),
+          now=int(os.environ["REPLAY_NOW"]))
+    emit({"result": f"ACTION: {os.environ['REPLAY_ACTION']} | CAUSE: fixture | FIX: fixture"})
 
 
 def main():

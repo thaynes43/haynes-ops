@@ -2,8 +2,9 @@
 # alert-responder — Track-B1 of the 2026-07-06 agent-ops plan: ENRICH, DON'T ACT.
 #
 # Every RESPONDER_INTERVAL the CronJob polls Alertmanager for active critical alerts.
-# For a NEW alert incident (fingerprint+startsAt never handled) it summons a READ-ONLY
-# Claude Code diagnosis — kubectl get/describe, flux get, PromQL/LogQL via the two
+# For a NEW alert incident (fingerprint+startsAt never handled), or a due
+# investigate re-read, it summons a READ-ONLY Claude Code diagnosis — kubectl
+# get/describe, flux get, PromQL/LogQL via the two
 # deterministic wrappers, the repo's committed runbooks — and pages the result to
 # Pushover as a FOLLOW-UP to the page Alertmanager already sent. The human stays the
 # actuator; the 2am page just arrives pre-investigated.
@@ -12,7 +13,8 @@
 #   - Healthy path = $0: one curl to Alertmanager, exit.
 #   - AT MOST ONCE per alert INCIDENT (fingerprint+startsAt; a resolve+refire is a new
 #     incident), claim-before-summon (crash-proof), FAIL CLOSED if the claim can't be
-#     durably recorded.
+#     durably recorded. A persistent investigate receipt permits one separately
+#     claimed re-read.
 #   - At most RESPONDER_MAX_PER_RUN (1) diagnosis per run; its own monthly spend CM
 #     (separate envelope from the shepherd — an alert storm can't eat the upgrade
 #     budget) + per-run --max-budget-usd.
@@ -21,9 +23,9 @@
 # alerts):
 #   - STORM COLLAPSE: >= RESPONDER_STORM_THRESHOLD unhandled incidents of one
 #     alertname = ONE diagnosis of the shared root cause, ONE page, all claimed.
-#   - COOLDOWN: same alertname@ns (alertname-wide after a storm) is not re-diagnosed
-#     within RESPONDER_COOLDOWN_HOURS even when a resolve→refire mints a new
-#     startsAt — flapping is the root cause's problem, not a new incident.
+#   - COOLDOWN: same alertname/workload (alertname-wide after a storm) is not
+#     re-diagnosed within RESPONDER_COOLDOWN_HOURS on a resolve→refire.
+#     An investigate receipt schedules one bounded persistence re-read.
 #   - PAGE CAP: at most RESPONDER_MAX_PAGES_PER_HOUR responder pages; excess
 #     diagnoses land in the logs only.
 # CONTAINMENT: read-only cluster SA (the shared upgrade-health-gate ClusterRole), NO
@@ -59,14 +61,17 @@ STATE_TTL_HOURS="${RESPONDER_STATE_TTL_HOURS:-168}"
 # resolve→refire, minting NEW startsAt values that re-armed at-most-once forever.
 #   STORM_THRESHOLD  — >= this many unhandled incidents of one alertname collapse
 #                      into ONE diagnosis + ONE page (all fingerprints claimed).
-#   COOLDOWN_HOURS   — after diagnosing alertname@ns (or a storm of alertname),
-#                      re-fires of the same pair are skipped for this long even
+#   COOLDOWN_HOURS   — after diagnosing alertname/workload (or a storm of alertname),
+#                      re-fires of the same workload are skipped for this long even
 #                      though a new startsAt makes them "new" incidents.
 #   MAX_PAGES_PER_HOUR — hard ceiling on responder pages; excess diagnoses are
 #                      logged only (Alertmanager's own page still stands).
 STORM_THRESHOLD="${RESPONDER_STORM_THRESHOLD:-3}"
 COOLDOWN_HOURS="${RESPONDER_COOLDOWN_HOURS:-6}"
 MAX_PAGES_PER_HOUR="${RESPONDER_MAX_PAGES_PER_HOUR:-3}"
+# Six of the existing ten-minute CronJob intervals. The due time is durable
+# and wall-clock based, so a delayed Job can pick up an overdue re-read.
+INVESTIGATE_RECHECK_SECONDS=3600
 # ── AUTONOMOUS REMEDIATION HANDOFF (2026-08-23, Tom's "autonomy first" policy) ──
 # The responder stays ENRICH-DON'T-ACT — it still has no write powers and still
 # never touches the cluster. What changed is where a completed `ACTION: urgent`
@@ -291,19 +296,47 @@ state_has() {  # $1=key ; rc0 = already handled. Unreadable state => handled
   [ "$STATE_JSON" = "__UNREADABLE__" ] && return 0
   printf '%s' "$STATE_JSON" | jq -e --arg k "$1" '.[$k] // empty' >/dev/null 2>&1
 }
-cooldown_active() {  # $1=alertname $2=ns ; rc0 = this pair (or an alertname-wide
-                     # storm cooldown) was diagnosed within COOLDOWN_HOURS — skip.
-                     # This is the FLAP GUARD: a resolve→refire mints a new
-                     # startsAt (new incident key), but the same alertname@ns
-                     # re-diagnosed minutes later is noise, not signal.
+workload_cool_key() {  # $1=alert JSON, $2=alertname
+  # Prefer explicit controller or Flux object labels. Container alerts without
+  # controller labels use their exact pod/container; never infer a controller
+  # from a pod name. Other alerts retain fingerprint identity across re-fires.
+  local identity digest
+  identity="$(jq -ce '
+    .labels as $l
+    | (["deployment", "statefulset", "daemonset", "cronjob", "pod"]
+       | map(select(($l[.] // "") != "")) | first) as $kind
+    | [(if $l.alertname == "FluxReconciliationFailure"
+        then ($l.exported_namespace // $l.namespace // "")
+        else ($l.namespace // $l.exported_namespace // "") end),
+       (if $l.alertname == "FluxReconciliationFailure"
+           and ($l.customresource_kind // "") != "" and ($l.name // "") != ""
+        then [$l.customresource_kind, $l.name]
+        elif $kind != null then [$kind, $l[$kind]]
+        else ["fingerprint", .fingerprint] end),
+       ($l.container // "")]
+  ' <<< "$1")" || return 1
+  digest="$(sig_of "$identity")" || return 1
+  sk "cool.$2.workload.$digest"
+}
+cooldown_active() {  # rc0 if any supplied state key is still cooling.
   [ "$STATE_JSON" = "__UNREADABLE__" ] && return 0
   local cd=$(( COOLDOWN_HOURS * 3600 ))
-  # `_all` is the storm (alertname-wide) marker — it cannot collide with a real
-  # namespace because DNS-1123 names never contain `_`.
-  printf '%s' "$STATE_JSON" | jq -e --arg a "$(sk "cool.$1.$2")" --arg w "$(sk "cool.$1._all")" \
+  printf '%s' "$STATE_JSON" | jq -e \
       --argjson now "$NOW" --argjson cd "$cd" '
-    [.[$a] // empty, .[$w] // empty] | map(fromjson? // {})
-    | any(.[]; ((.first_seen // "0") | tonumber? // 0) > ($now - $cd))' >/dev/null 2>&1
+    [$ARGS.positional[] as $key | .[$key] // empty] | map(fromjson? // {})
+    | any(.[]; ((.first_seen // "0") | tonumber? // 0) > ($now - $cd))' \
+      --args "$@" >/dev/null 2>&1
+}
+investigate_receipt() {  # $1=workload cooldown key; only understood receipts
+  printf '%s' "$STATE_JSON" | jq -cer --arg k "$1" '
+    def receipt_epoch: type == "string" and test("^[1-9][0-9]{0,11}$");
+    def incident: type == "string" and test("^[a-f0-9]{12}$");
+    (.[$k] // "{}") | fromjson?
+    | select(.schema == "haynes.responder-investigate/v1" and .owner == "alert-responder")
+    | select((.incident | incident) and (.initial_incident | incident))
+    | select((.first_seen | receipt_epoch) and (.next_check | receipt_epoch))
+    | select(.reread_attempted == "0" or .reread_attempted == "1")
+  ' 2>/dev/null
 }
 state_write() {  # $1 = JSON object {key: value-string, ...} merged into .data with
                  # TTL pruning. rc!=0 => the write did NOT durably land (claims must
@@ -415,6 +448,7 @@ log "${count} in-scope ${SEVERITY} alert(s) active."
 # rook-ceph-cluster HR) fans into ~30 FluxReconciliationFailure incidents and the
 # responder re-diagnoses the same root once per run, forever.
 elig='[]'
+rechecks='[]'
 i=0
 while [ "$i" -lt "$count" ]; do
   alert="$(printf '%s' "$candidates" | jq -c ".[$i]")"
@@ -424,25 +458,53 @@ while [ "$i" -lt "$count" ]; do
   fp="$(printf '%s' "$alert" | jq -r '.fingerprint // ""')"
   sat="$(printf '%s' "$alert" | jq -r '.startsAt // ""')"
   key="$(sig_of "${fp}|${sat}")"
-  if state_has "$key"; then
-    log "incident $key ($aname) already handled — skip."
+  if ! scope_key="$(workload_cool_key "$alert" "$aname")"; then
+    log "incident $key ($aname): could not derive workload identity — skip."
     continue
   fi
-  if cooldown_active "$aname" "$ans"; then
+  storm_key="$(sk "cool.${aname}._all")"
+  # Preserve inherited namespace cooldowns for their remaining lifetime.
+  # Old receipts cannot identify a workload, so narrowing them would risk
+  # paging the very same container again during the upgrade.
+  legacy_key="$(sk "cool.${aname}.${ans}")"
+  receipt="$(investigate_receipt "$scope_key")" || receipt=""
+  member="$(jq -nc --argjson a "$alert" --arg key "$key" --arg aname "$aname" --arg ans "$ans" --arg fp "$fp" --arg ck "$scope_key" \
+    '{key:$key, aname:$aname, ans:$ans, fp:$fp, alert:$a, cool_key:$ck}')" || continue
+  if state_has "$key"; then
+    if [ -n "$receipt" ] && ! cooldown_active "$storm_key" && jq -e --arg key "$key" --argjson now "$NOW" '
+      .incident == $key and .reread_attempted == "0" and (.next_check | tonumber) <= $now
+    ' <<< "$receipt" >/dev/null 2>&1; then
+      rechecks="$(jq -c --argjson m "$member" '. + [{type:"reread", aname:$m.aname, members:[$m]}]' <<< "$rechecks")"
+    else
+      log "incident $key ($aname) already handled — skip."
+    fi
+    continue
+  fi
+  if cooldown_active "$storm_key" "$scope_key" "$legacy_key"; then
+    # A new incident for an investigated workload attaches to its existing
+    # receipt. Reschedule an unspent re-read from the new firing, retaining
+    # the original cooldown timestamp and one-re-read budget.
+    if [ -n "$receipt" ] && ! cooldown_active "$storm_key" && cooldown_active "$scope_key"; then
+      additions="$(jq -nc --argjson receipt "$receipt" --arg ck "$scope_key" --arg k "$key" \
+        --argjson entry "$(claim_entry "$aname" | jq -c 'fromjson')" --argjson due "$(( NOW + INVESTIGATE_RECHECK_SECONDS ))" '
+        {($k): ($entry + {investigate_receipt:$ck} | tojson)}
+        + {($ck): ($receipt | .incident=$k
+          | if .reread_attempted == "0" then .next_check=($due|tostring) else . end | tojson)}')"
+      state_write "$additions" || log "incident $key ($aname): could not durably attach refire."
+    fi
     log "incident $key ($aname@$ans) inside the ${COOLDOWN_HOURS}h cooldown — skip (flap guard: a resolve→refire is not a new problem)."
     continue
   fi
-  elig="$(printf '%s' "$elig" | jq -c --argjson a "$alert" --arg key "$key" --arg aname "$aname" --arg ans "$ans" --arg fp "$fp" \
-    '. + [{key:$key, aname:$aname, ans:$ans, fp:$fp, alert:$a}]')"
+  elig="$(jq -c --argjson m "$member" '. + [$m]' <<< "$elig")"
 done
 # Work units: storm groups first (largest first), then singletons (newest first —
-# elig preserves the candidates sort).
-units="$(printf '%s' "$elig" | jq -c --argjson t "$STORM_THRESHOLD" '
+# elig preserves the candidates sort), then due re-reads of claimed incidents.
+units="$(printf '%s' "$elig" | jq -c --argjson t "$STORM_THRESHOLD" --argjson rechecks "$rechecks" '
   (group_by(.aname) | map(select(length >= $t)) | sort_by(-length)
      | map({type:"storm", aname:(.[0].aname), members:.})) as $storms
   | ($storms | map(.members[].key)) as $stormkeys
   | ($storms + (map(select(.key as $k | ($stormkeys | index($k)) | not))
-                  | map({type:"single", aname, ans, members:[.]})))')"
+                  | map({type:"single", aname, ans, members:[.]})) + $rechecks)')"
 u_count="$(printf '%s' "$units" | jq 'length' 2>/dev/null)" || u_count=0
 
 handled=0
@@ -461,12 +523,24 @@ while [ "$u" -lt "${u_count:-0}" ] && [ "$handled" -lt "$MAX_PER_RUN" ]; do
   # fallback (checked again before any fallback retry below).
   if [ "$AUTH_PATH" = "api" ]; then spend_guard || exit 0; fi
   # Claim BEFORE the summon (crash-proof): every member key, plus the cooldown
-  # marker — alertname-wide (`@*`) for a storm so late-joining victims of the same
-  # root cause don't each mint a fresh diagnosis; alertname@ns for a singleton.
-  cool_key="$(sk "cool.${aname}._all")"; [ "$utype" = "single" ] && cool_key="$(sk "cool.${aname}.${ans}")"
-  additions="$(printf '%s' "$unit" | jq -c --arg ck "$cool_key" --argjson now "$NOW" '
-    (.members | map({(.key): ({alertname:.aname, attempted:"1", first_seen:($now|tostring)} | tojson)}) | add)
-    + {($ck): ({alertname:.aname, attempted:"1", first_seen:($now|tostring)} | tojson)}')"
+  # marker — alertname-wide for a storm, workload-specific for a singleton.
+  # Claim a re-read by consuming its reserved attempt in the same durable state.
+  cool_key="$(sk "cool.${aname}._all")"
+  [ "$utype" = "storm" ] || cool_key="$(jq -r '.members[0].cool_key' <<< "$unit")"
+  if [ "$utype" = "reread" ]; then
+    key="$(jq -r '.members[0].key' <<< "$unit")"
+    receipt="$(investigate_receipt "$cool_key")" || continue
+    # An attachment or a new storm could have changed state since selection.
+    cooldown_active "$(sk "cool.${aname}._all")" && continue
+    additions="$(jq -ce --arg ck "$cool_key" --arg k "$key" --argjson now "$NOW" '
+      select(.incident == $k and .reread_attempted == "0" and (.next_check | tonumber) <= $now)
+      | {($ck): (.reread_attempted="1" | .reread_at=($now|tostring) | tojson)}
+    ' <<< "$receipt")" || continue
+  else
+    additions="$(printf '%s' "$unit" | jq -c --arg ck "$cool_key" --argjson now "$NOW" '
+      (.members | map({(.key): ({alertname:.aname, attempted:"1", first_seen:($now|tostring)} | tojson)}) | add)
+      + {($ck): ({alertname:.aname, attempted:"1", first_seen:($now|tostring)} | tojson)}')"
+  fi
   if ! state_write "$additions"; then
     log "unit $aname (${utype} n=$n): could NOT durably claim — FAIL CLOSED, not summoning (Alertmanager already paged the human)."
     continue
@@ -487,6 +561,9 @@ while [ "$u" -lt "${u_count:-0}" ] && [ "$handled" -lt "$MAX_PER_RUN" ]; do
     ALERT_CONTEXT="ALERT STORM: ${n} critical alerts are firing with the SAME alertname (${aname}) — they almost certainly share ONE root cause (e.g. a common dependency). Identify the single failing component; do NOT diagnose each victim separately. Representative alert: ${ALERT_JSON}. All affected instances (label sets, first 25): ${STORM_LABELS}."
   else
     ALERT_CONTEXT="Alert: ${ALERT_JSON}."
+    if [ "$utype" = "reread" ]; then
+      ALERT_CONTEXT="$ALERT_CONTEXT A prior diagnosis returned ACTION: investigate. This is the one scheduled persistence re-read; assess the current evidence and whether the urgency has changed."
+    fi
   fi
   if activity_context="$(night_activity_context "$unit" "$(date -u +%s)")" && [ -n "$activity_context" ]; then
     log "activity context ($aname): $activity_context"
@@ -558,10 +635,21 @@ while [ "$u" -lt "${u_count:-0}" ] && [ "$handled" -lt "$MAX_PER_RUN" ]; do
     # For a storm, "still firing" = ANY member fingerprint still active.
     still_firing="$(curl -sf --max-time 10 "$AM/api/v2/alerts?active=true&silenced=false" 2>/dev/null \
       | jq -r --argjson fps "$fps" 'if any(.[]?; .fingerprint as $f | $fps | index($f)) then "yes" else "no" end' 2>/dev/null)"
+    if [ "$utype" = "single" ] && [ "$ACTION" = "investigate" ] && [ "$still_firing" = "yes" ]; then
+      key="$(jq -r '.members[0].key' <<< "$unit")"
+      additions="$(jq -c --arg ck "$cool_key" --arg k "$key" --argjson due "$(( NOW + INVESTIGATE_RECHECK_SECONDS ))" '
+        {($ck): (.[$ck] | fromjson | . + {schema:"haynes.responder-investigate/v1",
+           owner:"alert-responder", initial_incident:$k, incident:$k,
+           next_check:($due|tostring), reread_attempted:"0"} | tojson)}
+      ' <<< "$STATE_JSON")"
+      state_write "$additions" || log "incident $key ($aname): could not durably schedule investigate re-read."
+    fi
     if [ "$ACTION" = "none" ]; then
       log "PAGE-SUPPRESSED ($aname): ACTION=none (no human action needed; the original Alertmanager page already covers it). Diagnosis kept in logs only."
     elif [ "$still_firing" = "no" ]; then
       log "PAGE-SUPPRESSED ($aname): alert self-resolved during diagnosis — not paging (nothing to act on)."
+    elif [ "$utype" = "reread" ] && [ "$ACTION" = "investigate" ]; then
+      log "PAGE-SUPPRESSED ($aname): persistence re-read still says ACTION=investigate."
     else
       title="${aname}${ans:+ (${ans})}"
       [ "$utype" = "storm" ] && title="${aname} ×${n} — storm, one root cause"
