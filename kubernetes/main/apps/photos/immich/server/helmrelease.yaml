@@ -113,6 +113,20 @@ spec:
         name: immich-configmap
         globalMounts:
           - path: /config
+      # Immich v4 migration guide ("Cache directory"): mount /cache in the server
+      # now; upstream will soon keep re-downloadable data there (reverse
+      # geocoding first). v4.0.0 itself does not write to it yet. The image has
+      # no writable /cache for uid 1000, so the emptyDir (fsGroup 1000) is what
+      # makes it usable. Ephemeral by design; revisit a PVC once Immich actually
+      # caches something worth keeping across pod restarts. sizeLimit keeps a
+      # runaway cache from filling the node's /var.
+      cache:
+        type: emptyDir
+        sizeLimit: 5Gi
+        advancedMounts:
+          immich-server:
+            app:
+              - path: /cache
       upload:
         type: nfs
         server: gasha01.haynesnetwork
