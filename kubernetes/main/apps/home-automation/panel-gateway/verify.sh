@@ -43,7 +43,12 @@ assert "envFrom" not in app
 assert app["env"]["PANEL_HA_TOKEN"] == {"valueFrom":{"secretKeyRef":{"name":"panel-ha","key":"PANEL_HA_TOKEN"}}}
 assert app["env"]["PANEL_HA_URL"] == os.environ["EXPECTED_WS"]
 assert all(app["probes"][probe][flag] is True for probe in ("startup","readiness","liveness") for flag in ("enabled","custom"))
-assert set(app["env"]) == {"PANEL_ADMISSION","PANEL_ORIGIN","PANEL_HA_URL","PANEL_HA_TOKEN","PANEL_BINDINGS_FILE","PANEL_DISPLAYS_FILE"}
+assert set(app["env"]) == {
+    "PANEL_ADMISSION", "PANEL_ORIGIN", "PANEL_HA_URL", "PANEL_HA_TOKEN",
+    "PANEL_BINDINGS_FILE", "PANEL_DISPLAYS_FILE", "PANEL_CAMERA_STILLS", "PANEL_CAMERA_VIDEO",
+}
+assert app["env"]["PANEL_CAMERA_STILLS"] == "1"
+assert app["env"]["PANEL_CAMERA_VIDEO"] == "1"
 assert all(app["probes"][probe]["spec"]["httpGet"] == {"path":"/version.json","port":8000}
            for probe in ("startup","readiness","liveness"))
 assert not v["defaultPodOptions"]["automountServiceAccountToken"]
@@ -66,14 +71,19 @@ route = next(d for d in docs if d["kind"] == "IngressRoute")
 assert route["metadata"]["annotations"]["kubernetes.io/ingress.class"] == "traefik-internal"
 assert route["spec"]["entryPoints"] == ["websecure"]
 assert route["spec"]["tls"]["secretName"] == "certificate-haynesops"
-assert len(route["spec"]["routes"]) == 1
-rule = route["spec"]["routes"][0]
-assert rule["match"].startswith("Host(" + chr(96) + app["env"]["PANEL_ORIGIN"].removeprefix("https://") + chr(96) + ") && (")
-assert "/activate" not in rule["match"] and "/ws" in rule["match"] and "/session" in rule["match"]
-assert "middlewares" not in rule
-assert rule["services"] == [{"kind":"Service","name":"panel-gateway","port":8000}]
+assert app["env"]["PANEL_ORIGIN"] == "https://panel.haynesops.com"
+assert route["spec"]["routes"] == [{
+    "kind": "Rule",
+    "match": (
+        "Host(`panel.haynesops.com`) && "
+        "(Path(`/`) || Path(`/session`) || Path(`/version.json`) || Path(`/healthz`) || "
+        "Path(`/ws`) || PathPrefix(`/assets/`) || Path(`/media/cameras`) || "
+        "PathPrefix(`/media/cameras/`))"
+    ),
+    "services": [{"kind":"Service","name":"panel-gateway","port":8000}],
+}]
 assert policy["enableDefaultDeny"] == {"ingress":True,"egress":True}
 assert len(policy["ingress"]) == 1
 assert policy["ingress"][0]["fromEndpoints"] == [{"matchLabels":{"io.kubernetes.pod.namespace":"network","app.kubernetes.io/instance":"traefik-internal-network"}}]
-print("Pilot manifest checks passed. One AppDaemon field, HA endpoint, shell probes and isolation.")
+print("Pilot manifest checks passed. One AppDaemon field, HA endpoint, shell probes, camera routing and isolation.")
 '
