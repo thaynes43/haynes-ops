@@ -21,6 +21,11 @@ main home LAN (OP1303). Anyone on that network can view the dashboard,
 including calendar entries and door states. Home opens without registration,
 cookies or an activation code. Keep controls disabled under this policy.
 
+On 21 December 2026 Tom approved viewing camera stills and live video under
+the same main home LAN policy (OP1335). The internal HTTPS route sends camera
+demand, still and live video requests to the gateway through `/media/cameras`
+and its subpaths.
+
 The encrypted address map covers the client addresses on that one IPv4
 network. It excludes the router, network and broadcast addresses. Each
 address has a distinct ID. The two displays and the Windows test PC keep

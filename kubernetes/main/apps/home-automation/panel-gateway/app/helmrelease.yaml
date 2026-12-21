@@ -38,6 +38,8 @@ spec:
               PANEL_BINDINGS_FILE: /run/panel/bindings.json
               PANEL_ADMISSION: lan
               PANEL_DISPLAYS_FILE: /run/admission/addresses.json
+              PANEL_CAMERA_STILLS: "1"
+              PANEL_CAMERA_VIDEO: "1"
             # /healthz is 503 during an HA outage. Keep serving the shell during recovery.
             probes:
               liveness: &shell

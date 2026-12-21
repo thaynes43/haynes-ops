@@ -10,7 +10,11 @@ spec:
   entryPoints: [websecure]
   routes:
     - kind: Rule
-      match: Host(`panel.haynesops.com`) && (Path(`/`) || Path(`/session`) || Path(`/version.json`) || Path(`/healthz`) || Path(`/ws`) || PathPrefix(`/assets/`))
+      match: >-
+        Host(`panel.haynesops.com`) &&
+        (Path(`/`) || Path(`/session`) || Path(`/version.json`) || Path(`/healthz`) ||
+        Path(`/ws`) || PathPrefix(`/assets/`) || Path(`/media/cameras`) ||
+        PathPrefix(`/media/cameras/`))
       services:
         - kind: Service
           name: panel-gateway
