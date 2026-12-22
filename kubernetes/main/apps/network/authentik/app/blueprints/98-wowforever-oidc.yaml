@@ -1,18 +1,20 @@
-# WoW Forever tools (thaynes43/wow-sandbox ADR-002, OP1376): the group, the
-# confidential OAuth2/OpenID provider, the application and the access binding for
-# https://wowforever.haynesnetwork.com.
+# WoW Forever tools (thaynes43/wow-sandbox ADR-002, OP1376): the confidential
+# OAuth2/OpenID provider and the application for https://wowforever.haynesnetwork.com.
 #
-# WHO GETS IN: members of the group `wowforever`, and nobody else. Tom adds people
-# in the Authentik admin UI (Directory > Groups > wowforever > Users). Membership is
-# not in git because this repo is public. The group is `state: created`, so this
-# file makes it once and never touches it, or its members, again.
+# WHO GETS IN: anyone who can log in to Authentik, Plex login included (Tom,
+# 2026-12-22). There is no list to keep. Authentik has no public sign-up, and a Plex
+# login works only for people on the servers in 30-hnet-sources.yaml. To shut one
+# person out, deactivate their Authentik account: the site asks again every five
+# minutes and then ends their sessions.
 #
-# The app checks the same group itself, from the `groups` claim in the managed
-# profile scope. That claim lists DIRECT groups only, while the binding below also
-# accepts members of child groups, so add people to `wowforever` directly.
+# So the application has NO policy bindings, on purpose. The app itself admits only a
+# `groups` claim that contains `wowforever` (AUTH_ALLOWED_GROUP), and the scope mapping
+# below adds that value for everyone who signs in through THIS provider. It is not an
+# Authentik group. To narrow access later, change the mapping's expression and add a
+# binding.
 #
 # REFRESH TOKENS, unlike the other OIDC apps here: the app asks Authentik every five
-# minutes whether a signed-in person is still in the group, using a refresh token.
+# minutes whether a signed-in person may still use it, using a refresh token.
 # That needs the refresh_token grant and the offline_access scope. With
 # refresh_token_threshold set, Authentik keeps the same refresh token until 15 days
 # are left on it instead of replacing it at every check, so a lost reply cannot
@@ -21,18 +23,23 @@ version: 1
 metadata:
   name: wowforever-oidc
   labels:
-    blueprints.goauthentik.io/description: 'WoW Forever tools OIDC: group `wowforever`, confidential provider (sub=user_uuid, refresh tokens) and application for https://wowforever.haynesnetwork.com, bound to that group.'
+    blueprints.goauthentik.io/description: 'WoW Forever tools OIDC: confidential provider (sub=user_uuid, refresh tokens) and application for https://wowforever.haynesnetwork.com, open to every Authentik account.'
 context:
   wowforever_oidc_client_secret: !File /run/secrets/wowforever-oidc/client-secret
 entries:
-  - model: authentik_core.group
-    id: wowforever-group
-    state: created
+  # Merged with the managed profile mapping, which has the same scope: Authentik
+  # joins the two `groups` lists.
+  - model: authentik_providers_oauth2.scopemapping
+    id: wowforever-access
+    state: present
     identifiers:
-      name: wowforever
+      name: wowforever access
     attrs:
-      name: wowforever
-      is_superuser: false
+      name: wowforever access
+      scope_name: profile
+      description: Access to WoW Forever tools
+      expression: |
+        return {"groups": ["wowforever"]}
   - model: authentik_providers_oauth2.oauth2provider
     id: wowforever-provider
     state: present
@@ -56,6 +63,7 @@ entries:
       property_mappings:
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+        - !KeyOf wowforever-access
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
         - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
       signing_key: !Find [authentik_crypto.certificatekeypair, [name, jwt-signing-key-rsa-longterm]]
@@ -79,13 +87,13 @@ entries:
       meta_description: Auction prices and tools for World of Warcraft Forever
       open_in_new_tab: true
       policy_engine_mode: any
+  # The first version of this file limited access to a group. Both are removed.
   - model: authentik_policies.policybinding
-    state: present
+    state: absent
     identifiers:
       target: !KeyOf wowforever-application
       order: 0
-    attrs:
-      group: !KeyOf wowforever-group
-      enabled: true
-      negate: false
-      failure_result: false
+  - model: authentik_core.group
+    state: absent
+    identifiers:
+      name: wowforever
