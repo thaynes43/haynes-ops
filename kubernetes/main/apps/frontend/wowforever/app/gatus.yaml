@@ -1,0 +1,42 @@
+---
+# External health checks for wowforever.haynesnetwork.com over the real WAN path
+# (Cloudflare edge -> tunnel -> traefik-external -> pod), as for Cigar Journal.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wowforever-gatus-ep
+  labels:
+    gatus.io/enabled: "true"
+data:
+  config.yaml: |
+    endpoints:
+      - name: wowforever
+        group: external
+        url: "https://wowforever.haynesnetwork.com/api/health"
+        interval: 1m
+        client:
+          dns-resolver: tcp://1.1.1.1:53
+        conditions:
+          - "[STATUS] == 200"
+        alerts:
+          - type: pushover
+            description: "wowforever.haynesnetwork.com health check failed"
+            send-on-resolved: true
+            failure-threshold: 10
+            success-threshold: 3
+      # /mcp refuses a request without a token with 401, which proves the MCP
+      # server is up; a timeout, 5xx or redirect does not.
+      - name: wowforever-mcp
+        group: external
+        url: "https://wowforever.haynesnetwork.com/mcp"
+        interval: 1m
+        client:
+          dns-resolver: tcp://1.1.1.1:53
+        conditions:
+          - "[STATUS] == 401"
+        alerts:
+          - type: pushover
+            description: "wowforever.haynesnetwork.com MCP endpoint health check failed"
+            send-on-resolved: true
+            failure-threshold: 10
+            success-threshold: 3
