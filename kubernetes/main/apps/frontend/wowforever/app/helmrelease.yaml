@@ -77,7 +77,9 @@ spec:
           migrate:
             image: &image
               repository: ghcr.io/thaynes43/wowforever
-              tag: 0.1.0@sha256:154d2ae8562223b56b972bf2f7acd73e2e03af66796f8d02b547dcda401622e8
+              # FILL IN: the wow-sandbox release that has the `feed` role and
+              # migration 0004 (OP1377), as <version>@sha256:<digest>.
+              tag: FILL_IN_RELEASE_TAG@sha256:FILL_IN_RELEASE_DIGEST
               pullPolicy: IfNotPresent
             workingDir: /app/migrate
             command:
@@ -202,9 +204,9 @@ spec:
                 memory: 128Mi
               limits:
                 memory: 512Mi
-      # Deletes Blizzard API data past its 30-day limit (wow-sandbox ADR-001).
-      # Nothing writes that data yet; the job is here so the limit is enforced
-      # from the first row.
+      # Deletes Blizzard API data past its 30-day limit (wow-sandbox ADR-001):
+      # prices, price levels and item names. The feed purges too; this job keeps
+      # the limit even when the feed is not running.
       purge:
         type: cronjob
         cronjob:
@@ -233,6 +235,64 @@ spec:
               DATABASE_URL: *databaseUrl
             securityContext: *containerSecurity
             resources: *initResources
+      # Fetches Blizzard's auction data and stores a per-item summary that
+      # expires within 30 days (wow-sandbox ADR-003, OP1377). The ONLY workload
+      # that gets the Blizzard key. Blizzard updated the data hourly at about
+      # 16 minutes past the hour (measured 2026-12-22); a run that finds
+      # nothing new makes two conditional requests and writes nothing. A
+      # failed run keeps the last good data and exits non-zero; the next hour
+      # is the retry.
+      feed:
+        type: cronjob
+        cronjob:
+          schedule: "25 * * * *"
+          concurrencyPolicy: Forbid
+          startingDeadlineSeconds: 600
+          successfulJobsHistory: 1
+          failedJobsHistory: 3
+          backoffLimit: 0
+          ttlSecondsAfterFinished: 86400
+          activeDeadlineSeconds: 900
+        pod:
+          restartPolicy: Never
+        containers:
+          app:
+            image: *image
+            workingDir: /app/auctions
+            command:
+              - /sbin/tini
+              - "--"
+              - node
+              - --import
+              - tsx
+              - src/scripts/feed.ts
+            env:
+              DATABASE_URL: *databaseUrl
+              # FILL IN: the Blizzard auction house id of US Normal Alliance,
+              # once Tom has identified it from prices in the game. The API
+              # names each house's faction but not its ruleset, so it is not
+              # guessed. Until then the feed refuses to run (exit 2).
+              FEED_HOUSES: us-normal-alliance=FILL_IN_HOUSE_ID
+              BLIZZARD_CLIENT_ID:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-blizzard-secret
+                    key: BLIZZARD_CLIENT_ID
+              BLIZZARD_CLIENT_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-blizzard-secret
+                    key: BLIZZARD_CLIENT_SECRET
+              # No IPv6 egress in this cluster.
+              NODE_OPTIONS: --dns-result-order=ipv4first
+            securityContext: *containerSecurity
+            # Parsing the busiest Alliance house peaked at 168 MiB (2026-12-22).
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 512Mi
     service:
       main:
         controller: main
