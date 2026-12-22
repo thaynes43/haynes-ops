@@ -98,6 +98,12 @@ spec:
         containers:
           app:
             image: *image
+            # Keep serving while Traefik takes the old pod out of its routes, so
+            # a release drops no requests.
+            lifecycle: &drain
+              preStop:
+                sleep:
+                  seconds: 10
             env:
               SITE_URL: &siteUrl https://wowforever.haynesnetwork.com
               # The value the app requires in the `groups` claim. Authentik adds it
@@ -161,6 +167,7 @@ spec:
         containers:
           app:
             image: *image
+            lifecycle: *drain
             workingDir: /app/mcp
             command:
               - /sbin/tini
