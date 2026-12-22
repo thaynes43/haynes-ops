@@ -137,6 +137,16 @@ spec:
         containers:
           app:
             image:
+              # Pinned to sigoalumni-org main commit 1777b5b (2026-12-22):
+              # registry of brothers, step 1 (sigoalumni-org #169, OP1366) — a
+              # details form after sign-in (name, pledge class, phone,
+              # address) and a Brothers page for the two admin roles.
+              # MIGRATION 0024 adds the brothers table and a NULLABLE
+              # member_registry.brother_id — additive, no backfill, safe while
+              # old pods overlap in the rolling update (they never touch them).
+              # No env or secret change.
+              # On top of 683f97b:
+              # (previous pin note follows)
               # Pinned to sigoalumni-org main commit 683f97b (2026-10-15):
               # four approved meeting-document PDF downloads behind the
               # existing vetted-member gate (sigoalumni-org #163). Private
@@ -270,7 +280,7 @@ spec:
               # "Invite brothers"). No new env. CI does not deploy here; bump
               # deliberately.
               repository: us-east1-docker.pkg.dev/sigo-alumni-prod/frontpage/site
-              tag: 683f97b02b85494c6e38f9a8be145a0fdbab5828
+              tag: 1777b5b80061d8525d78d412dd4c757162091131
               pullPolicy: IfNotPresent
             env:
               # ── Plain env copied 1:1 from the Cloud Run service ──────────
