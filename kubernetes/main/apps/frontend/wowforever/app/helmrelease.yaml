@@ -1,0 +1,245 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+# WoW Forever tools (thaynes43/wow-sandbox): one site and one MCP server. One
+# image; the container command picks the role (see that repo's Dockerfile and
+# docs/deploy.md). The sample-data `seed` role is deliberately not used here: the
+# live database holds only real scans.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: &app wowforever
+spec:
+  interval: 30m
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  maxHistory: 2
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      retries: 3
+  uninstall:
+    keepHistory: false
+  values:
+    defaultPodOptions:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+    controllers:
+      main:
+        replicas: 1
+        strategy: RollingUpdate
+        annotations:
+          reloader.stakater.com/auto: "true"
+        initContainers:
+          # Creates the role and database if missing and sets the password.
+          init-db:
+            image:
+              repository: ghcr.io/home-operations/postgres-init
+              tag: "18.6"
+              pullPolicy: IfNotPresent
+            env:
+              INIT_POSTGRES_HOST: postgres16-rw.database.svc.cluster.local
+              INIT_POSTGRES_DBNAME: wowforever
+              INIT_POSTGRES_USER: wowforever
+              INIT_POSTGRES_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-secret
+                    key: INIT_POSTGRES_PASS
+              INIT_POSTGRES_SUPER_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-db-init-secret
+                    key: INIT_POSTGRES_SUPER_PASS
+            securityContext: &containerSecurity
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop: [ALL]
+            resources: &initResources
+              requests:
+                cpu: 10m
+                memory: 64Mi
+              limits:
+                memory: 256Mi
+          # Applies pending migrations under a lock. workingDir is required:
+          # node --import tsx resolves tsx from it.
+          migrate:
+            image: &image
+              repository: ghcr.io/thaynes43/wowforever
+              tag: 0.1.0@sha256:154d2ae8562223b56b972bf2f7acd73e2e03af66796f8d02b547dcda401622e8
+              pullPolicy: IfNotPresent
+            workingDir: /app/migrate
+            command:
+              - /sbin/tini
+              - "--"
+              - node
+              - --import
+              - tsx
+              - src/scripts/migrate.ts
+            env:
+              DATABASE_URL: &databaseUrl
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-secret
+                    key: DATABASE_URL
+            securityContext: *containerSecurity
+            resources: *initResources
+        containers:
+          app:
+            image: *image
+            env:
+              SITE_URL: &siteUrl https://wowforever.haynesnetwork.com
+              # Only members of this Authentik group get in. The app has no
+              # default and refuses everyone if it is unset.
+              AUTH_ALLOWED_GROUP: wowforever
+              OIDC_ISSUER: https://authentik.haynesnetwork.com/application/o/wowforever/
+              OIDC_CLIENT_ID: wowforever
+              OIDC_CLIENT_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-oidc-secret
+                    key: OIDC_CLIENT_SECRET
+              AUTH_SECRET:
+                valueFrom:
+                  secretKeyRef:
+                    name: wowforever-secret
+                    key: AUTH_SECRET
+              DATABASE_URL: *databaseUrl
+              # No IPv6 egress in this cluster (same as Cigar Journal).
+              NODE_OPTIONS: --dns-result-order=ipv4first
+            securityContext: *containerSecurity
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: &webHealth
+                    path: /api/health
+                    port: 3000
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *webHealth
+                  periodSeconds: 10
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+              startup:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *webHealth
+                  periodSeconds: 5
+                  timeoutSeconds: 3
+                  failureThreshold: 24
+            resources:
+              requests:
+                cpu: 50m
+                memory: 256Mi
+              limits:
+                memory: 1Gi
+      mcp:
+        replicas: 1
+        strategy: RollingUpdate
+        annotations:
+          reloader.stakater.com/auto: "true"
+        containers:
+          app:
+            image: *image
+            workingDir: /app/mcp
+            command:
+              - /sbin/tini
+              - "--"
+              - node
+              - --import
+              - tsx
+              - src/index.ts
+            env:
+              PORT: "8081"
+              SITE_URL: *siteUrl
+              DATABASE_URL: *databaseUrl
+              NODE_OPTIONS: --dns-result-order=ipv4first
+            securityContext: *containerSecurity
+            probes:
+              liveness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: &mcpHealth
+                    path: /healthz
+                    port: 8081
+                  initialDelaySeconds: 5
+                  periodSeconds: 30
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet: *mcpHealth
+                  initialDelaySeconds: 3
+                  periodSeconds: 10
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+            resources:
+              requests:
+                cpu: 25m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+      # Deletes Blizzard API data past its 30-day limit (wow-sandbox ADR-001).
+      # Nothing writes that data yet; the job is here so the limit is enforced
+      # from the first row.
+      purge:
+        type: cronjob
+        cronjob:
+          schedule: "17 * * * *"
+          concurrencyPolicy: Forbid
+          startingDeadlineSeconds: 600
+          successfulJobsHistory: 1
+          failedJobsHistory: 3
+          backoffLimit: 2
+          ttlSecondsAfterFinished: 86400
+          activeDeadlineSeconds: 600
+        pod:
+          restartPolicy: Never
+        containers:
+          app:
+            image: *image
+            workingDir: /app/auctions
+            command:
+              - /sbin/tini
+              - "--"
+              - node
+              - --import
+              - tsx
+              - src/scripts/purge.ts
+            env:
+              DATABASE_URL: *databaseUrl
+            securityContext: *containerSecurity
+            resources: *initResources
+    service:
+      main:
+        controller: main
+        ports:
+          http:
+            port: 3000
+      mcp:
+        controller: mcp
+        ports:
+          http:
+            port: 8081
