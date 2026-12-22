@@ -100,8 +100,9 @@ spec:
             image: *image
             env:
               SITE_URL: &siteUrl https://wowforever.haynesnetwork.com
-              # Only members of this Authentik group get in. The app has no
-              # default and refuses everyone if it is unset.
+              # The value the app requires in the `groups` claim. Authentik adds it
+              # for every account (blueprints/98-wowforever-oidc.yaml), so anyone
+              # who can log in gets in. If it is unset the app refuses everyone.
               AUTH_ALLOWED_GROUP: wowforever
               OIDC_ISSUER: https://authentik.haynesnetwork.com/application/o/wowforever/
               OIDC_CLIENT_ID: wowforever
