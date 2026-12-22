@@ -4,3 +4,4 @@ kind: Kustomization
 resources:
   - ./display.sops.yaml
   - ./addresses.sops.yaml
+  - ./controls.sops.yaml
