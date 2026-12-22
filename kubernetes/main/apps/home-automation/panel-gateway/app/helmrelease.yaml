@@ -26,7 +26,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/panel-runtime
-              tag: "0.2.0-7502090aa0032b341e865258b66a91066f00f5b2@sha256:0842274cd1b922bf40fe9c2fb8f61ce4a151aec065bd6b1db4a10b6f25a4ebe8"
+              tag: "0.2.0-c429462593432626493b5a22826e178756d39ab9@sha256:a5b86aa1289c932c1a323e6c680f2cc18ae7ac187ef0cc70d910c1eaf4204a7f"
             env:
               PANEL_ORIGIN: https://panel.haynesops.com
               PANEL_HA_URL: ws://home-assistant.home-automation.svc.cluster.local:8123/api/websocket
@@ -37,6 +37,8 @@ spec:
                     key: PANEL_HA_TOKEN
               PANEL_BINDINGS_FILE: /run/panel/bindings.json
               PANEL_ADMISSION: lan
+              PANEL_DIST_DIR: /app/dist-controls
+              PANEL_CONTROLS_FILE: /run/controls/controls.json
               PANEL_DISPLAYS_FILE: /run/admission/addresses.json
               PANEL_CAMERA_STILLS: "1"
               PANEL_CAMERA_VIDEO: "1"
@@ -89,6 +91,16 @@ spec:
           http:
             port: 8000
     persistence:
+      controls:
+        type: secret
+        name: panel-room-controls
+        defaultMode: 288
+        items:
+          - key: controls.json
+            path: controls.json
+        globalMounts:
+          - path: /run/controls
+            readOnly: true
       admission:
         type: secret
         name: panel-lan-admission

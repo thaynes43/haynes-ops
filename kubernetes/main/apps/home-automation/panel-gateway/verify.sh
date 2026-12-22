@@ -46,7 +46,7 @@ assert all(app["probes"][probe][flag] is True for probe in ("startup","readiness
 assert set(app["env"]) == {
     "PANEL_ADMISSION", "PANEL_ORIGIN", "PANEL_HA_URL", "PANEL_HA_TOKEN",
     "PANEL_BINDINGS_FILE", "PANEL_DISPLAYS_FILE", "PANEL_CAMERA_STILLS", "PANEL_CAMERA_VIDEO",
-    "PANEL_CAMERA_WALL",
+    "PANEL_CAMERA_WALL", "PANEL_DIST_DIR", "PANEL_CONTROLS_FILE",
 }
 assert app["env"]["PANEL_CAMERA_STILLS"] == "1"
 assert app["env"]["PANEL_CAMERA_VIDEO"] == "1"
@@ -57,13 +57,20 @@ assert not v["defaultPodOptions"]["automountServiceAccountToken"]
 assert v["defaultPodOptions"]["dnsConfig"]["options"] == [{"name":"ndots", "value":"1"}]
 assert app["securityContext"]["readOnlyRootFilesystem"]
 assert len(v["controllers"]) == 1 and len(v["controllers"]["main"]["containers"]) == 1
-assert set(v["persistence"]) == {"display","admission"} and v["persistence"]["display"]["name"] == "panel-display-config"
+assert set(v["persistence"]) == {"display","admission","controls"} and v["persistence"]["display"]["name"] == "panel-display-config"
 assert v["persistence"]["display"]["globalMounts"] == [{"path":"/run/panel","readOnly":True}]
 assert app["env"]["PANEL_BINDINGS_FILE"] == "/run/panel/bindings.json"
 assert v["persistence"]["display"]["items"] == [{"key":"bindings.json","path":"bindings.json"}]
 assert v["persistence"]["admission"] == {"type":"secret","name":"panel-lan-admission","defaultMode":288,"globalMounts":[{"path":"/run/admission","readOnly":True}]}
 assert app["env"]["PANEL_DISPLAYS_FILE"] == "/run/admission/addresses.json"
 assert app["env"]["PANEL_ADMISSION"] == "lan"
+assert app["env"]["PANEL_DIST_DIR"] == "/app/dist-controls"
+assert app["env"]["PANEL_CONTROLS_FILE"] == "/run/controls/controls.json"
+assert v["persistence"]["controls"] == {
+    "type":"secret","name":"panel-room-controls","defaultMode":288,
+    "items":[{"key":"controls.json","path":"controls.json"}],
+    "globalMounts":[{"path":"/run/controls","readOnly":True}],
+}
 policy = by_kind["CiliumNetworkPolicy"]
 assert len(policy["egress"]) == 2
 assert policy["egress"][0]["toPorts"][0]["rules"]["dns"] == [{"matchName":"home-assistant.home-automation.svc.cluster.local"}]
