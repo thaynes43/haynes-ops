@@ -77,7 +77,7 @@ spec:
           migrate:
             image: &image
               repository: ghcr.io/thaynes43/wowforever
-              tag: 0.3.0@sha256:7295a5ed3f7752918a1ea4cb09d10ee9bcc0da3a7634d4990eaeb21e247561c5
+              tag: 0.4.0@sha256:a19b6826e70590dac12bbecd2c8ccfc2dfa31a4dbf1f2b2662aa9978f15b7c35
               pullPolicy: IfNotPresent
             workingDir: /app/migrate
             command:
