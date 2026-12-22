@@ -77,9 +77,7 @@ spec:
           migrate:
             image: &image
               repository: ghcr.io/thaynes43/wowforever
-              # FILL IN: the wow-sandbox release that has the `feed` role and
-              # migration 0004 (OP1377), as <version>@sha256:<digest>.
-              tag: FILL_IN_RELEASE_TAG@sha256:FILL_IN_RELEASE_DIGEST
+              tag: 0.2.0@sha256:e337576803c9e7c8eb103b7024d5790d832df55e0905a4ee871ab3a17a186be0
               pullPolicy: IfNotPresent
             workingDir: /app/migrate
             command:
@@ -268,11 +266,11 @@ spec:
               - src/scripts/feed.ts
             env:
               DATABASE_URL: *databaseUrl
-              # FILL IN: the Blizzard auction house id of US Normal Alliance,
-              # once Tom has identified it from prices in the game. The API
-              # names each house's faction but not its ruleset, so it is not
-              # guessed. Until then the feed refuses to run (exit 2).
-              FEED_HOUSES: us-normal-alliance=FILL_IN_HOUSE_ID
+              # House 111 is US Normal Alliance. Blizzard's API names a house's
+              # faction but not its ruleset, so this was matched on 2026-12-22:
+              # two public price sites show the same unit count for that market,
+              # and one checked its labels against an in-game scan (OP1377).
+              FEED_HOUSES: us-normal-alliance=111
               BLIZZARD_CLIENT_ID:
                 valueFrom:
                   secretKeyRef:
