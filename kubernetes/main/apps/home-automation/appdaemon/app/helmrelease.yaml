@@ -26,9 +26,13 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/appdaemon
-              tag: 1.31.1
+              tag: 1.31.3
             env:
               TZ: America/New_York
+              ALERTMANAGER_HEALTH_URL: "http://alertmanager-operated.observability.svc.cluster.local:9093"
+              ZIGBEE_HEALTH_URL: "https://zigbee.haynesops.com"
+              ZWAVE_HEALTH_URL: "https://zwave.haynesops.com"
+              VOICE_HEALTH_URL: "http://llama-server.ai.svc.cluster.local:8080/health"
             envFrom:
               - secretRef:
                   name: appdaemon-secret
