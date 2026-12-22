@@ -53,6 +53,8 @@ spec:
         - authentik-hnet-blueprints
         # Only workers with the Studio Secret mount can discover this blueprint.
         - authentik-studio-blueprints
+        # Likewise, only workers with the wowforever Secret mount see this one.
+        - authentik-wowforever-blueprints
     authentik:
       log_level: debug # TODO info once working
       error_reporting:
@@ -177,9 +179,20 @@ spec:
              items:
                - key: STUDIO_OIDC_CLIENT_SECRET
                  path: client-secret
+         # OP1376. Optional for the same reason.
+         - name: wowforever-oidc
+           secret:
+             secretName: wowforever-oidc-client
+             optional: true
+             items:
+               - key: OIDC_CLIENT_SECRET
+                 path: client-secret
        volumeMounts:
          - name: studio-oidc
            mountPath: /run/secrets/studio-oidc
+           readOnly: true
+         - name: wowforever-oidc
+           mountPath: /run/secrets/wowforever-oidc
            readOnly: true
        # #3385: see server.resources above. Its liveness probe is the exec
        # `ak healthcheck`, which also needs CPU to answer within 3s.

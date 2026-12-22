@@ -1,0 +1,59 @@
+---
+# wowforever.haynesnetwork.com, the WoW Forever tools site. Same external path as
+# Cigar Journal: external-dns creates the CNAME to the tunnel edge, and the
+# wildcard certificate covers the name.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: wowforever
+  annotations:
+    external-dns.kubernetes.io/target: ingress-ext.haynesnetwork.com
+    kubernetes.io/ingress.class: traefik-external
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    # Agents register themselves here without signing in, so this path alone is
+    # rate limited (wow-sandbox ADR-002 Q-07).
+    - kind: Rule
+      match: Host(`wowforever.haynesnetwork.com`) && Path(`/oauth/register`)
+      priority: 300
+      middlewares:
+        - name: wowforever-register-rate
+      services:
+        - kind: Service
+          name: wowforever-main
+          port: 3000
+    # The MCP server. Sign-in for agents (/oauth/* and /.well-known/*) stays with
+    # the web app below.
+    - kind: Rule
+      match: Host(`wowforever.haynesnetwork.com`) && PathPrefix(`/mcp`)
+      priority: 200
+      services:
+        - kind: Service
+          name: wowforever-mcp
+          port: 8081
+    - kind: Rule
+      match: Host(`wowforever.haynesnetwork.com`)
+      priority: 100
+      services:
+        - kind: Service
+          name: wowforever-main
+          port: 3000
+  tls:
+    secretName: certificate-haynesnetwork
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: wowforever-register-rate
+spec:
+  # Requests arrive through the tunnel, so the remote address is always
+  # cloudflared. Cloudflare sets Cf-Connecting-Ip to the real client, which gives
+  # each client its own bucket: one abuser cannot block registration for others.
+  rateLimit:
+    average: 20
+    period: 1m
+    burst: 10
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip

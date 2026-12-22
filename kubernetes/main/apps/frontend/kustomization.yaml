@@ -22,3 +22,4 @@ resources:
   - ./panel-trial/ks.yaml
   - ./openproject/pki/ks.yaml
   - ./openproject/ks.yaml
+  - ./wowforever/ks.yaml

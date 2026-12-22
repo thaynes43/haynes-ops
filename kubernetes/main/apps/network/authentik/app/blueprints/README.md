@@ -55,6 +55,13 @@ update never touches it afterwards — and is copied once into 1Password, exactl
 UI-created six. That file also records the Subject-mode ruling (`user_uuid`, never
 email/username) for any future OIDC provider whose consumer keys accounts on `sub`.
 
+`98-wowforever-oidc.yaml` (2026-12-22) adds the WoW Forever tools client and creates its
+access group `wowforever`. Tom manages the members in the Authentik admin UI, and the
+file never changes them (`state: created`). The client secret is generated in the
+cluster and mounted on the workers (`../wowforever-oidc-secret.yaml`), so it is not in
+1Password. It is the only client here that uses refresh tokens: the app asks every five
+minutes whether a signed-in person is still in the group.
+
 `97-dev-env-v2-portal-oidc.yaml` adds the approved internal portal confidential
 client (`authorization_code`, `openid profile`, strict callback, `user_uuid`). Its
 application has exactly one policy binding, the existing `authentik Admins` group
