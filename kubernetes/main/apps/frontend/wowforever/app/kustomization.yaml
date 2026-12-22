@@ -6,5 +6,6 @@ resources:
   - ./gatus.yaml
   - ./secrets.yaml
   - ./oidc-secret.yaml
+  - ./blizzard-secret.yaml
   - ./helmrelease.yaml
   - ./ingressroute.yaml
