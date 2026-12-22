@@ -137,6 +137,14 @@ spec:
         containers:
           app:
             image:
+              # Pinned to sigoalumni-org main commit 13c076b (2026-12-22): the
+              # details form gets proper phone and address fields and pledge
+              # class becomes optional (sigoalumni-org #170, OP1366).
+              # MIGRATION 0025 adds a NULLABLE brothers.address_country —
+              # additive, no backfill, safe while old pods overlap in the
+              # rolling update. No env or secret change.
+              # On top of 1777b5b:
+              # (previous pin note follows)
               # Pinned to sigoalumni-org main commit 1777b5b (2026-12-22):
               # registry of brothers, step 1 (sigoalumni-org #169, OP1366) — a
               # details form after sign-in (name, pledge class, phone,
@@ -280,7 +288,7 @@ spec:
               # "Invite brothers"). No new env. CI does not deploy here; bump
               # deliberately.
               repository: us-east1-docker.pkg.dev/sigo-alumni-prod/frontpage/site
-              tag: 1777b5b80061d8525d78d412dd4c757162091131
+              tag: 13c076b0c96f7339b0b9299b9680047e73d821a9
               pullPolicy: IfNotPresent
             env:
               # ── Plain env copied 1:1 from the Cloud Run service ──────────
