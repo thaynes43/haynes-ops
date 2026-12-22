@@ -225,17 +225,28 @@
 # To undo this pin, roll back BOTH references together. Slice 1 history files
 # stay on session volumes. The older history exporter refuses volumes holding
 # those files until roll-forward (DESIGN-069 section 6).
-image: ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab
+# Both references are byte-equal. New sessions and resumes use 2.117.0 (OP1357, b0bcebdd;
+# publish-agent run 51115349424 built, smoke-tested, signed and verified this digest on
+# refs/tags/v2.117.0), and running pods stay until their own suspend and resume.
+# What a session gains after its next start or resume from 2.116.1: Claude Code 2.1.354,
+# the first client that knows claude-opus-5-6 and claude-sonnet-5-6; screen rules that read
+# both the 2.1.321 and the 2.1.354 TUI (automatic rename, agent-run msg delivery); a readable
+# task-log line for any model fallback; the full sign-in link on the pod-owned login child.
+# Pods still pin full model ids, so the CLI's opus and sonnet aliases moving to 5.6 changes
+# no default. The keeper's claude-login helper keeps its own pin (dev-env:2.39.1).
+# Rollback image (2.116.1, OP858 Route B):
+# ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab
+image: ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
-# operator marks no session Draining: new sessions and resumes use the 2.116.1 revision and
+# operator marks no session Draining: new sessions and resumes use the 2.117.0 revision and
 # running sessions keep their pods until their own suspend and resume. It is not part of the
 # revision. It MUST equal `image` exactly: the Renovate rule bumps only the `image:` line, so
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without

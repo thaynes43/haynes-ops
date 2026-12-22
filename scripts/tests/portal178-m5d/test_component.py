@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main bc83f456 (release 2.116.1), signed and verified by publish run 49143299218
+# dev-env main b0bcebdd (release 2.117.0), signed and verified by publish run 51115274126
 APPROVED_OPERATOR_IMAGE = (
-    "sha-bc83f45"
-    "@sha256:55b5647e7742e96022a79545c32d5e5be54d2c9391ef4d58d491a8fee300dac6"
+    "sha-b0bcebd"
+    "@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
@@ -1997,8 +1997,8 @@ class RegisteredInputsTest(unittest.TestCase):
         self.assertEqual(deployment["spec"]["strategy"], {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}})
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, REGISTERED_PORTAL_IMAGE)
-        # dev-env main ce5a6eb9 (OP945), signed and verified by publish run 45639703227.
-        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367")
+        # dev-env main b0bcebdd (release 2.117.0, OP1357), signed and verified by publish run 51115274126.
+        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325")
         self.assertEqual(expand_config_files(mounted_files(deployment), self.docs), PRODUCTION_FILES)
 
     def test_public_ca_bundles_are_pinned_certificates_only(self):
