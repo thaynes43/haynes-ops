@@ -48,10 +48,12 @@ kind: Middleware
 metadata:
   name: wowforever-register-rate
 spec:
-  # Requests arrive through the tunnel, so all clients share one bucket per
-  # Traefik replica. An agent registers once per connection; a small group never
-  # gets near this.
+  # Requests arrive through the tunnel, so the remote address is always
+  # cloudflared. Cloudflare sets Cf-Connecting-Ip to the real client, which gives
+  # each client its own bucket: one abuser cannot block registration for others.
   rateLimit:
     average: 20
     period: 1m
     burst: 10
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip
