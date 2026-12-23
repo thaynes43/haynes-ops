@@ -46,11 +46,12 @@ assert all(app["probes"][probe][flag] is True for probe in ("startup","readiness
 assert set(app["env"]) == {
     "PANEL_ADMISSION", "PANEL_ORIGIN", "PANEL_HA_URL", "PANEL_HA_TOKEN",
     "PANEL_BINDINGS_FILE", "PANEL_DISPLAYS_FILE", "PANEL_CAMERA_STILLS", "PANEL_CAMERA_VIDEO",
-    "PANEL_CAMERA_WALL", "PANEL_DIST_DIR", "PANEL_CONTROLS_FILE",
+    "PANEL_CAMERA_WALL", "PANEL_PHOTO_SETTINGS", "PANEL_DIST_DIR", "PANEL_CONTROLS_FILE",
 }
 assert app["env"]["PANEL_CAMERA_STILLS"] == "1"
 assert app["env"]["PANEL_CAMERA_VIDEO"] == "1"
 assert app["env"]["PANEL_CAMERA_WALL"] == "1"
+assert app["env"]["PANEL_PHOTO_SETTINGS"] == "1"
 assert all(app["probes"][probe]["spec"]["httpGet"] == {"path":"/version.json","port":8000}
            for probe in ("startup","readiness","liveness"))
 assert not v["defaultPodOptions"]["automountServiceAccountToken"]
