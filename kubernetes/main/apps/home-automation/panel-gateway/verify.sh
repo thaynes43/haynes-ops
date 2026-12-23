@@ -47,6 +47,7 @@ assert set(app["env"]) == {
     "PANEL_ADMISSION", "PANEL_ORIGIN", "PANEL_HA_URL", "PANEL_HA_TOKEN",
     "PANEL_BINDINGS_FILE", "PANEL_DISPLAYS_FILE", "PANEL_CAMERA_STILLS", "PANEL_CAMERA_VIDEO",
     "PANEL_CAMERA_WALL", "PANEL_PHOTO_SETTINGS", "PANEL_CARD_ACTIONS", "PANEL_GARAGE_STOP",
+    "PANEL_MUSIC_ORIGIN",
     "PANEL_DIST_DIR", "PANEL_CONTROLS_FILE",
 }
 assert app["env"]["PANEL_CAMERA_STILLS"] == "1"
@@ -54,6 +55,7 @@ assert app["env"]["PANEL_CAMERA_VIDEO"] == "1"
 assert app["env"]["PANEL_CAMERA_WALL"] == "1"
 assert app["env"]["PANEL_PHOTO_SETTINGS"] == "1"
 assert app["env"]["PANEL_CARD_ACTIONS"] == "1"
+assert app["env"]["PANEL_MUSIC_ORIGIN"] == "https://music-assistant.haynesops.com"
 assert app["env"]["PANEL_GARAGE_STOP"] == "1"
 assert all(app["probes"][probe]["spec"]["httpGet"] == {"path":"/version.json","port":8000}
            for probe in ("startup","readiness","liveness"))
