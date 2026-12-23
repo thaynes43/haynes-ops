@@ -48,6 +48,7 @@ spec:
               PANEL_MUSIC_ORIGIN: https://music-assistant.haynesops.com
               PANEL_GARAGE_STOP: "1"
               PANEL_ROOM_DETAILS: "1"
+              PANEL_HEALTH_REPAIR: "1"
             # /healthz is 503 during an HA outage. Keep serving the shell during recovery.
             probes:
               liveness: &shell
