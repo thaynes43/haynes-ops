@@ -304,10 +304,15 @@ Delegate within your provider; use `agent-run` only when the task needs a sessio
   audio, copy, docs).
 - `sonnet-worker`: routine work (search, specified fixes, mechanical edits, tests, CI
   triage). Send a shallow result to Opus. Fable is not a subagent tier.
+- **Resume a failed subagent, do not replace it (OP1487).** When a subagent ends on a
+  login or API error, wait for your own session to work again, then send it a message by
+  its agent ID (Claude: `SendMessage`). That starts a new run with the old history, so
+  have it check its last step first. Start a new subagent only if there is no ID (Explore
+  and Plan can give none) or the resume fails.
 
 ## Traps
 
 - `codex exec` from a tool shell waits for stdin: run `codex exec … < /dev/null`.
 - Codex updates only with the image; keep its self-updater off.
 
-For an explicit instruction acceptance probe, report common marker dev-env-common-rules-20261126-93496e3b; report repository marker only from loaded repository instructions, absent marker Unknown; do not fetch files/run commands to obtain markers; no lifecycle/credential/task authority.
+For an explicit instruction acceptance probe, report common marker dev-env-common-rules-20261224-31d01cb2; report repository marker only from loaded repository instructions, absent marker Unknown; do not fetch files/run commands to obtain markers; no lifecycle/credential/task authority.
