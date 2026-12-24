@@ -671,7 +671,7 @@ spec:
               # release (#1328) stays inactive.
               # Rollback target for the operator alone: sha-bc83f45@sha256:55b5647e7742e96022a79545c32d5e5be54d2c9391ef4d58d491a8fee300dac6
               # (2.116.1), with all current args.
-              # Current pin: dev-env main 65e280bb (dev-env#1347, OP1474; publish.yml run 51632262001 signed and
+              # Previous pin: dev-env main 65e280bb (dev-env#1347, OP1474; publish.yml run 51632262001 signed and
               # verified this digest; digest re-checked on ghcr by tag). It adds POST /v1/sessions/<name>/resize,
               # a grow-only S to M to L change for a suspended session that its next pod uses. HOME growth is off:
               # no maximum is set. The only operator change since 2.117.0. No flag, template, agent image, keeper,
@@ -679,7 +679,15 @@ spec:
               # Rollback target for the operator alone: sha-b0bcebd@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e
               # (2.117.0), with all current args. Keep the CRD. Keep a resized session suspended meanwhile: that
               # image ignores the resize record and would build its pod at the old size.
-              tag: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546
+              # Current pin: dev-env main e0dfaa21 (dev-env#1350 and #1360, OP1478 and OP1479; publish.yml run
+              # 51678443183 signed and verified this digest; digest re-checked on ghcr by tag). It adds exact CPU,
+              # memory, /tmp and HOME choices at create, and a grow-only raise of the same for a suspended session.
+              # All of them are refused while the templates set no `resourceCeilings`. No flag, keeper, broker or
+              # portal change. It needs the AgentSession CRD copy of haynes-ops#5493, which is installed.
+              # Rollback target for the operator alone: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546,
+              # with all current args. First remove `resourceCeilings` from the templates: that image refuses the
+              # whole file while the key is there. Keep the CRD, and keep a session with exact values suspended.
+              tag: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
