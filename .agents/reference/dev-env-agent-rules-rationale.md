@@ -106,6 +106,12 @@ DESIGN-064 8.1).
   while `os.TempDir()` was `/tmp`; with it unset, `/tmp/<Test>.../001`. The image keeps
   the setting, which holds compiler scratch off the capped `/tmp`; a test that binds a
   socket makes its own short directory (dev-env `internal/testsock`, dev-env#1015).
+- **2026-12-24, subagents lost at a login refresh (OP1487).** Each routine keeper refresh
+  ends the old Claude token at once, and a pod gets the new one up to about 100 s later.
+  A subagent that sends a request in that gap ends as failed. A test on Claude Code
+  2.1.354 with a fake provider (dev-env PR 1356) resumed three such subagents by agent
+  ID: each kept its history, and no tool call ran twice. Starting new ones repeats the
+  work and its cost.
 - **2026-11-26, a shell step handed to the phone.** Asked from Remote Control to renew
   the Codex login, an agent followed Claude Code's default advice for logins and asked
   Tom to type `! agent-run keeper-login codex url`, to keep the link off the
