@@ -271,6 +271,17 @@ sizes:
     requests: { cpu: "1", memory: 6Gi }
     limits: { cpu: "8", memory: 24Gi }
 
+# The most one session may ask for beyond its size class (DESIGN-075, ADR-037; OP1481). Tom approved
+# these values on 2026-12-24. cpu and memory equal class L and the Kyverno policy
+# dev-env-require-cpu-limit, which has the last word at pod create. A key left out refuses that choice:
+# `home` is absent, so HOME stays at the template size and cannot grow. Not part of the revision.
+# An operator older than sha-e0dfaa2 refuses this whole file while the key is present, even empty.
+# While any session carries exact values, keep the empty block (`resourceCeilings: {}`) to switch it off.
+resourceCeilings:
+  cpu: "8"
+  memory: 24Gi
+  tmp: 16Gi
+
 # D-22 (Q-05): one RWO volume per session on gasha01-rbd, so agent disk load stays off the
 # in-cluster OSDs on the control-plane nodes. If spike S-8 shows size L slower than twice
 # ceph-block, move L alone by adding `storageClassName: ceph-block` under sizes.L.
