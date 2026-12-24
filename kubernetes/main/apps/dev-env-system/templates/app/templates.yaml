@@ -236,17 +236,26 @@
 # no default. The keeper's claude-login helper keeps its own pin (dev-env:2.39.1).
 # Rollback image (2.116.1, OP858 Route B):
 # ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab
-image: ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
+# Both references are byte-equal. New sessions and resumes use 2.119.0 (OP1481, dev-env e0dfaa21 and
+# release 50d0a331; publish-agent run 51683126745 built, smoke-tested, signed and verified this digest
+# on refs/tags/v2.119.0), and running pods stay until their own suspend and resume.
+# What a session gains after its next start or resume from 2.117.0: `agent-run resize` for a suspended
+# session (OP1474, OP1479); --cpu, --memory, --tmp and --home at create (OP1478), refused without
+# `resourceCeilings`; `coordinator start --size`; and a memory guard that stays off unless a pod sets
+# DEV_ENV_MEMORY_GUARD=1 (OP1483), which nothing here does. No new env, mount or template field.
+# Rollback image (2.117.0, OP1357), both references together:
+# ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
+image: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
-# operator marks no session Draining: new sessions and resumes use the 2.117.0 revision and
+# operator marks no session Draining: new sessions and resumes use the 2.119.0 revision and
 # running sessions keep their pods until their own suspend and resume. It is not part of the
 # revision. It MUST equal `image` exactly: the Renovate rule bumps only the `image:` line, so
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
