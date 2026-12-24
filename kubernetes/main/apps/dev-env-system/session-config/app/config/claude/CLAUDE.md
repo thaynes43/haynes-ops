@@ -306,8 +306,9 @@ Delegate within your provider; use `agent-run` only when the task needs a sessio
   triage). Send a shallow result to Opus. Fable is not a subagent tier.
 - **Resume a failed subagent, do not replace it (OP1487).** When a subagent ends on a
   login or API error, wait for your own session to work again, then send it a message by
-  its agent ID (Claude: `SendMessage`). It keeps its history and finished tool calls; a
-  new subagent pays for them again. Start a new one only if the resume fails.
+  its agent ID (Claude: `SendMessage`). That starts a new run with the old history, so
+  have it check its last step first. Start a new subagent only if there is no ID (Explore
+  and Plan can give none) or the resume fails.
 
 ## Traps
 
