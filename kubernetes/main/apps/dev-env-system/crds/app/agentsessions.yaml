@@ -4,8 +4,16 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main 2b9a2dc478a8cb91699a38838d043909b675acb3 (PR #1321).
+# Source: dev-env main 65e280bb445cbd808d6cc96a7f7537809d64d987 (PR #1347).
 # Generated document below this header is byte-identical to that source.
+# Generated document SHA-256 035a89eeb71f527510e1e7f8c843dfa799723a79b91ecb77d6a5698da98007ff.
+# OP1474 (DESIGN-074, ADR-036) change since the previous copy, additive:
+# - spec.sizeResize and spec.homeResize, two optional records of a grow-only
+#   resize of a suspended session, and their rules. spec.size stays immutable.
+# Install this CRD before the operator pin that writes them. Keep it on an
+# operator rollback: a resized session's records must survive.
+#
+# The previous copy was from dev-env main 2b9a2dc478a8cb91699a38838d043909b675acb3 (PR #1321).
 # Generated document SHA-256 191c98de4ce78f6f9a5eb42d74b97d6b2a660a58719d69c70a543f1d2a6b94b9.
 # OP877 (DESIGN-068) changes since the v2.113.0 copy:
 # - dev-env#1313 (slice A) adds the optional Codex remote stop operation and
@@ -190,9 +198,9 @@ spec:
           spec:
             description: |-
               AgentSessionSpec is what the caller asked for. The operator's /v1 API writes
-              it; agents never write AgentSession objects themselves (DESIGN-001 6.11). The
-              operator never writes spec either: what it resolves (the default profile and
-              tools, the timers per mode) it reads from the templates or records in status.
+              it; agents never write AgentSession objects themselves (DESIGN-001 6.11).
+              The operator resolves defaults from the templates and records observations in
+              status. Lifecycle and resize actions can change the Session's desired state.
 
               Install this CRD only while no AgentSession carries spec.caller. The
               coordinator's read at 2026-11-11T20:35Z found none of 255, and none had
@@ -317,6 +325,49 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              homeResize:
+                description: HomeResize records the most recent grow request for the
+                  retained claim.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  claimUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  reason:
+                    maxLength: 256
+                    type: string
+                  state:
+                    description: SessionHomeResizeState is the outcome of submitting
+                      a PVC storage request.
+                    enum:
+                    - Pending
+                    - Requested
+                    - Refused
+                    maxLength: 9
+                    type: string
+                  storage:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - claimUID
+                - previous
+                - state
+                - storage
+                type: object
               idempotencyKey:
                 description: |-
                   IdempotencyKey lets a summoning caller repeat a create safely, for example
@@ -440,6 +491,7 @@ spec:
                 enum:
                 - Running
                 - Suspended
+                maxLength: 9
                 type: string
               parent:
                 description: |-
@@ -631,16 +683,64 @@ spec:
                   rule: self == oldSelf
               size:
                 default: M
-                description: Size picks the requests and limits preset.
+                description: Size picks the initial requests and limits preset and
+                  HOME storage class.
                 enum:
                 - S
                 - M
                 - L
+                maxLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              sizeResize:
+                description: SizeResize records the latest accepted increase for the
+                  next regular pod.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  homeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                  size:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - homeUID
+                - previous
+                - size
+                type: object
+                x-kubernetes-validations:
+                - message: the next pod size may only increase
+                  rule: (self.previous == 'S' && self.size in ['M', 'L']) || (self.previous
+                    == 'M' && self.size == 'L')
               summon:
                 description: |-
                   Summon is the immutable snapshot copied from the CallerPolicy entry at
@@ -3435,6 +3535,7 @@ spec:
                 - Suspended
                 - Archived
                 - Failed
+                maxLength: 9
                 type: string
               podName:
                 description: PodName is the session's pod. It equals the session's
@@ -5513,6 +5614,49 @@ spec:
           rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
             || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
             || has(oldSelf.spec.workspace) || has(self.status)'
+        - message: a recorded size resize cannot be cleared or moved to a different
+            HOME
+          rule: '!has(oldSelf.spec.sizeResize) || (has(self.spec.sizeResize) && self.spec.sizeResize.homeUID
+            == oldSelf.spec.sizeResize.homeUID)'
+        - message: the HOME identity recorded by a HOME resize cannot change
+          rule: '!has(oldSelf.spec.homeResize) || (has(self.spec.homeResize) && self.spec.homeResize.claimUID
+            == oldSelf.spec.homeResize.claimUID)'
+        - message: size and HOME resize records must refer to the same HOME
+          rule: '!has(self.spec.sizeResize) || !has(self.spec.homeResize) || self.spec.sizeResize.homeUID
+            == self.spec.homeResize.claimUID'
+        - message: the next pod size may only increase on a suspended session with
+            no pod
+          rule: '!has(self.spec.sizeResize) || (has(oldSelf.spec.sizeResize) && self.spec.sizeResize
+            == oldSelf.spec.sizeResize) || (has(oldSelf.status) && has(oldSelf.status.phase)
+            && oldSelf.status.phase == ''Suspended'' && has(self.status) && has(self.status.phase)
+            && self.status.phase == ''Suspended'' && !has(oldSelf.status.podName)
+            && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt)
+            && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == ''Suspended''
+            && has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot) && self.spec.sizeResize.previous == (has(oldSelf.spec.sizeResize)
+            ? oldSelf.spec.sizeResize.size : (has(oldSelf.spec.size) ? oldSelf.spec.size
+            : ''M'')))'
+        - message: a pending HOME resize requires a suspended session with no pod
+          rule: '!has(self.spec.homeResize) || self.spec.homeResize.state != ''Pending''
+            || (has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && has(self.status) && has(self.status.phase) && self.status.phase ==
+            ''Suspended'' && !has(self.status.podName) && !has(self.status.archivedAt)
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot))'
+        - message: a pending HOME resize request cannot be replaced
+          rule: '!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state !=
+            ''Pending'' || (has(self.spec.homeResize) && self.spec.homeResize.claimUID
+            == oldSelf.spec.homeResize.claimUID && self.spec.homeResize.previous ==
+            oldSelf.spec.homeResize.previous && self.spec.homeResize.storage == oldSelf.spec.homeResize.storage
+            && self.spec.homeResize.caller == oldSelf.spec.homeResize.caller && self.spec.homeResize.at
+            == oldSelf.spec.homeResize.at)'
+        - message: resize records require an existing session
+          rule: (!has(self.spec.sizeResize) && !has(self.spec.homeResize)) || has(self.status)
+        - message: a HOME resize starts Pending before its result is recorded
+          rule: '!has(self.spec.homeResize) || self.spec.homeResize.state == ''Pending''
+            || (has(oldSelf.spec.homeResize) && (oldSelf.spec.homeResize.state ==
+            ''Pending'' || self.spec.homeResize == oldSelf.spec.homeResize))'
     served: true
     storage: true
     subresources:
