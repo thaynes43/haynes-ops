@@ -663,7 +663,7 @@ spec:
               # Previous pin: dev-env 2.116.1 (bc83f456, OP858 Route B), OP877 slices A-E inactive while
               # --codex-remote-stop-hosts stays unset, the High coordinator pair (dev-env#1303) and the explicit
               # Astra effort allowlist (#1314, #1316).
-              # Current pin: dev-env 2.117.0 (b0bcebdd, OP1357; publish.yml run 51115274126 signed and verified
+              # Previous pin: dev-env 2.117.0 (b0bcebdd, OP1357; publish.yml run 51115274126 signed and verified
               # this digest; digest re-checked on ghcr by tag). It admits claude-opus-5-6 for coordinator start
               # (xhigh preset only for a trusted, worker-capped create with no effort) and refuses alias, -latest
               # and not-full Claude ids at create and preflight (dev-env#1340). No CRD, api/ or flag change
@@ -671,7 +671,15 @@ spec:
               # release (#1328) stays inactive.
               # Rollback target for the operator alone: sha-bc83f45@sha256:55b5647e7742e96022a79545c32d5e5be54d2c9391ef4d58d491a8fee300dac6
               # (2.116.1), with all current args.
-              tag: sha-b0bcebd@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e
+              # Current pin: dev-env main 65e280bb (dev-env#1347, OP1474; publish.yml run 51632262001 signed and
+              # verified this digest; digest re-checked on ghcr by tag). It adds POST /v1/sessions/<name>/resize,
+              # a grow-only S to M to L change for a suspended session that its next pod uses. HOME growth is off:
+              # no maximum is set. The only operator change since 2.117.0. No flag, template, agent image, keeper,
+              # broker or portal change. It needs the AgentSession CRD copy of haynes-ops#5486, which is installed.
+              # Rollback target for the operator alone: sha-b0bcebd@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e
+              # (2.117.0), with all current args. Keep the CRD. Keep a resized session suspended meanwhile: that
+              # image ignores the resize record and would build its pod at the old size.
+              tag: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
