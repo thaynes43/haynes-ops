@@ -1,16 +1,17 @@
 ---
 # yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
 # dev-env v2's pages (thaynes43/dev-env DESIGN-001 D-10, D-56; DESIGN-024 section 7).
-# All but DevEnvReapedStopUnproven and DevEnvTaskCleanupOverdue are severity
-# critical, the one severity Alertmanager sends to Tom's phone by Pushover. Those
-# two are warnings: nothing routes them, so they show only in Alertmanager and Grafana.
+# All but DevEnvReapedStopUnproven, DevEnvTaskCleanupOverdue and the two
+# DevEnvClaudeSession rules are severity critical, the one severity Alertmanager sends to
+# Tom's phone by Pushover. Those four are warnings: nothing routes them, so they show only
+# in Alertmanager and Grafana.
 #
 # Every critical rule sets a static namespace label (OP772). Their expressions drop the
 # scrape target's namespace (max by, absent), and the nightly update lane holds every
 # cluster-wide update while a critical alert without a namespace fires. The label names
 # where the affected thing lives: dev-agents for a session (the operator's
 # --session-namespace), dev-env-system for the operator itself. Nothing else about the
-# rules changed: same expressions, same times, same severity. The two warnings carry no
+# rules changed: same expressions, same times, same severity. The warnings carry no
 # namespace; the lane's gate reads critical alerts only.
 #
 # DevEnvReapedStopUnproven (dev-env DESIGN-025 25.4; OP490, OP515): a reaped session
@@ -22,6 +23,14 @@
 # task Session is still in the clean-up more than 8 days after its clock. Owner holds,
 # canaries and pilots are left out of the expression. It pages nobody. The design
 # expects it on day one for unproven Sessions, until those have their own proof.
+#
+# DevEnvClaudeSessionStandingRejection and DevEnvClaudeSessionSubagentsStillStopped
+# (dev-env DESIGN-069 section 5.5 part D; OP1492): a session still refused 3 minutes after
+# a login change, and subagents still stopped 30 minutes after the newer login. The longest
+# routine change seen so far took 100 seconds, so it should fire neither. The keeper's own page for a login that
+# needs Tom is separate and unchanged. Both read the operator's gauges, which end when the
+# session ends or its observation is 5 minutes old. Without an operator that has them
+# (dev-env#1370) they never fire.
 #
 # DevEnvRescueFailed: a session's newest rescue failed (condition RescueFailed True).
 # From operator sha-4118ac8 a rescue the task clean-up ran in its own hold pod is not in
@@ -123,6 +132,34 @@ spec:
               in this expression. A refused rescue keeps its HOME, and an unproven stop
               stays until its own proof. This is a warning: it pages nobody and shows only
               in Alertmanager and Grafana.
+        # DESIGN-069 5.5 part D. Gauges come from each replica's cache, so max, never sum.
+        - alert: DevEnvClaudeSessionStandingRejection
+          expr: max by (session) (dev_env_session_claude_standing_rejection_seconds) >= 180
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              dev-env session {{ $labels.session }}: its Claude login has been refused for
+              more than 3 minutes and no newer login has settled it.
+            description: >-
+              `agent-run show {{ $labels.session }}` says what the session last saw, and
+              `agent-run auth status` says whether the keeper's login is Ready. If it is,
+              compare with other sessions before anything else. Never run a login in a
+              session pod. This is a warning: it pages nobody and shows only in
+              Alertmanager and Grafana.
+        - alert: DevEnvClaudeSessionSubagentsStillStopped
+          expr: max by (session) (dev_env_session_claude_stopped_after_newer_login_seconds) >= 1800
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              dev-env session {{ $labels.session }}: a subagent that a login change stopped
+              has not answered in the 30 minutes since the newer login.
+            description: >-
+              `agent-run show {{ $labels.session }}` gives the counts. The session's own
+              agent can resume the subagent by its ID, with its history. The work may also
+              have been given up on purpose. The record ends after 24 hours. This is a
+              warning: it pages nobody and shows only in Alertmanager and Grafana.
         - alert: DevEnvCoordinationRecordsNearLimit
           expr: |
             max by (kind, project) (dev_env_coordination_records)
