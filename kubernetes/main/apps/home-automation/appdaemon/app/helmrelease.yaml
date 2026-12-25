@@ -26,13 +26,14 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/appdaemon
-              tag: 1.33.3
+              tag: 1.34.0
             env:
               TZ: America/New_York
               ALERTMANAGER_HEALTH_URL: "http://alertmanager-operated.observability.svc.cluster.local:9093"
               ZIGBEE_HEALTH_URL: "https://zigbee.haynesops.com"
               ZWAVE_HEALTH_URL: "https://zwave.haynesops.com"
               VOICE_HEALTH_URL: "http://llama-server.ai.svc.cluster.local:8080/health"
+              PROMETHEUS_HEALTH_URL: "http://prometheus-operated.observability.svc.cluster.local:9090"
             envFrom:
               - secretRef:
                   name: appdaemon-secret
