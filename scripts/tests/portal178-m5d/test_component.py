@@ -1267,12 +1267,12 @@ class ComponentRenderTest(unittest.TestCase):
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-sessions")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-grace")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-min-shared-free")], [])
-        # The measured-usage pilot (2026-10-28): one new key and the signed 2.52.0 agent image,
-        # each flag once. The parent is the coordinator session; launch stays off.
+        # The login-change trial (OP1487): one new key and the signed 2.119.1 agent image, each flag
+        # once. The parent is the coordinator session; launch stays off.
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-image")], [
-            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.52.0@sha256:87e8ab9346c2f656c0dfe19eb3d09ae89e220a341dd86e30e9ef0d43230204f9"])
+            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-session")], [
-            "--pilot-agent-session=dev-env-1027-111645/usage-pilot-1"])
+            "--pilot-agent-session=dev-env-1224-195714/op1487-login-trial-1"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--portal-launch")], [])
         self.assertNotEqual(spec, pending_spec)
         for doc in by_kind(self.docs, "ExternalSecret"):
