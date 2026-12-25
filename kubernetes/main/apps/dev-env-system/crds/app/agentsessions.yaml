@@ -4,8 +4,15 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main e0dfaa21c458680440da03e7fcd8c4a1ada5267b (PR #1360).
+# Source: dev-env main 4151892115b6950a8898cb7b94924f596655f5e5 (PR #1370).
 # Generated document below this header is byte-identical to that source.
+# Generated document SHA-256 7b8f9057507a7fd15d7d553b137f137508ba3283f94b91ff3c62b68aada6fffa.
+# OP1492 (DESIGN-069 section 5.5 part D) change since the previous copy, additive:
+# - status.claudeLoginState, optional: what a Claude login change did to a session, as
+#   bounded counts, fixed words and times. No agent ID, path or text.
+# Install this CRD before the operator pin that writes it.
+#
+# The previous copy was from dev-env main e0dfaa21c458680440da03e7fcd8c4a1ada5267b (PR #1360).
 # Generated document SHA-256 73284c3d52af2bc9702ffbb33e16533f7eddaccba82866cc0fe0a852bef04d6a.
 # OP1478 and OP1479 (DESIGN-075, ADR-037) changes since the previous copy, additive:
 # - spec.resources, optional and immutable: CPU, memory, /tmp and HOME chosen at create.
@@ -2471,6 +2478,171 @@ spec:
                   heartbeat with a usable Claude auth history snapshot.
                 format: date-time
                 type: string
+              claudeLoginState:
+                description: |-
+                  ClaudeLoginState holds the last usable login observations. Each section
+                  carries its own observation time and has no authority over the login.
+                properties:
+                  lastHold:
+                    properties:
+                      observedAt:
+                        description: ClaudeAuthTimestamp preserves nanoseconds through
+                          the CRD and JSON readers.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                      outcome:
+                        enum:
+                        - released-after-write
+                        - reached-limit
+                        - clock-unavailable
+                        - superseded
+                        - claim-unavailable
+                        - claim-lost
+                        - claim-save-failed
+                        - interrupted-by-restart
+                        - window-passed
+                        - hooks-disabled
+                        - boot-unavailable
+                        - changed-before-publication
+                        - window-ended-before-publication
+                        - publication-failed
+                        maxLength: 32
+                        type: string
+                    required:
+                    - observedAt
+                    - outcome
+                    type: object
+                  rejection:
+                    properties:
+                      observedAt:
+                        description: ClaudeAuthTimestamp preserves nanoseconds through
+                          the CRD and JSON readers.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                      since:
+                        description: Absent when the latest observation finds no standing
+                          rejection.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                    required:
+                    - observedAt
+                    type: object
+                    x-kubernetes-validations:
+                    - message: rejection must precede or coincide with the observation
+                      rule: '!has(self.since) || self.since <= self.observedAt'
+                  subagents:
+                    description: |-
+                      All counts and coverage describe the same bounded scan. No-ID results
+                      contribute to the no-id kind and the unknown state.
+                    properties:
+                      answered:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      beforeStart:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      coverageComplete:
+                        type: boolean
+                      interrupted:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      noId:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      observedAt:
+                        description: ClaudeAuthTimestamp preserves nanoseconds through
+                          the CRD and JSON readers.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                      rejectedRequests:
+                        maximum: 2048
+                        minimum: 0
+                        type: integer
+                      stopped:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      stoppedAfterNewerLoginSince:
+                        description: |-
+                          The earliest evidenced time at which a still-stopped subagent had a
+                          newer login available. Absent if that boundary cannot be established.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                      unknownKind:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                      unknownState:
+                        maximum: 64
+                        minimum: 0
+                        type: integer
+                    required:
+                    - answered
+                    - beforeStart
+                    - coverageComplete
+                    - interrupted
+                    - noId
+                    - observedAt
+                    - rejectedRequests
+                    - stopped
+                    - unknownKind
+                    - unknownState
+                    type: object
+                    x-kubernetes-validations:
+                    - message: state and kind counts must describe the same bounded
+                        set
+                      rule: self.stopped + self.answered + self.unknownState <= 64
+                        && self.stopped + self.answered + self.unknownState == self.beforeStart
+                        + self.interrupted + self.noId + self.unknownKind
+                    - message: no-id results must be unknown and request counts must
+                        fit the record
+                      rule: self.noId <= self.unknownState && self.rejectedRequests
+                        >= self.stopped + self.answered + self.unknownState && self.rejectedRequests
+                        <= 32 * (self.stopped + self.answered + self.unknownState)
+                    - message: a newer-login stop needs a stopped subagent and a time
+                        within the observation
+                      rule: '!has(self.stoppedAfterNewerLoginSince) || (self.stopped
+                        > 0 && self.stoppedAfterNewerLoginSince <= self.observedAt)'
+                  wake:
+                    properties:
+                      observedAt:
+                        description: ClaudeAuthTimestamp preserves nanoseconds through
+                          the CRD and JSON readers.
+                        format: date-time
+                        maxLength: 30
+                        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?Z$
+                        type: string
+                      state:
+                        enum:
+                        - clear
+                        - waiting-for-login
+                        - held
+                        - uncertain
+                        maxLength: 17
+                        type: string
+                    required:
+                    - observedAt
+                    - state
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: at least one login observation is required
+                  rule: has(self.subagents) || has(self.rejection) || has(self.wake)
+                    || has(self.lastHold)
               codexRemoteStop:
                 description: |-
                   CodexRemoteStop retains the current stop operation, including the original
