@@ -245,7 +245,7 @@
 # DEV_ENV_MEMORY_GUARD=1 (OP1483), which nothing here does. No new env, mount or template field.
 # Rollback image (2.117.0, OP1357), both references together:
 # ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
-image: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
+image: ghcr.io/thaynes43/dev-env:2.121.0@sha256:01bc7973b677f12c47b47c6e710ebda6e8f39286ba934c02109acfb39231f0b0
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
@@ -255,7 +255,7 @@ image: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.121.0@sha256:01bc7973b677f12c47b47c6e710ebda6e8f39286ba934c02109acfb39231f0b0
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
