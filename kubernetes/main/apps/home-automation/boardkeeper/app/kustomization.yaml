@@ -1,0 +1,19 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: home-automation
+components:
+  - ../../../../../shared/components/common/repos/app-template
+resources:
+  - ./externalsecret.yaml
+  - ./helmrelease.yaml
+  - ./networkpolicy.yaml
+# Its own chart source, so that taking this away cannot take that of the other apps along.
+patches:
+  - target:
+      kind: OCIRepository
+      name: app-template
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: boardkeeper-app-template

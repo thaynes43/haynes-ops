@@ -1,0 +1,47 @@
+---
+# What this pod may do with the token of Home Assistant is written here, not only in its code: read sensors, the weather and calendars, and
+# ask for the forecast. Everything else gets a 403 from Cilium before it reaches Home Assistant. There is no way to the board, to the rest of
+# the home network or to the internet.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: boardkeeper
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: boardkeeper
+      app.kubernetes.io/controller: main
+  enableDefaultDeny:
+    ingress: true
+    egress: true
+  # Nobody asks it yet. The panel gateway gets its rule together with its keys. The probes come from the node and need none.
+  ingress:
+    - {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchName: home-assistant.home-automation.svc.cluster.local
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: home-automation
+            app.kubernetes.io/name: home-assistant
+      toPorts:
+        - ports:
+            - port: "8123"
+              protocol: TCP
+          rules:
+            http:
+              - method: '^GET$'
+                path: '^/api/states/(sensor|weather)[.][a-z0-9_]+$'
+              - method: '^GET$'
+                path: '^/api/calendars/calendar[.][a-z0-9_]+[?].*$'
+              - method: '^POST$'
+                path: '^/api/services/weather/get_forecasts[?]return_response$'
