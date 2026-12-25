@@ -27,9 +27,10 @@
 # DevEnvClaudeSessionStandingRejection and DevEnvClaudeSessionSubagentsStillStopped
 # (dev-env DESIGN-069 section 5.5 part D; OP1492): a session still refused 3 minutes after
 # a login change, and subagents still stopped 30 minutes after the newer login. The longest
-# routine change seen so far took 100 seconds, so it should fire neither. The keeper's own page for a login that
-# needs Tom is separate and unchanged. Both read the operator's gauges, which end when the
-# session ends or its observation is 5 minutes old. Without an operator that has them
+# routine change seen so far took 100 seconds, so it should not fire the first. It fires the
+# second if it stopped a subagent that nobody resumed. The keeper's own page for a login
+# that needs Tom is separate and unchanged. Both read the operator's gauges, which end when
+# the session ends or its observation is 5 minutes old. Without an operator that has them
 # (dev-env#1370) they never fire.
 #
 # DevEnvRescueFailed: a session's newest rescue failed (condition RescueFailed True).
