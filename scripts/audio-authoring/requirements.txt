@@ -1,6 +1,6 @@
-ai-edge-litert==2.4.1
+ai-edge-litert==2.5.0
 huggingface-hub==1.33.0
-mcp==2.3.0
+mcp==2.4.1
 numpy==2.5.5
 sentencepiece==0.2.3
 soundfile==0.14.0
