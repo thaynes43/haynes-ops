@@ -15,13 +15,11 @@ spec:
   # replayed past the fork point (CNPG never rewinds standbys → manual
   # destroy + re-clone is the only way back).
   failoverDelay: 120
-  # Only count a replica Ready while it is actually streaming and near-current,
-  # so a wedged/lagging replica drops out of the -r/-ro Services instead of
-  # serving stale reads while the Cluster reports healthy.
-  probes:
-    readiness:
-      type: streaming
-      maximumLag: 64Mi
+  # No `probes.readiness.type: streaming` here. With it, both standbys go
+  # not-Ready as soon as the primary is gone, and CNPG 1.30 waits for a Ready
+  # standby before it promotes one or recreates the primary: a deadlock. On
+  # 2026-12-25 a reboot of the primary's node left postgres16 without a primary
+  # for that reason. A wedged or lagging standby has to be found by alerting.
   storage:
     size: 100Gi
     storageClass: openebs-hostpath
