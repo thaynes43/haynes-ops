@@ -110,8 +110,10 @@ DESIGN-064 8.1).
   ends the old Claude token at once, and a pod gets the new one up to about 100 s later.
   A subagent that sends a request in that gap ends as failed. A test on Claude Code
   2.1.354 with a fake provider (dev-env PR 1356) resumed three such subagents by agent
-  ID: each kept its history, and no tool call ran twice. Starting new ones repeats the
-  work and its cost.
+  ID: each kept its history, and no tool call ran twice. The model's answers there were
+  scripted, so this shows what the CLI does, not that a real model avoids repeating a
+  step. Only a rejected login (HTTP 401) was tested, and only on Claude. Starting new
+  subagents repeats the work and its cost.
 - **2026-11-26, a shell step handed to the phone.** Asked from Remote Control to renew
   the Codex login, an agent followed Claude Code's default advice for logins and asked
   Tom to type `! agent-run keeper-login codex url`, to keep the link off the

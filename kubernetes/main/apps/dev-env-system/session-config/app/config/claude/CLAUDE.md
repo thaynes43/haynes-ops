@@ -304,11 +304,15 @@ Delegate within your provider; use `agent-run` only when the task needs a sessio
   audio, copy, docs).
 - `sonnet-worker`: routine work (search, specified fixes, mechanical edits, tests, CI
   triage). Send a shallow result to Opus. Fable is not a subagent tier.
-- **Resume a failed subagent, do not replace it (OP1487).** When a subagent ends on a
-  login or API error, wait for your own session to work again, then send it a message by
-  its agent ID (Claude: `SendMessage`). That starts a new run with the old history, so
-  have it check its last step first. Start a new subagent only if there is no ID (Explore
-  and Plan can give none) or the resume fails.
+- **Resume a Claude subagent cut off by a login change (OP1487).** When a native
+  subagent's result or notification says `authentication_failed` (HTTP 401), wait until
+  your own next request succeeds, then send it one `SendMessage` by its agent ID. That
+  starts a new run with its old history: have it check what its last tool call already
+  changed, and the work's current state, before it repeats anything. Start one new
+  subagent only if there is no ID (Explore and Plan can give none) or that resume fails,
+  and hand it that state. Never resume one that finished, was stopped, met a denial or a
+  usage limit, or whose work a pause, hold or budget threshold covers. This is not
+  `agent-run resume`. Codex has no tested equivalent; the rule does not apply to it yet.
 
 ## Traps
 
