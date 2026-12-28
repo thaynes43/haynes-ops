@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: boardkeeper-plan
+    namespace: home-automation
+type: Opaque
+stringData:
+    BOARD_TOKEN: ENC[AES256_GCM,data:qLC79ErndNbnmWfAyKGYzNQLUEbMq45MEw0YJFhYsmbf2TdthDKm4sjVvQ==,iv:BrYDQhBVqf/d9kevvIIsWd0/gBur5Or8B1F3LvGdasY=,tag:0Aa/fO7VUutWETtPyKLTAw==,type:str]
+    plan.toml: ENC[AES256_GCM,data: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,iv:5Adpi2NmOCwC/FbSipadCJUEzKJs+MIO4GrivORBwI4=,tag:4ilCHWCvXaQttQR6JRh2kA==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBvSytDR3M2emFFeWtwdGo2
+            Ynhvc21VZmk2elpqY3MvMzcwTTJIR3dnYVZvCmloeDlBOUUvUDZ6WjVYRndqUVhh
+            aHpEUktLNWtMZkhOUEFBa0YvOE1JMUUKLS0tIGRUWUI1MDZxOUt1dFBQTXUxRmdp
+            N3hCdUUzdnlnUDdJZVJTUFFiOVo1cVUK/9tmMG4oACXne5MGvcnI6v9uDE8U7Vwh
+            wPBwVoH0nwp6pWsQTq6XFfQn0ooBqpKWYGgJ6u+KY/TFxLD7ITh4oA==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1fgcpv3pj63g59knp6vlz9xxru4hv9apyueg3fc0637hawc53ey3qp4xugr
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-28T15:32:22Z"
+    mac: ENC[AES256_GCM,data:1FeIDjokgkgmY6lLqUIyJi6/0aZqO9gGXEwRiSCQg6hljzz+kBAbsZp2+Vh5TxlOVjz6ZxYKpHwjbwtdMTfseEJUbwedMggr3p3l5GfHYElYz0oIJNd45WhKOZYE3UoP3hefAkTn+5edZaFjGVY7aeciyEYSMFYzZhRU1aijd3o=,iv:qmNdLlHGYuxkypSbVve5EXIMeQ6GcUb5JTzjvOoF6Mw=,tag:7ZICQ2rFTrQfARgMIFDnHg==,type:str]
+    version: 3.13.3
