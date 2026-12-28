@@ -118,13 +118,17 @@ def behavior():
          limit(S, f"_x20 {8 * GI}x200", uid=U2)],
         [check("2m30s", MEM), check("3m", MEM, hi), check("10m", MEM, hi),
          check("32m", MEM, hi), check("34m", MEM)]))
-    # A peak at 3m while the limit of the same pod is missing; the limit is there from 5m
-    # to 5m15s and goes again.
+    # One pod. Its limit is there until 2m and memory is at 50%. The limit goes missing,
+    # the peak comes at 3m, and the limit is back from 5m to 5m15s only.
     tests.append(group(
         "memory: an old peak fires when the pod's missing limit comes back for a moment",
-        [ws(S, PEAK), limit(S, f"_x20 {8 * GI}x1 stale")],
-        [check("4m30s", MEM), check("5m", MEM, hi), check("34m", MEM, hi),
-         check("36m", MEM)]))
+        [ws(S, PEAK), limit(S, f"{8 * GI}x7 stale _x11 {8 * GI}x1 stale")],
+        [check("1m30s", MEM), check("4m30s", MEM), check("5m", MEM, hi),
+         check("34m", MEM, hi), check("36m", MEM)],
+        [dict(expr=f'kube_pod_container_resource_limits{{pod="{S}"}}', eval_time=when,
+              exp_samples=[dict(labels=limit(S, "")["series"], value=8 * GI)] if there else [])
+         for when, there in (("1m45s", True), ("2m", False), ("4m45s", False), ("5m", True),
+                             ("5m15s", True), ("5m30s", False))]))
     # Raised in place from 8Gi to 24Gi; memory is at 12Gi while the old limit still shows.
     tests.append(group(
         "memory: a jump right after a raise in place gives the known false warning",
