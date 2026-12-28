@@ -406,6 +406,18 @@
       matchFileNames: ['.github/workflows/flux-local.yaml'],
       allowedVersions: '/^3\\.12(?:\\.\\d+)?$/',
     },
+    {
+      description: [
+        'HELD ghcr.io/music-assistant/server auto-merge for every update type: Renovate still opens the PR, and a person merges it. The night lane reads this rule and does not put such a PR in lane A.',
+        'Reason: a Music Assistant rollout has twice left the Kitchen Sonos speaker unavailable until someone acted. 2026-12-28: Kitchen went unavailable at 03:10:40Z and the 2.11.3 pod was created at 03:10:41Z (PR #5521, merged by Renovate at 03:04:43Z). 2026-12-25: it went unavailable at 04:55:16Z and the 2.11.2 ReplicaSet was created at 04:55:18Z (PR #5505, merged by Renovate at 04:41:35Z). Measured from ReplicaSets and Home Assistant history. This rule does not bring Kitchen back, and it does not prove why the room is not rediscovered after a rollout.',
+        'Scope: this one image. The busybox init container in the same HelmRelease and every other home-automation app keep their auto-merge tier.',
+        'Resume: MANUAL — delete this rule when OP1532 shows Kitchen surviving a Music Assistant rollout.',
+        'Recorded: 2026-12-28 by claude (OP1532). Related: OP1529.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/music-assistant/server'],
+      automerge: false,
+    },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding
     //   protection (Host/Origin validation on every route, 403 for non-loopback Host).
