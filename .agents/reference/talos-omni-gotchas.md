@@ -106,7 +106,7 @@ Omni) then goes out the VPN with an unstable exit IP, so **Omni shows the machin
 `connected: false` / `POWERED_OFF` and never starts the install.**
 
 - **Tell:** node's own dashboard shows SideroLink ✓ / CONNECTIVITY ✓, but
-  `omnictl get machinestatus <id>` says `connected: false`; logs spam
+  `omnictl get machinestatus <id> -o json | jq .spec.connected` says `false`; logs spam
   `RouteSpecController ... Src:192.168.30.x Gateway:192.168.30.1 ... file exists`.
 - **Fix:** disconnect the VPN NIC in Proxmox for the install
   (VM → Hardware → Network Device `net1` (vmbr2) → Disconnect/Remove), so egress
@@ -282,6 +282,40 @@ template therefore repeats `pid` and `ephemeral-storage` next to its own `cpu`/`
   `kubectl get node <n> -o jsonpath='{.status.allocatable}'`.
 
 ---
+
+## 9. Some Omni reads print the join token
+
+The join token lets its holder register a machine with our Omni account. It is no login and
+puts nothing into the cluster, but it is a secret. In an agent session, tool output goes to
+the model provider and into the stored transcript, so a printed token has left the house
+(OP1557).
+
+**These print it. Do not run them in a session:**
+
+- `omnictl get machinestatus -o yaml` or `-o json` without a filter: the record holds the
+  node's kernel command line.
+- `omnictl jointoken list`, `kernel-args`, `machine-config` and `omni-endpoint`, and
+  `omnictl get` on any join token type: the token is the record's ID.
+- `omnictl get` on installation media configurations or connection parameters.
+- `talosctl get kernelcmdline`, `talosctl read /proc/cmdline` and `talosctl dmesg` from boot.
+
+**Read node state with a list of the fields you want,** never with a filter that removes the
+ones you do not want:
+
+```bash
+omnictl get machinestatus -o json | jq '{id: .metadata.id} + (.spec | {connected, maintenance, talosversion})'
+```
+
+Does every node hold its own saved token, so that replacing the shared one is safe? This
+prints only IDs and states; `1` means saved to disk:
+
+```bash
+omnictl get nodeuniquetokenstatuses -o json | jq '{id: .metadata.id, state: .spec.state}'
+```
+
+**Never test a key by printing part of it.** Print its length, or compare it with `cmp`.
+
+Replacing the token is Tom's step, in the Omni web page. The steps are in OP1557.
 
 ## Quick triage map
 
