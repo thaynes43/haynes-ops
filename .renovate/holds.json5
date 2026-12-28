@@ -418,6 +418,19 @@
       matchFileNames: ['.github/workflows/flux-local.yaml'],
       allowedVersions: '/^3\\.12(?:\\.\\d+)?$/',
     },
+    {
+      description: [
+        'TEMPORARY HOLD ghcr.io/music-assistant/server auto-merge for every update type (approved on OP1532 note 14499): Renovate still opens the PR, and a person merges it. The night lane reads this rule and does not put such a PR in lane A.',
+        'Reason: a Music Assistant rollout has twice been followed by the Kitchen Sonos speaker going unavailable, and the room stayed down until someone acted. 2026-12-28: Kitchen went unavailable at 03:10:40Z and the 2.11.3 pod was created at 03:10:41Z (PR #5521, merged by Renovate at 03:04:43Z). 2026-12-25: it went unavailable at 04:55:16Z and the 2.11.2 ReplicaSet was created at 04:55:18Z (PR #5505, merged by Renovate at 04:41:35Z). Measured from ReplicaSets and Home Assistant history. The rollout is not shown to be the whole cause: two separate faults were found on 2026-12-28 (OP1529 notes 14472 and 14481), the Kitchen room not being rediscovered and Home Assistant keeping the server\'s old address. This rule does not fix either fault and does not bring Kitchen back.',
+        'Scope: this one image. The busybox init container in the same HelmRelease and every other home-automation app keep their auto-merge tier.',
+        'Resume: restore automatic merges (delete this rule) when a real Music Assistant rollout has kept, or by itself regained, both the Home Assistant connection to Music Assistant and the Kitchen room, shown on OP1532.',
+        'Review by 2027-01-11: lift it or renew it on OP1532; not a standing manual queue.',
+        'Recorded: 2026-12-28 by claude (OP1532). Related: OP1529.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/music-assistant/server'],
+      automerge: false,
+    },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding
     //   protection (Host/Origin validation on every route, 403 for non-loopback Host).
