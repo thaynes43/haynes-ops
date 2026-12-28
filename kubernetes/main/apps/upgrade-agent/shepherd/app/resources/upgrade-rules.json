@@ -1444,6 +1444,7 @@
           "kubernetes/main/apps/frontend",
           "kubernetes/main/apps/frontend/haynesnetwork-mcp-hop/app",
           "kubernetes/main/apps/home-automation/appdaemon/app",
+          "kubernetes/main/apps/home-automation/boardkeeper/app",
           "kubernetes/main/apps/home-automation/cigar-mcp-hop/app",
           "kubernetes/main/apps/home-automation/esphome/app",
           "kubernetes/main/apps/home-automation/go2rtc/app",
