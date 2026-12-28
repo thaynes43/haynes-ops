@@ -72,9 +72,9 @@ def container_alert(*, pod=LIDARR, container="exportarr", fp="0000000000000001",
     }
 
 
-def flux_alert(namespace, name, kind, fp):
+def flux_alert(namespace, name, kind, fp, *, starts=START):
     return {
-        "fingerprint": fp, "startsAt": utc(START),
+        "fingerprint": fp, "startsAt": utc(starts),
         "labels": {"alertname": "FluxReconciliationFailure", "severity": "critical",
                    "exported_namespace": namespace, "name": name, "customresource_kind": kind},
         "annotations": {"summary": f"{kind} {namespace}/{name} reconciliation failing"},
@@ -1017,6 +1017,98 @@ def revert_to_main(replay, checks):
                  f"{len(stale)} switch-time entries remain")
 
 
+def storm_interaction(replay, checks):
+    mixed_at = FIRST + 2 * STEP
+    late_at = mixed_at + STEP
+    last_at = late_at + STEP
+    first = flux_alert("media", "replay-a", "Kustomization", "0000000000000061")
+    refire = dict(first, startsAt=utc(mixed_at - timedelta(minutes=1)))
+    other = [
+        flux_alert("media", "replay-b", "Kustomization", "0000000000000062",
+                   starts=mixed_at - timedelta(minutes=3)),
+        flux_alert("media", "replay-c", "Kustomization", "0000000000000063",
+                   starts=mixed_at - timedelta(minutes=2)),
+    ]
+    late = flux_alert("ai", "replay-d", "Kustomization", "0000000000000064",
+                      starts=late_at - timedelta(minutes=1))
+    last = flux_alert("database", "replay-e", "Kustomization", "0000000000000065",
+                      starts=last_at - timedelta(minutes=1))
+    mixed = [refire, *other]
+    # Main's media cooldown keeps the mixed cycle free. This lets the test
+    # keep the one-unit limit and test storm suppression independently of
+    # two eligible diagnoses competing for the same cycle.
+    plan = [(FIRST, [first]), (FIRST + STEP, []), (mixed_at, mixed),
+            (late_at, [*mixed, late]), (last_at, [*mixed, late, last])]
+
+    def identity(alert):
+        labels = alert["labels"]
+        return labels["exported_namespace"], labels["name"], alert["startsAt"]
+
+    def singleton_times(run):
+        times = {}
+        for event in run.events:
+            if event["kind"] == "diagnosis" and not event["storm"]:
+                times.setdefault(identity(event), event["now"])
+        return times
+
+    def cycle_times(times):
+        return [hm(datetime.fromtimestamp(at, timezone.utc)) for at in times.values()]
+
+    runs = timeline(replay, plan)
+    actual = singleton_times(replay)
+    with tempfile.TemporaryDirectory(prefix="responder-replay-") as directory:
+        reference = Replay(Path(directory), responder_source("baseline"))
+        timeline(reference, plan)
+        expected = singleton_times(reference)
+        checks.check("A7 reference: main diagnoses at 08:20Z, 08:50Z and 09:00Z",
+                     expected == {identity(a): int(at.timestamp())
+                                  for a, at in [(first, FIRST), (late, late_at), (last, last_at)]}
+                     and reference.counts["diagnosis"] == 3,
+                     f"main single diagnoses at {cycle_times(expected)}")
+    checks.check("A7: every main diagnosis happens at the same cycle or earlier",
+                 all(key in actual and actual[key] <= at for key, at in expected.items()),
+                 f"main single diagnoses at {cycle_times(expected)}; source at {cycle_times(actual)}")
+    checks.check("A7: the new start gets its own diagnosis at 08:40Z",
+                 actual.get(identity(refire)) == int(mixed_at.timestamp()),
+                 f"source single diagnoses at {cycle_times(actual)}")
+    mixed_state = runs[2][3]
+    _, receipt = receipt_for(mixed_state, first)
+    checks.check("A7: the mixed cycle claims the new start and schedules its re-read",
+                 mixed_state.get(incident_key(refire)) == claim("FluxReconciliationFailure", mixed_at)
+                 and receipt.get("incident") == incident_key(refire)
+                 and receipt.get("new_starts") == "1"
+                 and receipt.get("next_check") == epoch(mixed_at + RECHECK))
+    storm_count = sum(event["storm"] for event in replay.events if event["kind"] == "diagnosis")
+    checks.check("A7: the mixed timeline creates no storm or alertname-wide cooldown",
+                 storm_count == 0 and "cool.FluxReconciliationFailure._all" not in replay.state,
+                 f"{storm_count} storm diagnoses")
+
+
+def first_time_storm(replay, checks):
+    name = "FluxReconciliationFailure"
+    alerts = [
+        flux_alert("media", "replay-b", "Kustomization", "0000000000000062"),
+        flux_alert("database", "replay-c", "Kustomization", "0000000000000063"),
+        flux_alert("ai", "replay-d", "Kustomization", "0000000000000064"),
+    ]
+    late = flux_alert("downloads", "replay-e", "Kustomization", "0000000000000065")
+    plan = [(FIRST, alerts), (FIRST + STEP, [*alerts, late])]
+    actual = timeline(replay, plan)
+    with tempfile.TemporaryDirectory(prefix="responder-replay-") as directory:
+        reference = Replay(Path(directory), responder_source("baseline"))
+        expected = timeline(reference, plan)
+        checks.check("A7 neighbor: same per-cycle diagnoses and pages as main",
+                     [d for _, _, d, _ in actual] == [d for _, _, d, _ in expected] == [(1, 1), (0, 0)])
+        checks.check("A7 neighbor: same persisted state as main after both cycles",
+                     [state for _, _, _, state in actual] == [state for _, _, _, state in expected])
+    checks.check("A7 neighbor: three first-time incidents get one storm diagnosis",
+                 [e["storm"] for e in replay.events if e["kind"] == "diagnosis"] == [True])
+    checks.check("A7 neighbor: all three claims and the storm cooldown persist, with no late claim",
+                 all(replay.state.get(incident_key(a)) == claim(name, FIRST) for a in alerts)
+                 and replay.state.get(f"cool.{name}._all") == claim(name, FIRST)
+                 and incident_key(late) not in replay.state)
+
+
 CASES = {
     "1-unresolved": unresolved,
     "2-refire": refire,
@@ -1029,7 +1121,7 @@ CASES = {
     "10-imagegen-new-failure": imagegen_new_failure,
 }
 # The corrected set replaces cases 1 and 2, branches inside case 10, keeps the
-# candidate's expectations for 3 to 9 (A6) and adds cases 11 to 13.
+# candidate's expectations for 3 to 9 (A6) and adds cases 11 to 15.
 CORRECTED_CASES = {
     "1-unresolved": unresolved_corrected,
     "2-refire": refire_corrected,
@@ -1037,6 +1129,8 @@ CORRECTED_CASES = {
     "11-flap-caps": flap_caps,
     "12-underivable-identity": underivable_identity,
     "13-revert-to-main": revert_to_main,
+    "14-storm-interaction": storm_interaction,
+    "15-first-time-storm": first_time_storm,
 }
 
 

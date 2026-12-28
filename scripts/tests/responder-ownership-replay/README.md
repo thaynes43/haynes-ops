@@ -221,7 +221,7 @@ set itself changes nothing in respond.sh; the script that meets it is
 described [below](#corrected-candidate-op1546). The `baseline` and
 `candidate` sets and their counts are unchanged. The set replaces cases 1 and 2, adds a
 corrected branch to case 10, keeps the candidate's expectations for
-cases 3 to 9, and adds cases 11 to 13. Each assertion's label starts
+cases 3 to 9, and adds cases 11 to 15. Each assertion's label starts
 with the rule it encodes. A failed check prints a short bracketed
 detail of clock times and counts.
 
@@ -261,6 +261,11 @@ workload's first diagnosis. Later diagnoses do not restart it.
   workload (3), the urgent re-read (8) and distinct Flux objects (9)
   keep the candidate's expectations. A receipt may carry more fields
   and a newer schema version.
+- **A7, storm threshold.** Only incidents outside an open workload
+  window count toward the storm threshold. New starts inside that
+  window remain eligible for a singleton diagnosis below the
+  threshold. A storm of three first-time incidents gets one
+  diagnosis and the alertname-wide cooldown.
 
 ### Flap or new problem
 
@@ -325,6 +330,20 @@ recorded Lidarr incident's start times were not captured.
   10:10Z, quiet, S5 at 10:30Z. It then runs one cycle at 08:20Z + 167 h
   and one at 08:20Z + 174 h. A reference fork runs phase 2 on only the
   main-shaped entries. A counterfactual runs the whole timeline on main.
+- **14. Storm interaction.** A synthetic FluxReconciliationFailure
+  is diagnosed at 08:20Z and goes quiet at 08:30Z. At 08:40Z a new
+  start for the same workload and two other first-time incidents
+  are firing in media. The pinned main script skips all three
+  on the namespace cooldown and diagnoses two later incidents in
+  different namespaces at 08:50Z and 09:00Z. The corrected script
+  at `ba0e5ed6` instead forms a storm at 08:40Z and skips both late
+  incidents. The case uses the default one-unit limit, compares
+  diagnosis times to a separate replay of main, and checks the new
+  start's singleton diagnosis and re-read receipt at 08:40Z.
+- **15. First-time storm.** Three first-time FluxReconciliationFailure
+  incidents at 08:20Z get one storm diagnosis and one page, with all
+  three claims and the alertname-wide cooldown. A fourth incident
+  at 08:30Z is skipped. The case compares both cycles with main.
 
 ### Revert finding
 
@@ -366,7 +385,7 @@ still give 68/0, 82/0 and 49/33, and the handoff suite gives 108/0.
 | 11. Flap caps | 2/9 (A1, A2, A3) | 5/6 | 11/0 |
 | 12. Underivable identity | 3/4 (A4) | 6/1 (seam precondition only) | 7/0 |
 | 13. Revert to main | 5/2 (A5 decisions) | 4/3 (no receipt to revert from) | 7/0 |
-| **Total** | **74/31** | **63/42** | **105/0** |
+| **Cases 1 to 13 total** | **74/31** | **63/42** | **105/0** |
 
 The first column now comes from `--source candidate --expect corrected`
 and the last from `--source working --expect corrected` (OP1546). No
@@ -378,9 +397,9 @@ because main has no identity program.
 
 ## Corrected candidate (OP1546)
 
-The working-tree respond.sh meets `--expect corrected`. The only
-behaviour change is in respond.sh; the harness gained only the pinned
-`candidate` source. In plain terms:
+The corrected script at `ba0e5ed6` passes cases 1 to 13. Cases 14
+and 15 cover its storm interaction separately. The ownership
+changes are:
 
 - A new start time for a workload is a new problem. It is diagnosed at
   the first cycle that sees it. The workload's own cooldown entry no
@@ -412,13 +431,12 @@ behaviour change is in respond.sh; the harness gained only the pinned
   workload or Flux object label and an empty or missing fingerprint.
   The first candidate's "could not derive workload identity" skip is
   gone.
-- Unchanged: storm collapse and its alertname-wide cooldown, fail
-  closed on unreadable state and on failed claim writes, the claim
-  before every diagnosis and re-read, the six-hour length, the spend
-  guard, the per-run limit, the page cap, the urgent handoff and its
-  `alertname@namespace` order signature, the page text and the legacy
-  namespace cooldown. There is no new page type and no new external
-  call.
+- A durable claim precedes every diagnosis and re-read. Unreadable
+  state and failed claim writes fail closed. The six-hour storm and
+  legacy namespace cooldowns still apply. The responder uses its
+  existing spend guard, per-run limit, page cap, page type and text,
+  external calls, and the urgent handoff with its
+  `alertname@namespace` order signature.
 
 The named variables sit beside `COOLDOWN_HOURS`. None is set in the
 HelmRelease.
@@ -572,12 +590,6 @@ Paths of the corrected candidate that the replay does not cover:
   take that slot ahead of another workload's first incident and delay
   it by a cycle. Main would have skipped the new start on its namespace
   cooldown.
-- A new start counts toward the storm threshold. With two other
-  unhandled incidents of its alertname it makes a storm: one diagnosis
-  and an alertname-wide cooldown that skips later distinct incidents of
-  that alertname for six hours. On main the namespace cooldown would
-  have kept the new start out of the group. The first candidate has the
-  same effect for distinct workloads.
 - If the schedule write after a diagnosis fails, the receipt still
   describes the previous start, and the new start gets no re-read. The
   first candidate has the same gap for a first diagnosis.
