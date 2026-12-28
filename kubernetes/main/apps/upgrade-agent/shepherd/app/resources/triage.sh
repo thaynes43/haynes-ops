@@ -295,7 +295,8 @@ state_prune() {
 #    failure with less context and never auto-remediates a pod; a false `upgrade` would waste
 #    an LLM summon AND could wrongly suppress a page). FAIL-SAFE: any git error => nonupgrade.
 #    ANY regressing id matching a merge path => upgrade (the Flux release name is the reliable
-#    signal; a real upgrade regression almost always fails the HR too). ──
+#    signal; a real upgrade regression almost always fails the HR too), EXCEPT a pod that had
+#    already FAILED before every such merge (failed_before_merges). ──
 seg_match() {  # $1=token (a whole path segment) $2=slash-wrapped path list ; rc0 if present
   local tok="$1"
   [ -n "$tok" ] || return 1
@@ -331,6 +332,43 @@ id_attributable() {  # $1=identifier $2=slash-wrapped path list ; rc0 if a merge
   esac
 }
 
+# pod_failed_at <ns> <pod> — epoch of the last container finish of a pod whose phase is Failed.
+# Prints NOTHING when the pod is not Failed or that time is not certain: a container still shown
+# running, a terminated one with no finishedAt (ContainerStatusUnknown), or an app container that
+# never ran although no init container failed (evicted, refused at admission).
+# TZ=UTC: jq 1.6 reads fromdateiso8601 in local time (see collect_regressions).
+pod_failed_at() {  # $1=ns $2=pod
+  kubectl get pod -n "$1" "$2" -o json 2>/dev/null \
+    | TZ=UTC jq -r '.status | select(.phase == "Failed")
+        | (.initContainerStatuses // []) as $init | (.containerStatuses // []) as $app
+        | select(all(($init + $app)[]; .state.running == null))
+        | select(any($init[]; (.state.terminated.exitCode // 0) != 0)
+                 or (($app | length) > 0 and all($app[]; .state.terminated != null)))
+        | [($init + $app)[].state.terminated | select(. != null) | .finishedAt | fromdateiso8601]
+        | select(all(.[]; . > 0)) | max' 2>/dev/null
+}
+
+# failed_before_merges <id> <merges> — rc0 (and both times on stdout, for the log) when <id> is a
+# pod that had already FAILED before EVERY merge in the window that touches its app path: none of
+# them can have broken it. <merges> is one "<committer epoch> /<path>/" line per changed path.
+# 2026-12-28: #5546 FIXED the cigar crawl; the crawl pod that had failed 19 h earlier was still
+# in the set, so the fix was blamed for it: a summon, BREAK-GLASS and two pages for no upgrade.
+# rc1 = attribute as before: a flux id, a pod that is not Failed (running, crash-looping), a
+# finish time that cannot be read, or a merge at or before the failure.
+failed_before_merges() {
+  local ns pod at first tok
+  case "$1" in pod/*) ;; *) return 1 ;; esac
+  ns="$(printf '%s' "$1" | cut -d/ -f2)"
+  pod="$(printf '%s' "$1" | cut -d/ -f3-)"
+  at="$(pod_failed_at "$ns" "$pod")"
+  [ -n "$at" ] || return 1
+  first="$(for tok in $(pod_tokens "$ns" "$pod"); do
+      seg_match "$tok" "$2" && printf '%s\n' "$2" | grep -F "/$tok/"
+    done | sort -n | head -n 1 | cut -d' ' -f1)"
+  [ -n "$first" ] && [ "$at" -lt "$first" ] 2>/dev/null || return 1
+  printf 'failed %s, first such merge %s' "$(date -u -d "@$at" +%FT%TZ)" "$(date -u -d "@$first" +%FT%TZ)"
+}
+
 # hr_admission_blocked <ns> <name> — rc0 if this HelmRelease failed on an ADMISSION-webhook
 # / policy DENIAL (Kyverno signature/PSS/registry, or native PSA). Such a failure is NOT
 # remediable by reverting the bump: the fix is build-side (sign the image) or a human
@@ -356,7 +394,7 @@ hr_upgrade_failed() {  # $1=ns $2=name
 }
 
 attribute() {  # $1=sig (log only) $2=REG_IDS -> "upgrade" | "nonupgrade"
-  local ids="$2" dir paths wrapped id ns name filtered
+  local ids="$2" dir paths merges wrapped id ns name filtered before
   # ── (0) EXCLUDE admission/policy-blocked HelmReleases from ALL attribution ── a Kyverno/
   # PSA admission DENIAL (unsigned image, PSS, registry, RBAC) is not fixed by reverting
   # the bump; auto-reverting would undo legit work and route around a security policy. Drop
@@ -414,6 +452,11 @@ EOF
     return 0
   fi
   paths="$(git -C "$dir" log --since="$SINCE" --name-only --pretty=format: 2>/dev/null | sed '/^$/d' | LC_ALL=C sort -u)"
+  # The same paths with the commit's COMMITTER time (when it landed on main), for
+  # failed_before_merges. A commit with no parent is the edge of the shallow clone: merges
+  # older than it are hidden, so it gets time 0 and no pod counts as failed before it.
+  merges="$(git -C "$dir" log --since="$SINCE" --name-only --pretty=format:'%x09%ct %P' 2>/dev/null \
+    | awk '/^\t/ { ct = (NF > 1) ? $1 : 0; next } NF { print ct " /" $0 "/" }')"
   rm -rf "$dir" 2>/dev/null
   if [ -z "$paths" ]; then
     log "attribution: no changed paths in the lookback window — nonupgrade."
@@ -424,6 +467,10 @@ EOF
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     if id_attributable "$id" "$wrapped"; then
+      if before="$(failed_before_merges "$id" "$merges")"; then
+        log "attribution: '$id' had already FAILED before every recent merge that touched its app path ($before) — no such merge can have broken it; NOT attributable."
+        continue
+      fi
       log "attribution: '$id' <- a recent merge touched its app path => class=upgrade."
       printf 'upgrade'
       return 0
@@ -432,7 +479,7 @@ EOF
   done <<EOF
 $ids
 EOF
-  log "attribution: no regressing workload matches a recent merge path => class=nonupgrade."
+  log "attribution: no regressing workload is attributable to a recent merge => class=nonupgrade."
   printf 'nonupgrade'
 }
 
