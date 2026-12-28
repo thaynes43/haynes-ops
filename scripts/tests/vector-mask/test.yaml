@@ -1,0 +1,73 @@
+---
+# Is the Omni join token masked before a log line is stored? (OP1557)
+# Run with the Vector version of the HelmRelease:
+#   VECTOR_DATA_DIR=<an empty folder> vector test \
+#     kubernetes/main/apps/observability/vector/app/resources/vector.yaml \
+#     scripts/tests/vector-mask/test.yaml
+# The tokens below are made up.
+tests:
+  - name: kernel command line, token at the end and in the middle
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          hostname: talosm01
+          talos-service: kernel
+          talos-level: info
+          msg: "Command line: talos.platform=metal siderolink.api=https://x.example?jointoken=MADEUPtoken+/09== net.ifnames=0 b=https://y.example?jointoken=SECONDtoken&grpc=1"
+    outputs:
+      - extract_from: talos_service_remap
+        conditions:
+          - type: vrl
+            source: |-
+              line = encode_json(.)
+              assert!(contains(line, "MADEUPtoken") == false, "first token stored")
+              assert!(contains(line, "SECONDtoken") == false, "second token stored")
+              msg = string!(.msg)
+              assert!(contains(msg, "[REDACTED]"), "no mask")
+              assert!(contains(msg, "talos.platform=metal"), "text before the token lost")
+              assert!(contains(msg, " net.ifnames=0 "), "text after the token lost")
+              assert!(contains(msg, "&grpc=1"), "text after the second token lost")
+              assert_eq!(.talos_service, "kernel")
+              assert_eq!(.hostname, "talosm01")
+
+  - name: encoded, quoted, other case, and in a nested field
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          hostname: talosm01
+          talos-service: machined
+          msg: 'url "https://x.example?JoinToken=MADEUPtoken" and jointoken%3DSECONDtoken'
+          controller.args: "siderolink.api=https://x.example?jointoken=THIRDtoken"
+    outputs:
+      - extract_from: talos_service_remap
+        conditions:
+          - type: vrl
+            source: |-
+              line = encode_json(.)
+              assert!(contains(line, "MADEUPtoken") == false, "quoted token stored")
+              assert!(contains(line, "SECONDtoken") == false, "encoded token stored")
+              assert!(contains(line, "THIRDtoken") == false, "token in another field stored")
+
+  - name: an ordinary line stays as it is
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          hostname: talosw02
+          talos-service: etcd
+          talos-level: warn
+          talos-time: "2026-12-28T23:00:00.5Z"
+          msg: "apply request took too long; join tokens are listed elsewhere"
+          count: 7
+    outputs:
+      - extract_from: talos_service_remap
+        conditions:
+          - type: vrl
+            source: |-
+              assert_eq!(.msg, "apply request took too long; join tokens are listed elsewhere")
+              assert_eq!(.count, 7)
+              assert_eq!(.level, "warn")
+              assert_eq!(.talos_service, "etcd")
+              assert_eq!(.timestamp, t'2026-12-28T23:00:00.5Z')

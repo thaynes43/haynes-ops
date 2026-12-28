@@ -59,7 +59,8 @@ is where the cost is:
   is fixed: **6050 = kernel, 6051 = service** (community/onedr0p standard).
 
 Because it reboots every node, do the kernel-log rollout deliberately (one node
-at a time, verify `/proc/cmdline` + node health between each) rather than as a
+at a time; between each, check node health and
+`talosctl -n <ip> read /proc/cmdline | tr ' ' '\n' | grep '^talos.logging.kernel='`) rather than as a
 fleet-wide `task omni:sync`.
 
 ## Verify / operate
