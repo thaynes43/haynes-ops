@@ -152,6 +152,9 @@ jobs:
       # fake gh on PATH.
       - name: Offline hand-run preflight suite
         run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_hand_run_preflight.py -v
+      # The report of every repository's update state (OP625), against a fake gh on PATH.
+      - name: Offline fleet report suite
+        run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_fleet_report.py -v
 
   success:
     if: ${{ always() }}
