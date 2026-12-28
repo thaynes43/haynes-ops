@@ -31,7 +31,7 @@ MODE="${UPGRADE_AGENT_MODE:-dryrun}"
 # an Opus launch — probe first: `claude --model <id> -p 'reply with your model id'`.
 # 2026-12-28: claude-opus-5-6 (Opus 5.6; floor claude-code 2.1.354. The older 2.1.347
 # runs the id as unrecognized, at effort `high` instead of `medium` and with a 32K
-# output cap, so the image bump has to land before this does).
+# output cap, so never run this id on an older image pin).
 MODEL="${UPGRADE_AGENT_MODEL:-claude-opus-5-6}"
 # METERED-PATH MODEL — the API key is pay-per-token, so it NEVER runs Opus or Fable
 # (Tom's rule 2026-08-23: no Fable on API pricing; use Sonnet). Sonnet 5.5 is
