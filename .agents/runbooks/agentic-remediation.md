@@ -121,11 +121,14 @@ directory the responder's shallow clone actually searches:
   `claude-code` / `CLAUDE_CODE_OAUTH_TOKEN` (a `claude setup-token`, first
   wired 2026-07-13 per dev-env saga backlog 07, unchanged on the dev-env-ops PVC
   since 2026-08-20; setup tokens last about a year). Nothing records its mint
-  date or warns before it expires. When it dies, the shepherd and responder quietly fall
-  back to the metered key (capped at $50 + $15 a month), and the only alarm is
-  dev-env-ops' daily setup-token probe (page "[dev-env-ops] claude SETUP TOKEN
-  rejected", since #3414; before that the probe's page named the wrong file).
-  Re-mint it before about 2027-07 (ceremony: dev-env saga backlog 04-auth.md).
+  date. The credential register (OP565,
+  `kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`)
+  holds an estimate, 2027-07-13. It warns 30 days before that and pages 7 days before.
+  When the token dies, the shepherd and responder quietly fall back to the metered key
+  (capped at $50 + $15 a month), and the only other alarm is dev-env-ops' daily
+  setup-token probe (page "[dev-env-ops] claude SETUP TOKEN rejected", since #3414;
+  before that the probe's page named the wrong file). Re-mint it before then (ceremony:
+  dev-env saga backlog 04-auth.md) and change its date in the register.
   It is a different credential from the monthly Max login below.
 
 ## dev-env-ops Max login (Remote Control for `wo-*`/`esc-*`)
@@ -249,6 +252,11 @@ x bash -c 'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY claude auth statu
 x bash /opt/dev-env-ops/rc-selftest.sh           # SELFTEST: REGISTERED
 x tmux kill-session -t login
 ```
+
+5. Change the date of `claude-login-dev-env-ops` in the credential register,
+   `kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`,
+   to the one `login-check.sh` printed. Open the PR in the same session: until it is
+   merged, `CredentialExpiringSoon` counts down to the old date.
 
 `rc-selftest.sh` starts `claude --remote-control wo-rc-selftest-<stamp>` with no
 prompt in its own tmux session (`rcselftest`, never `ops`). It waits for the

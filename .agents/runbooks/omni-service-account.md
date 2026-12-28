@@ -95,6 +95,12 @@ omnictl serviceaccount destroy haynes-ops-agent # revoke (e.g. if the key leaks)
 Rotate the key in 1Password whenever you renew. Destroying the SA immediately
 invalidates the key everywhere it's used.
 
+Then change the key's date in the credential register,
+`kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`, to
+the EXPIRATION that `omnictl serviceaccount list` shows. The register warns 30 days before
+that date and pages 7 days before, until the date in the file changes. A new service
+account needs an entry there, and a destroyed one is removed.
+
 ## Related gap — CLOSED 2026-07-17
 
 ~~Flux's own `gotk_*` controller metrics are not scraped~~ — the PodMonitor was always
