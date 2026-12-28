@@ -1037,8 +1037,9 @@ def storm_interaction(replay, checks):
     # Main's media cooldown keeps the mixed cycle free. This lets the test
     # keep the one-unit limit and test storm suppression independently of
     # two eligible diagnoses competing for the same cycle.
+    # The two first-time incidents clear before the later arrivals.
     plan = [(FIRST, [first]), (FIRST + STEP, []), (mixed_at, mixed),
-            (late_at, [*mixed, late]), (last_at, [*mixed, late, last])]
+            (late_at, [refire, late]), (last_at, [refire, late, last])]
 
     def identity(alert):
         labels = alert["labels"]

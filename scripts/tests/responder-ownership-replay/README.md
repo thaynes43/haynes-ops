@@ -333,9 +333,10 @@ recorded Lidarr incident's start times were not captured.
 - **14. Storm interaction.** A synthetic FluxReconciliationFailure
   is diagnosed at 08:20Z and goes quiet at 08:30Z. At 08:40Z a new
   start for the same workload and two other first-time incidents
-  are firing in media. The pinned main script skips all three
-  on the namespace cooldown and diagnoses two later incidents in
-  different namespaces at 08:50Z and 09:00Z. The corrected script
+  are firing in media. The two first-time incidents clear before
+  the later arrivals. The pinned main script skips all three at
+  08:40Z on the namespace cooldown and diagnoses two later incidents
+  in different namespaces at 08:50Z and 09:00Z. The corrected script
   at `ba0e5ed6` instead forms a storm at 08:40Z and skips both late
   incidents. The case uses the default one-unit limit, compares
   diagnosis times to a separate replay of main, and checks the new

@@ -504,7 +504,11 @@ while [ "$i" -lt "$count" ]; do
   # up to NEW_START_CAP of them. A capped start is recorded on the receipt but
   # gets NO incident claim: state_has (in main too) reads any claim as handled,
   # so a claim would hide it for good. It is diagnosed after the window ends.
-  if [ "$scoped" = true ] && cooldown_active "$scope_key" && ! jq -e --arg k "$scope_key" --argjson cap "$NEW_START_CAP" '
+  new_start=false
+  if [ "$scoped" = true ] && cooldown_active "$scope_key"; then
+    new_start=true
+  fi
+  if [ "$new_start" = true ] && ! jq -e --arg k "$scope_key" --argjson cap "$NEW_START_CAP" '
     (.[$k] | fromjson? // {}) | ((.new_starts // "0") | tonumber? // 0) < $cap
   ' <<< "$STATE_JSON" >/dev/null 2>&1; then
     if capped="$(jq -ce --arg ck "$scope_key" --arg k "$key" --arg schema "$RECEIPT_SCHEMA" '
@@ -517,12 +521,15 @@ while [ "$i" -lt "$count" ]; do
     log "incident $key ($aname): new start inside the ${COOLDOWN_HOURS}h window after ${NEW_START_CAP} others — skip until it ends (new-start-cap)."
     continue
   fi
-  elig="$(jq -c --argjson m "$member" '. + [$m]' <<< "$elig")"
+  elig="$(jq -c --argjson m "$member" --argjson new_start "$new_start" \
+    '. + [$m + {new_start:$new_start}]' <<< "$elig")"
 done
 # Work units: storm groups first (largest first), then singletons (newest first —
 # elig preserves the candidates sort), then due re-reads of claimed incidents.
+# A new start in an open workload window cannot trigger a storm. A storm
+# that reaches the threshold still includes all eligible members.
 units="$(printf '%s' "$elig" | jq -c --argjson t "$STORM_THRESHOLD" --argjson rechecks "$rechecks" '
-  (group_by(.aname) | map(select(length >= $t)) | sort_by(-length)
+  (group_by(.aname) | map(select([.[] | select(.new_start | not)] | length >= $t)) | sort_by(-length)
      | map({type:"storm", aname:(.[0].aname), members:.})) as $storms
   | ($storms | map(.members[].key)) as $stormkeys
   | ($storms + (map(select(.key as $k | ($stormkeys | index($k)) | not))
