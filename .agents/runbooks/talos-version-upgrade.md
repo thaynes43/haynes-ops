@@ -65,6 +65,35 @@ export OMNICONFIG="$PWD/kubernetes/main/bootstrap/omni/haynes-ops-omniconfig.yam
 - **Breaking config changes:** e.g. 1.13 `machine.network.nameservers` now
   OVERWRITES lower layers (we set a complete single-server set, fine).
 
+### Before each node: is it safe to reboot now?
+
+```bash
+scripts/upgrade-agent/node_preflight.py --node talosm01          # --json for a script
+```
+
+Read-only, 2 to 10 seconds, at most a minute. Run it before the cordon and again before every
+next node. It needs `kubectl`, `talosctl` and `omnictl`, with an Omni account that may read.
+Exit 0: go. Exit 1: something is red. Exit 2: something could not be read, which also means stop.
+
+| Check | Red when |
+|---|---|
+| nodes | a node is not Ready or is cordoned, or Omni does not show it as running |
+| ceph | a warning that is not listed in the script, a placement group that is not clean, a disk or monitor down |
+| etcd | a member is missing or unhealthy, no single leader, or no quorum without this node |
+| backup | the last Omni etcd backup is 24 hours old or failed |
+| budgets | a budget for a pod here allows 0. For `postgres16-primary`, which always allows 0: no replica that the operator can move the primary to |
+| pods | a dev-env session runs here, or a pod that can run nowhere else and is not in the script's list `STAYS_WITH_NODE` |
+| activity | a declared activity, an open work order or a held change lock |
+| plex | a stream on `plex` or `plexops` (Tautulli's log, and the traffic of the pods) |
+| multus | a node lacks its multus files or a Ready multus pod |
+
+- Your own declaration is a conflict too, unless you name it: `--own act-142652-407849`.
+- To go on although a check is not green: `--accept pods "Tom agreed to stop these sessions"`. The
+  reason is printed in the result. It covers that whole check, so read the line first.
+- A new app that is pinned to one node turns `pods` red until it is in `STAYS_WITH_NODE`.
+- The sources, limits and reasons are in the script. Tests:
+  `python3 -I -B scripts/upgrade-agent/test_node_preflight.py`.
+
 ## Phase 1 — Baseline capture
 
 ```bash
