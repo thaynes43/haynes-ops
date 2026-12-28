@@ -216,9 +216,11 @@ x bash /opt/dev-env-ops/login-check.sh
 
 # 1. Start the login in its own wide tmux session in the pod. Use session `login`,
 #    never `ops`: the watcher owns `ops`. Strip both env credentials.
+#    CLAUDE_CODE_FULL_SIGN_IN_LINK keeps the long link that the last command looks for:
+#    since 2.1.330 the CLI prints a short one (the pod has 2.1.354 since 2026-12-28).
 x tmux kill-session -t login 2>/dev/null
 x tmux new-session -d -s login -x 300 -y 50 -c /home/dev \
-  "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY claude auth login; echo LOGIN_EXIT=\$?; sleep 3600"
+  "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY CLAUDE_CODE_FULL_SIGN_IN_LINK=1 claude auth login; echo LOGIN_EXIT=\$?; sleep 3600"
 x timeout 60 bash -c 'until tmux capture-pane -p -J -t login | grep -q "https://"; do sleep 2; done'
 x bash -c "tmux capture-pane -p -J -t login | grep -o 'https://claude.com/cai/oauth/authorize?[^ ]*'"
 ```
