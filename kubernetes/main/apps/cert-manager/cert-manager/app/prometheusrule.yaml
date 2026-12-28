@@ -1,0 +1,116 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+# Certificate expiry (OP564). Only severity critical reaches Tom's phone. The three
+# warnings show in Alertmanager and Grafana.
+#
+# cert-manager renews after two thirds of a certificate's life. How the limits fit:
+#
+#   life of the certificate                        renewal due at  21 days left is  7 days left is
+#   90 days (Let's Encrypt today, internal ones)   30 days left    9 days late      23 days late
+#   64 days (staging; production from 2027-02-10)  21.3 days left  8 hours late     14.3 days late
+#   45 days (Let's Encrypt from 2028-02-16)        15 days left    not due yet      8 days late
+#
+# A normal renewal takes under 5 minutes. A failed one is tried again after 1 hour, then
+# 2, then 4. Lifetimes: https://letsencrypt.org/2025/12/02/from-90-to-45
+#
+# - A certificate that renews with less than 21 days left would trip a bare 21-day limit
+#   each time. So the 21-day warning waits until the renewal is due, plus the hour of
+#   `for`.
+# - 7 days has no such condition. It is wrong only for a life under 21 days (such as the
+#   6-day Let's Encrypt profile), which nothing here uses.
+# - The page leaves out certificates that nothing serves: the staging issuer, and
+#   certificate-hayneslab, which no route uses (checked 2026-12-28). Take that name out
+#   of the expression when a route starts to use it. Both still get the warnings.
+# - A value of 0 means that there is no valid certificate: never issued, or its Secret is
+#   gone. That is not an expiry, so only CertificateRenewalOverdue reports it.
+# - keep_firing_for covers the minutes without a leader, so a cert-manager restart does
+#   not end an alert and send the page again.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cert-manager
+spec:
+  groups:
+    - name: cert-manager.rules
+      rules:
+        - alert: CertificateExpiringSoon
+          expr: |
+            (
+              max by (namespace, name) (
+                certmanager_certificate_expiration_timestamp_seconds > 0
+              ) - time() < 21 * 86400
+            )
+            unless
+            max by (namespace, name) (
+              certmanager_certificate_renewal_timestamp_seconds
+            ) > time()
+          for: 1h
+          keep_firing_for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }} has under 21 days
+              left and was not renewed.
+            description: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }} has
+              {{ $value | humanizeDuration }} left, and its renewal is due. Look at
+              `kubectl describe certificate {{ $labels.name }} -n {{ $labels.namespace }}`
+              and the cert-manager logs.
+        - alert: CertificateExpiryImminent
+          expr: |
+            max by (namespace, name) (
+              certmanager_certificate_expiration_timestamp_seconds{
+                issuer_name!="letsencrypt-staging",
+                name!="certificate-hayneslab"
+              } > 0
+            ) - time() < 7 * 86400
+          for: 15m
+          keep_firing_for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }} has under 7 days left.
+            description: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }}
+              {{ if gt $value 0.0 }}expires in {{ $value | humanizeDuration }}{{ else }}has expired{{ end }}.
+              cert-manager should have renewed it at least a week ago. What uses it fails
+              when it expires. Look at
+              `kubectl describe certificate {{ $labels.name }} -n {{ $labels.namespace }}`
+              and the cert-manager logs.
+        - alert: CertificateRenewalOverdue
+          expr: |
+            time() - max by (namespace, name) (
+              certmanager_certificate_renewal_timestamp_seconds
+            ) > 86400
+          for: 1h
+          keep_firing_for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }} is not renewed.
+            description: >-
+              Certificate {{ $labels.namespace }}/{{ $labels.name }}
+              {{ if gt $value 1e9 }}has no renewal date: it was never issued, or its Secret is gone{{ else }}should have been renewed {{ $value | humanizeDuration }} ago{{ end }}.
+              Look at
+              `kubectl describe certificate {{ $labels.name }} -n {{ $labels.namespace }}`
+              and the cert-manager logs.
+        - alert: CertificateMetricsAbsent
+          expr: |
+            absent(certmanager_certificate_expiration_timestamp_seconds)
+            or
+            absent(certmanager_certificate_renewal_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+            namespace: cert-manager
+          annotations:
+            summary: Prometheus has no certificate expiry dates from cert-manager.
+            description: >-
+              For 15 minutes no cert-manager pod has served the expiry or the renewal
+              dates, so no other certificate alert can fire. Only the leader pod serves
+              them. Check `kubectl get pods -n cert-manager`, the lease
+              kube-system/cert-manager-controller, and the ServiceMonitor
+              cert-manager/cert-manager.
