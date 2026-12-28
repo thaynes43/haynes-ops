@@ -53,18 +53,18 @@ same result.
 Memory: a single 15s peak at 90% fires at the next evaluation and names the session,
 then keeps firing for 30 minutes; the readings before the kill on 2026-12-28 fire at the
 first one above 85% (a replay of the threshold, not of the live evaluation times); a
-peak just before a pod ends fires and still shows after a resume under the same name; a
-jump right after a raise in place gives a false warning, which is accepted; 80% and
-exactly 85% stay silent; a limit raised in place from 8Gi to 24Gi clears the alert once
-`keep_firing_for` runs out; a container restart with a new container id gives one alert
-at 90%, and a restart at 50% stays silent. A pod replaced under the same name by a
-smaller one (the rescue hold pod, 8Gi then 4Gi) stays silent at 75%, and at 90% gives
-one alert at 90%, not 180%. Limits of an old and a new pod uid, or from two
-kube-state-metrics replicas, give one alert, not a matching error; a replica still on
-the old limit after a raise loses to the higher one. Another container's, resource's or
-namespace's limit is never used; another namespace or container never fires; two
-sessions give two alerts; a missing memory limit gives no alert, even beside a cpu
-limit.
+peak just before a pod ends fires and still shows after a resume under the same name; an
+old peak fires when the pod's missing limit comes back for a moment; a jump right after
+a raise in place gives a false warning, which is accepted; 80% and exactly 85% stay
+silent; a limit raised in place from 8Gi to 24Gi clears the alert once `keep_firing_for`
+runs out; a container restart with a new container id gives one alert at 90%, and a
+restart at 50% stays silent. A pod replaced under the same name by a smaller one (the
+rescue hold pod, 8Gi then 4Gi) stays silent at 75%, and at 90% gives one alert at 90%,
+not 180%. Limits of an old and a new pod uid, or from two kube-state-metrics replicas,
+give one alert, not a matching error; a replica still on the old limit after a raise
+loses to the higher one. Another container's, resource's or namespace's limit is never
+used; another namespace or container never fires; two sessions give two alerts; a
+missing memory limit gives no alert, even beside a cpu limit.
 
 HOME: 14% free bytes fires at 15 minutes, not before; 16% and exactly 15% stay silent;
 a drop at 10 minutes fires at 25 minutes and keeps firing 30 minutes after recovery, for

@@ -61,11 +61,12 @@
 # one series across a container restart in the same pod. It has no "for" (OP1556): the
 # peak stays in the window for 5 minutes, so a wait mostly delays the warning. On
 # 2026-12-28 a wait of 1 minute left 117 seconds before a kill. A kill between two 15s
-# samples, or before the next evaluation (every 30s), still comes first. Two cases warn
-# only without the wait, because the limit is there for under a minute. A real peak just
-# before a pod ends: the warning then also shows after a resume under the same name. And
-# a false one after a raise in place, when memory jumps while kube-state-metrics still
-# reports the old limit, for up to 60s.
+# samples, or before the next evaluation (every 30s), still comes first. The window
+# keeps the peak and not the limit. So three cases warn, for 30 minutes, that the wait
+# kept silent, because the limit in use is reported for under a minute. Two are real
+# peaks: one just before a pod ends, whose warning also shows after a resume under the
+# same name; and one whose limit was missing and comes back for a moment. One is false:
+# after a raise in place, memory jumps while the old limit is still reported (up to 60s).
 #
 # DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow (OP1480): a claim
 # home-<session> has under 15% of its bytes, or under 10% of its inodes, free for 15

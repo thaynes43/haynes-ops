@@ -109,7 +109,7 @@ def behavior():
          limit(S, const(4 * GI))],
         [check("2m30s", MEM), check("3m", MEM, (S, "89.5%")),
          check("3m30s", MEM, (S, "99.5%")), check("6m", MEM, (S, "99.5%"))]))
-    # The next two fire only because the rule has no "for": the join holds under a minute.
+    # The next three fire only because the rule has no "for": the join holds under a minute.
     # A real peak at 3m, the pod ends at 3m30s, and a resume starts a new pod at 5m.
     tests.append(group(
         "memory: a peak just before a pod ends fires, and still shows after a resume",
@@ -118,6 +118,13 @@ def behavior():
          limit(S, f"_x20 {8 * GI}x200", uid=U2)],
         [check("2m30s", MEM), check("3m", MEM, hi), check("10m", MEM, hi),
          check("32m", MEM, hi), check("34m", MEM)]))
+    # A peak at 3m while the limit of the same pod is missing; the limit is there from 5m
+    # to 5m15s and goes again.
+    tests.append(group(
+        "memory: an old peak fires when the pod's missing limit comes back for a moment",
+        [ws(S, PEAK), limit(S, f"_x20 {8 * GI}x1 stale")],
+        [check("4m30s", MEM), check("5m", MEM, hi), check("34m", MEM, hi),
+         check("36m", MEM)]))
     # Raised in place from 8Gi to 24Gi; memory is at 12Gi while the old limit still shows.
     tests.append(group(
         "memory: a jump right after a raise in place gives the known false warning",
