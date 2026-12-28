@@ -656,6 +656,34 @@ class PipelineCases(unittest.TestCase):
                 with self.assertRaisesRegex(qualification.QualificationRefused, 'frozen module pins were rewritten'):
                     qualification.refuse_rewritten_frozen_contract()
 
+    def test_pulled_frozen_image_id_is_bound_by_the_manifest_on_both_image_stores(self):
+        config = 'sha256:' + ('c' * 64)
+        manifest = json.dumps({'schemaVersion': 2, 'config': {'digest': config}}).encode()
+
+        def ref_for(content):
+            return 'ghcr.io/thaynes43/book-copy-writer@sha256:' + hashlib.sha256(content).hexdigest()
+
+        ref = ref_for(manifest)
+        with mock.patch.object(qualification, 'FROZEN_IMAGE', ref), mock.patch.object(pins, 'IMAGE', ref):
+            pulled = lambda image_id, digests=(ref,), content=manifest: qualification.assert_pulled_frozen(
+                ref, list(digests), image_id, content)
+            # The classic store reports the config digest, the containerd store the manifest digest.
+            self.assertEqual(pulled(config), config)
+            self.assertEqual(pulled(ref.split('@', 1)[1]), config)
+            for image_id in ('sha256:' + ('d' * 64), config[7:], '', None):
+                with self.assertRaisesRegex(qualification.QualificationRefused, 'neither the frozen config'):
+                    pulled(image_id)
+            with self.assertRaisesRegex(qualification.QualificationRefused, 'do not hash to the frozen'):
+                pulled(config, content=manifest + b'\n')
+            with self.assertRaisesRegex(qualification.FrozenRuntimeDependency, 'did not report immutable digest'):
+                pulled(config, digests=())
+        for config_value in ({}, {'digest': 'sha256:short'}, None):
+            content = json.dumps({'config': config_value}).encode()
+            ref = ref_for(content)
+            with mock.patch.object(qualification, 'FROZEN_IMAGE', ref), mock.patch.object(pins, 'IMAGE', ref):
+                with self.assertRaisesRegex(qualification.QualificationRefused, 'names no sha256 image config'):
+                    qualification.assert_pulled_frozen(ref, [ref], config, content)
+
     def test_marker_behavior_and_host_is_not_image_proof(self):
         text = qualification.reviewed_source_path('requirements.txt').read_text()
         table = qualification.marker_table(text)

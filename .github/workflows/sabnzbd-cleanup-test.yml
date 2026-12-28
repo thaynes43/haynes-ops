@@ -1,0 +1,35 @@
+---
+name: SABnzbd cleanup tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - kubernetes/main/apps/downloads/sabnzbd/app/cleanup-cronjob.yaml
+      - kubernetes/main/apps/downloads/sabnzbd/fast/cleanup-cronjob.yaml
+      - scripts/tests/sabnzbd-cleanup/**
+      - .github/workflows/sabnzbd-cleanup-test.yml
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline:
+    name: SABnzbd Cleanup Fixtures
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      SABNZBD_CLEANUP_REQUIRE_YAML: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare pinned PyYAML for the cross-check
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Run both cleanup scripts against a curl double with the runner's sh
+        run: nice -n 19 python3 -I -B scripts/tests/sabnzbd-cleanup/test_cleanup.py -v
+      - name: Run them again in the CronJobs' own curl image, offline, as uid 65534
+        timeout-minutes: 8
+        env:
+          SABNZBD_CLEANUP_IN_IMAGE: "1"
+        run: nice -n 19 python3 -I -B scripts/tests/sabnzbd-cleanup/test_cleanup.py

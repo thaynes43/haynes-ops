@@ -216,8 +216,9 @@ class ManifestTests(unittest.TestCase):
         spec = job["spec"]["template"]["spec"]
         self.assertEqual(spec["restartPolicy"], "Never")
         provision, = spec["containers"]
-        self.assertEqual(provision["image"], "docker.io/library/python:3.12.16-slim-bookworm@"
-                                             "sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d")
+        # job.yaml owns the exact digest and Renovate moves it. Python stays on 3.12 (holds.json5).
+        self.assertRegex(provision["image"],
+                         r"^docker\.io/library/python:3\.12\.[0-9]+-slim-bookworm@sha256:[0-9a-f]{64}$")
         self.assertIn({"name": "config", "mountPath": "/config", "readOnly": True},
                       provision["volumeMounts"])
         config, = [doc for doc in self.weights if doc["kind"] == "ConfigMap"]
