@@ -38,7 +38,7 @@ env:
   # only our own Dockerfile changes; bump the version half by editing the
   # WYOMING_FASTER_WHISPER_VERSION ARG (Renovate does that) and resetting the
   # revision to 1.
-  IMAGE_TAG: 3.8.1-3
+  IMAGE_TAG: 3.12.0-1
 
 jobs:
   build-and-push:
@@ -48,6 +48,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Renovate moves only the Dockerfile ARG. The cluster pulls this image by tag
+      # with no digest, so publishing a new version under the old tag would change
+      # the running whisper at its next image pull.
+      - name: Require IMAGE_TAG to name the packaged version
+        run: |
+          version="$(sed -n 's/^ARG WYOMING_FASTER_WHISPER_VERSION=//p' scripts/wyoming-whisper-gpu/Dockerfile)"
+          if ! [[ "$IMAGE_TAG" =~ ^[0-9.]+-[0-9]+$ && "${IMAGE_TAG%-*}" = "$version" ]]; then
+            echo "::error::IMAGE_TAG $IMAGE_TAG does not match wyoming-faster-whisper $version; set it to $version-1"
+            exit 1
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
