@@ -345,6 +345,18 @@
     },
     {
       description: [
+        'HELD every pip update of the ControlFoley image requirements (scripts/controlfoley/requirements.txt): the file is one pinned closure, not a list of independent packages. Renovate opens no PR for it.',
+        'Reason: the file is the full Python 3.11 / torch 2.5.1+cu121 inference closure that the digest-pinned pytorch/pytorch 2.5.1-cuda12.1-cudnn9-runtime base installs as a whole, and Renovate bumps it one package at a time. Its two group PRs can never pass the image build. #5309 (minor and patch): earlier heads failed building av 14.4.0 from source (the image has no Cython, pkg-config or C compiler), and head 5a874d48 fails because networkx 3.7 needs Python 3.12 or newer (Actions job 161998791578). It also moves torch to 2.16.0 and the nvidia-*-cu12 libraries to 12.9 and newer, past the cu121 base. #5312 (major): head cf12a602 fails because numpy 2.6.0 needs Python 3.12 or newer (Actions job 161999143287); it also moves transformers to 5.x and tokenizers to 1.x.',
+        'Not held: the Dockerfile base image. Its tag is the newest one with its cuda12.1-cudnn9-runtime suffix and its digest has not changed since 2024-10-29, so Renovate has proposed nothing for it.',
+        'Resume: MANUAL — OP541 resolves the whole set against one chosen torch and CUDA line, with one real GPU inference on the built image. Delete this rule in the PR that lands that set. The controlfoley group in groups.json5 stays for that day.',
+        'Recorded: 2026-12-28 by claude (OP541). Related: PR #5309, PR #5312. Scope: this one file.',
+      ],
+      matchManagers: ['pip_requirements'],
+      matchFileNames: ['scripts/controlfoley/requirements.txt'],
+      enabled: false,
+    },
+    {
+      description: [
         'HELD docker.io/openproject/openproject auto-merge for all update types during Ceph monitor recovery.',
         'Reason: an OpenProject rollout writes to its Ceph-backed database while OP995 is active. Keep Renovate update PRs available for review.',
         'Resume: MANUAL — delete this rule when OP995 closes and a reviewed release window for OP1001 is agreed.',
