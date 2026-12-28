@@ -208,14 +208,14 @@ spec:
             description: >-
               At its limit the kernel kills a process in the session, often the agent.
               Run fewer browsers or tests at once in {{ $labels.session }}. Or raise it
-              at a quiet moment with agent-run 2.119.0, in this order: `agent-run suspend
+              at a quiet moment. Suspend stops the agent and everything it is running, and
+              a headless task does not carry on after a resume, so let it finish first.
+              With agent-run 2.119.0, in this order: `agent-run suspend
               {{ $labels.session }}`, wait for its pod to go, `agent-run resize
-              {{ $labels.session }} --size L` (or `--memory`, up to the configured
-              maximum), then `agent-run resume {{ $labels.session }}`. Suspend stops the
-              agent and everything it is running. A headless task does not carry on after
-              a resume, so let it finish first. Only Tom, a trusted client, a workbench
-              session or the session's own parent may resize. Some sessions refuse a
-              resize; they resume unchanged. The conversation and HOME are kept. If the
+              {{ $labels.session }} --size L` (or `--memory <size>`, up to the configured
+              maximum), then `agent-run resume {{ $labels.session }}`. Only Tom, a
+              trusted client, a workbench session or the session's own parent may resize.
+              Some sessions refuse a resize; they resume unchanged. The conversation and HOME are kept. If the
               session is already at the maximum, only less parallel work helps.
               This warning pages nobody and nothing acts on it. It shows in Alertmanager,
               Grafana and the Pages view of the dev-env portal. A sudden runaway can

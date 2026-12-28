@@ -272,12 +272,13 @@ def annotations():
         summary=f"dev-env session {S} used 90% of its memory limit in the last 5 minutes.",
         description=(
             f"At its limit the kernel kills a process in the session, often the agent. "
-            f"Run fewer browsers or tests at once in {S}. Or raise it at a quiet moment with "
-            f"agent-run 2.119.0, in this order: `agent-run suspend {S}`, wait for its pod to "
-            f"go, `agent-run resize {S} --size L` (or `--memory`, up to the configured "
-            f"maximum), then `agent-run resume {S}`. Suspend stops the agent and everything "
-            f"it is running. A headless task does not carry on after a resume, so let it "
-            f"finish first. Only Tom, a trusted client, a workbench session or the session's "
+            f"Run fewer browsers or tests at once in {S}. Or raise it at a quiet moment. "
+            f"Suspend stops the agent and everything it is running, and a headless task does "
+            f"not carry on after a resume, so let it finish first. With agent-run 2.119.0, in "
+            f"this order: `agent-run suspend {S}`, wait for its pod to go, "
+            f"`agent-run resize {S} --size L` (or `--memory <size>`, up to the configured "
+            f"maximum), then `agent-run resume {S}`. Only Tom, a trusted client, a workbench "
+            f"session or the session's "
             f"own parent may resize. Some sessions refuse a resize; they resume unchanged. "
             f"The conversation and HOME are kept. If the session is already at the maximum, "
             f"only less parallel work helps. {MEM_TAIL}"))

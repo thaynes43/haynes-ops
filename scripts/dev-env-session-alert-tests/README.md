@@ -33,14 +33,20 @@ limit side or changed to `min by` there and to `sum by` on the working-set side,
 limit selector without `container`, `namespace` or `resource`, the join without `uid`,
 the `home-` claim filters widened, `min by` changed to `max by` or `sum by`, and
 `keep_firing_for` removed from the inodes rule. It requires the matrix to fail each
-time, names the groups that caught it, and finally reruns the restored rules. A peak
-window moved from 5m to 7m is not caught.
+time, names the groups that caught it, and finally reruns the restored rules. Not
+caught: a peak window moved from 5m to 7m; the outer `max by (session)` changed to
+`sum by`, which differs only if two uids of one pod name have a limit at once (live,
+kube-state-metrics drops the old pod on delete); and `namespace` dropped from the
+working-set selector, which the limit side's filter and the uid join already cover.
 
 ## Timing
 
-The live cluster scrapes cAdvisor every 15s, and kube-state-metrics and the kubelet
-volume stats every 60s. It evaluates rules every 30s. The fixtures use a 15s series
-interval and a 30s evaluation interval. A 60s series simply repeats its value.
+In the live cluster cAdvisor samples every 15s (scraped every 10s, with its own
+timestamps), kube-state-metrics and the kubelet volume stats every 60s, and Prometheus
+evaluates rules every 30s. The fixtures use a 15s series interval and a 30s evaluation
+interval. A 60s series simply repeats its value. Live cAdvisor series get no stale
+marker when a container ends; the fixtures write one, which gives `max_over_time` the
+same result.
 
 ## Matrix
 
