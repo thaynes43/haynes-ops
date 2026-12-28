@@ -765,6 +765,14 @@ spec:
               # Remove both lines when the trial ends.
               - '--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a'
               - '--pilot-agent-session=dev-env-1224-195714/op1487-login-trial-1'
+              # OP1502 (Tom approved option A, 2026-12-28 16:31 ET, OP1502 #14566): native Codex thread
+              # titles (dev-env#1369, v2.121.0) on ONE existing host: Session haynesnetwork-1225-001555,
+              # UID 3ab68615-ecd9-4683-9b92-f54c513b4341. Read only when that Session's next pod is built;
+              # it is Suspended, so no running pod is replaced, restarted or drained. Runs before the other
+              # pilot selectors; none matches it. Keep until the templates image is 2.121.0 or later, then
+              # remove both lines in that pin PR; earlier removal would move the host back down in place.
+              - '--codex-rc-agent-image=ghcr.io/thaynes43/dev-env:2.121.0@sha256:01bc7973b677f12c47b47c6e710ebda6e8f39286ba934c02109acfb39231f0b0'
+              - '--codex-rc-agent-session=haynesnetwork-1225-001555/3ab68615-ecd9-4683-9b92-f54c513b4341'
               # 2026-10-29, Tom chose target dev-env-1028-031951 (AskUserQuestion,
               # OpenProject #244); the 2026-10-27 approval for dev-env-1027-185745 is not reused.
               # Tom ruled that send and history follow the existing Authentik group that admits
