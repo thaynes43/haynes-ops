@@ -80,6 +80,44 @@ spec:
           labels:
             severity: critical
             scope: host
+        # Early sign before PVENodeDown (OP1516). pve04 on 2026-12-25: its uptime
+        # froze at 02:39:30Z and the series was gone by about 02:45Z, yet the
+        # cluster kept counting it online (pve_up 1) until 03:56:15Z, 77 min
+        # later. The shared folders (NFS on gasha01) hung about 5 h after that.
+        # On 2026-12-18 the same gap ran 02:26Z to 09:07Z and nothing alerted.
+        #
+        # Expression: the node is still counted up, and its uptime has not
+        # changed for 10 min (a frozen value, or no series at all: changes()
+        # returns nothing then and "unless" keeps the node). A reboot resets the
+        # uptime, which counts as a change. Silent when pve_up is 0 (that is
+        # PVENodeDown) and when the exporter itself is gone (pve_up then has no
+        # series, and PVEExporterNoData covers it). for: 10m rides out an
+        # exporter restart or one missed scrape.
+        #
+        # Routing: severity=warning goes to the "null" receiver (UI only, no
+        # Pushover), and the alert-responder selects severity=critical only, so
+        # this wakes nobody and starts nothing. Replayed over 35 days of history
+        # it fired only inside the three real pve04 outages, 0 false alarms.
+        - alert: PVENodeStatusStale
+          annotations:
+            summary: >-
+              Proxmox node {{ $labels.id | reReplaceAll "node/" "" }} is still counted online but has stopped reporting its status.
+            description: >-
+              The cluster still lists {{ $labels.id }} as online, but its uptime has not moved for
+              10 min or its status series is gone. This is the early sign of a half-dead host. On
+              2026-12-25 pve04 did this 77 min before Proxmox marked it offline, and about 5 h
+              before the shared folders (NFS) hung; on 2026-12-18 the gap ran over 6 h. First check
+              that the host answers ping and its web console, then its console or IPMI for blocked
+              tasks, and the storage and Ceph health on it. If it is hung, plan a power cycle
+              before its guests and the storage it carries stop responding. A real power-off
+              clears this and PVENodeDown takes over.
+          expr: |
+            pve_up{id=~"node/.+"} == 1
+            unless on (id) (changes(pve_uptime_seconds{id=~"node/.+"}[10m]) > 0)
+          for: 10m
+          labels:
+            severity: warning
+            scope: host
         - alert: PVENodeRebooted
           annotations:
             summary: >-

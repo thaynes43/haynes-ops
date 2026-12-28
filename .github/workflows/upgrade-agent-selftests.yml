@@ -61,7 +61,8 @@ jobs:
   lane:
     name: Upgrade Agent Selftests - Night lane
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A full pass takes 7.5 to over 10 minutes on this runner; the dry-run tick step is most of it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
