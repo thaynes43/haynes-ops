@@ -11,10 +11,12 @@
 #
 # The folder is now this instance's own folder on the gasha01 NFS export,
 # next to other apps' data (epic haynes-ops#4648). delete_all_orphan removes
-# every entry in download_dir that is not one of this instance's jobs, so the
+# every folder in download_dir that is not one of this instance's jobs, so the
 # job first checks that download_dir is exactly EXPECTED_DOWNLOAD_DIR and
-# deletes nothing otherwise. DRY_RUN set to anything but "0" runs that check
-# and lists what would be deleted, without deleting. The jq refuses a CronJob
+# deletes nothing otherwise. DRY_RUN set to anything but "0" runs that check,
+# prints the failed-history count and the orphaned folders, and deletes
+# nothing; it fails if it cannot read either list. The offline test is
+# scripts/tests/sabnzbd-cleanup/test_cleanup.py. The jq refuses a CronJob
 # without DRY_RUN (one from before this guard would delete for real):
 #   kubectl -n downloads create job sabnzbd-scratch-cleanup-dry \
 #     --from=cronjob/sabnzbd-scratch-cleanup --dry-run=client -o json \
@@ -72,25 +74,49 @@ spec:
                 - |
                   set -eu
                   base="http://sabnzbd.downloads.svc.cluster.local:8080/api"
+                  # The expected folder must be a plain, normalized absolute path,
+                  # so it needs no JSON escaping and names the folder SAB uses.
+                  case "$EXPECTED_DOWNLOAD_DIR" in
+                    "" | / | [!/]* | *[!A-Za-z0-9._/-]* | *//* | */ | */./* | */. | */../* | */..)
+                      echo "EXPECTED_DOWNLOAD_DIR is not a plain absolute path: deleting nothing" >&2
+                      exit 1
+                      ;;
+                  esac
                   echo "download_dir (expect $EXPECTED_DOWNLOAD_DIR):"
                   cfg="$(curl -fsS "$base?mode=get_config&section=misc&keyword=download_dir&apikey=$APIKEY&output=json")"
-                  echo "$cfg"
-                  # SAB 5.1.3 answers compact JSON (orjson). If an image bump changes
-                  # that, this match refuses every night (cleanup stops, visibly);
-                  # it can never match a wrong folder.
+                  printf '%s\n' "$cfg"
+                  # The whole reply must be SAB's answer for this one setting, with
+                  # download_dir exactly EXPECTED_DOWNLOAD_DIR. SAB 5.1.3 sent it
+                  # compact (orjson); SAB 5.2.0 uses Python's json, which puts a
+                  # space after each ":" and ",". Any other reply refuses: another,
+                  # longer or shorter path, the path under another key, an error or
+                  # an empty reply. A new reply format stops the cleanup, visibly;
+                  # it can never match a wrong folder. Quoted patterns are literal.
+                  compact="{\"config\":{\"misc\":{\"download_dir\":\"$EXPECTED_DOWNLOAD_DIR\"}}}"
+                  spaced="{\"config\": {\"misc\": {\"download_dir\": \"$EXPECTED_DOWNLOAD_DIR\"}}}"
                   case "$cfg" in
-                    *"\"download_dir\":\"$EXPECTED_DOWNLOAD_DIR\""*) ;;
+                    "$compact" | "$spaced") ;;
                     *)
                       echo "download_dir is not $EXPECTED_DOWNLOAD_DIR: deleting nothing" >&2
                       exit 1
                       ;;
                   esac
                   if [ "$DRY_RUN" != "0" ]; then
+                    # Both lists accept either spacing. A list it cannot read is
+                    # reported, and the job fails after trying both. A failed call
+                    # stops the job at once.
+                    listed=1
                     echo "DRY_RUN: nothing deleted. Failed history entries:"
-                    curl -fsS "$base?mode=history&failed_only=1&limit=1&apikey=$APIKEY&output=json" | grep -o '"noofslots":[0-9]*'
+                    hist="$(curl -fsS "$base?mode=history&failed_only=1&limit=1&apikey=$APIKEY&output=json")"
+                    printf '%s\n' "$hist" | grep -o '"noofslots": *[0-9][0-9]*' || { echo "(no noofslots in the reply)"; listed=0; }
                     # Display only: a folder name containing "]" cuts this list short.
                     echo "Orphaned folders delete_all_orphan would remove:"
-                    curl -fsS "$base?mode=fullstatus&skip_dashboard=1&apikey=$APIKEY&output=json" | grep -o '"folders":\[[^]]*\]'
+                    full="$(curl -fsS "$base?mode=fullstatus&skip_dashboard=1&apikey=$APIKEY&output=json")"
+                    printf '%s\n' "$full" | grep -o '"folders": *\[[^]]*\]' || { echo "(no folders list in the reply)"; listed=0; }
+                    if [ "$listed" != 1 ]; then
+                      echo "DRY_RUN: a list above could not be read" >&2
+                      exit 1
+                    fi
                     exit 0
                   fi
                   echo "purge failed history (+files):"
