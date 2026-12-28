@@ -1372,6 +1372,25 @@ under "Pull requests", write: `POST /repos/{owner}/{repo}/issues/{n}/comments`,
 `PATCH /repos/{owner}/{repo}/pulls/{n}`. The night token has `pull_requests:write` (story
 752, ruling Q-548-02). The first night is the real proof.
 
+### What a dry run really writes (OP1544)
+
+Dry run means no merge. It does not mean no writes. With `--write-state`, which the
+CronJob passes, a dry-run tick writes:
+
+- in the cluster: ConfigMap `upgrade-lane-state` (the tick's keys, the retry ledger, the
+  verifier's memory and the morning summary, each under its own field manager), the change
+  lock `upgrade-change-lock` (taken and released), the history `upgrade-ledger` and its
+  marker, and the morning summary's copy in `upgrade-orphan-report`;
+- on GitHub, as `haynes-ops-bot[bot]`: the lane's record comment on each open Renovate PR
+  (created, edited or demoted), record edits that mirror a terminal event on a PR that left
+  the open list (story 593), and Renovate's retry box on at most `night.retry.per_tick` PRs.
+  A ticked box makes Renovate rebase the PR, so its CI runs again.
+
+A revert branch and PR are written only in live mode; a dry run reports `would revert`.
+`summary.github_writes_by_kind` splits `summary.github_writes` into `records`, `retries`,
+`mirrors` and `rollback`. Each counts write calls, a refused call included, and they add up
+to the total. The merge call is not in the count; `summary.merge_step.merge_call` reports it.
+
 ### Reading it
 
 Log lines of each tick (stderr):
@@ -1379,8 +1398,12 @@ Log lines of each tick (stderr):
 ```text
 upgrade-night dryrun: PR records: 15 written (created #4349, ...; updated none; demoted none), 0 current
 upgrade-night dryrun: retry: #4757 162b35d8 TICKED; eligible #4757, #4848; blocked after a retry none; waiting for Renovate none; ledger read
-upgrade-night dryrun: GitHub writes this tick: 15 (no merge in dry-run)
+upgrade-night dryrun: terminal mirrors: 1 GitHub write(s); updated #4477; current 0
+upgrade-night dryrun: GitHub writes this tick: 16 (no merge in dry-run; records 15, retries 0, mirrors 1, rollback 0)
 ```
+
+The `terminal mirrors` line appears only on a tick that owes a mirror (OP1544). Before
+OP1544 those writes showed only in the total.
 
 ```bash
 kubectl -n upgrade-agent get cm upgrade-lane-state -o jsonpath='{.data.summary}' \
@@ -2603,6 +2626,28 @@ node kubernetes/main/apps/upgrade-agent/shepherd/app/resources/run-night.mjs    
 
 For one PR, use the [hand run](#the-hand-run-rehearsal) with `--check-only`.
 
+### One evidence line per tick (OP1544)
+
+The state keeps only the last tick of a night. Every tick also writes one JSON object on
+one stderr line, schema `haynes.upgrade-night-tick/v1`, as its last line: the normal end,
+a paused tick, a local run and a failed tick each write one. It holds `mode`, `window`
+(`local`, `open`), `would_merge` (a PR number or null), `would_merge_broad` (dry-run only),
+`why_none`, `merge_step` (`pr`, `verdict`, `chosen`, `merge_call`, `why`), `owed_work`
+(`paused`, `control`, `outstanding` as a count, `revert`), `activity` (`action`, `pr`),
+`pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked`, `qualifying`,
+`first_lane_blocker`, `error`), `verifier` (counts of candidates, evaluated, verified,
+failed, not yet, cannot tell and needs a person), `history` (`write`, `written`, `events`),
+`github_writes`, `github_writes_by_kind`, `counts`, `error`, `state` (`written`, `failed`,
+`not written (local run)`, `error record only`) and `exit`.
+
+The line is built from the summary only. Every string is cut to 160 characters, and tokens,
+`Authorization` and `Bearer` values, URLs, IP addresses and in-cluster service names are
+replaced. Lists are capped at 10, so a line stays under 4 KiB. Building it never throws.
+
+```text
+{namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json
+```
+
 ## Revert
 
 The night lane opens and merges its own rollback PR. An attributable failure on a squash
@@ -2759,10 +2804,10 @@ regression claim still governs the autonomous handoff.
 
 ```bash
 node scripts/upgrade-agent/lane-classify-selftest.mjs      # lanes, drift (workflows and shared components), own images, the 27 reviewed PRs, R7/R8/R10
-node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick
+node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick, the evidence line (OP1544)
 node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate
 bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd standing aside for a lane change in progress (story 551)
-node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes
+node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
 node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history

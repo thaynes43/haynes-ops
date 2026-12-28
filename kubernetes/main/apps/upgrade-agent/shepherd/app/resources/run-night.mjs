@@ -92,6 +92,13 @@
 // read of its own) and the tick writes it to data.morning (field manager upgrade-night-summary)
 // and a delivery copy, morning_* keys only, to ConfigMap upgrade-orphan-report, which the health
 // gate's 06:30 CronJob sends at Pushover priority -1.
+//
+// OP1544 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1544):
+// every tick ends with one JSON evidence line on stderr (tickEvidence(), schema
+// haynes.upgrade-night-tick/v1), built from the summary alone, scrubbed and capped, so each
+// tick of a night stays in the log, not only the last one in the state.
+// summary.github_writes_by_kind splits summary.github_writes into records, retries, mirrors
+// (story 593's terminal record edits, which now have a log line too) and rollback.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -730,6 +737,74 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
   return { blockers, leaf, app, guard };
 }
 
+// ── OP1544: one evidence line per tick ───────────────────────────────────────
+// The state keeps only the last tick of a night. This line keeps every tick in the
+// log (Loki): `{namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json`.
+// It is built from the summary alone, every string is cut and scrubbed (no token,
+// header, URL or address), every list is capped, and building it never throws.
+export const TICK_SCHEMA = 'haynes.upgrade-night-tick/v1';
+const EVIDENCE_CHARS = 160, EVIDENCE_ITEMS = 10;
+export const WRITE_KINDS = Object.freeze(['records', 'retries', 'mirrors', 'rollback']);
+export function scrubEvidence(text, cap = EVIDENCE_CHARS) {
+  if (text === null || text === undefined) return null;
+  let t = String(text).replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\b(?:authorization|proxy-authorization|cookie|x-[a-z-]*token)\s*[:=]\s*\S+(?:\s+\S+)?/gi, '[redacted]')
+    .replace(/\bbearer\s+\S+/gi, '[redacted]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+)/g, '[redacted]')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[address]')
+    .replace(/\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b/gi, '[address]')
+    .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.svc(?:\.cluster\.local)?\b(?::\d+)?/gi, '[address]')
+    .replace(/\s+/g, ' ').trim();
+  if ([...t].length > cap) t = `${[...t].slice(0, cap - 3).join('')}...`;
+  return t;
+}
+const evPr = x => (Number.isSafeInteger(x?.pr) ? x.pr : null);
+const evLen = x => (Array.isArray(x) ? x.length : null);
+const evPrs = list => (Array.isArray(list) ? list.map(x => (Number.isSafeInteger(x) ? x : evPr(x))).filter(n => n !== null).slice(0, EVIDENCE_ITEMS) : []);
+export function githubWritesByKind(parts = {}) {
+  return Object.fromEntries(WRITE_KINDS.map(k => [k, Number.isSafeInteger(parts[k]) && parts[k] > 0 ? parts[k] : 0]));
+}
+export function tickEvidence(summary, extra = {}) {
+  try {
+    const s = summary || {}, v = s.verify || {}, h = s.history || {}, o = s.owed_work || {}, ms = s.merge_step || {};
+    const by = githubWritesByKind(s.github_writes_by_kind);
+    const line = {
+      schema: TICK_SCHEMA, at: scrubEvidence(s.at, 40), mode: scrubEvidence(s.mode, 10),
+      window: s.window ? { local: scrubEvidence(s.window.local, 10), open: s.window.open === true } : null,
+      would_merge: evPr(s.would_merge),
+      ...('would_merge_broad' in s ? { would_merge_broad: evPr(s.would_merge_broad) } : {}),
+      why_none: scrubEvidence(s.why_none),
+      merge_step: { pr: evPr(ms), verdict: scrubEvidence(ms.verdict, 24), chosen: typeof ms.chosen === 'boolean' ? ms.chosen : null,
+        merge_call: scrubEvidence(ms.merge_call, 40), why: scrubEvidence(ms.why) },
+      owed_work: { paused: o.paused === true, control: scrubEvidence(o.control, 16), outstanding: evLen(o.outstanding),
+        revert: scrubEvidence(o.revert?.outcome ?? s.revert?.outcome ?? null) },
+      activity: s.activity ? { action: scrubEvidence(s.activity.action, 16), pr: evPr(s.activity) } : null,
+      pilot_first_blocker: scrubEvidence(s.pilot?.blockers?.[0] ?? null),
+      ...(Array.isArray(s.pilot_shadow) || s.pilot_shadow_lane ? { pilot_shadow: {
+        checked: evLen(s.pilot_shadow), qualifying: evPrs((s.pilot_shadow || []).filter(x => x?.qualifies === true)),
+        first_lane_blocker: scrubEvidence(s.pilot_shadow_lane?.tick?.[0] ?? null), error: scrubEvidence(s.pilot_shadow_lane?.error ?? null) } } : {}),
+      verifier: v.error ? { error: scrubEvidence(v.error) } : {
+        candidates: Number.isSafeInteger(v.candidates) ? v.candidates : null, evaluated: evLen(v.evaluated),
+        verified: evLen(v.verdicts?.verified), failed: evLen(v.verdicts?.failed), not_yet: evLen(v.verdicts?.['not-yet']),
+        cannot_tell: evLen(v.verdicts?.['cannot-tell']), needs_person: evLen(v.needs_person) },
+      history: h.error ? { error: scrubEvidence(h.error), write: scrubEvidence(h.write, 16) }
+        : { write: scrubEvidence(h.write, 16), written: h.written === true, events: Number.isSafeInteger(h.events) ? h.events : null },
+      github_writes: Number.isSafeInteger(s.github_writes) ? s.github_writes : null, github_writes_by_kind: by,
+      counts: s.counts && typeof s.counts === 'object' ? Object.fromEntries(Object.entries(s.counts).slice(0, 12).map(([k, n]) => [scrubEvidence(k, 24), Number.isSafeInteger(n) ? n : null])) : null,
+      error: scrubEvidence(s.error ?? null),
+      state: scrubEvidence(extra.state ?? null, 40), exit: Number.isSafeInteger(extra.exit) ? extra.exit : null,
+    };
+    return JSON.stringify(line);
+  } catch (e) {
+    return JSON.stringify({ schema: TICK_SCHEMA, error: `the evidence line could not be built: ${scrubEvidence(e?.message, 80)}`, exit: Number.isSafeInteger(extra?.exit) ? extra.exit : null });
+  }
+}
+// One JSON object on one stderr line, no timestamp prefix, so `| json` parses it whole.
+function logTickEvidence(summary, extra) {
+  try { console.error(tickEvidence(summary, extra)); } catch { /* the line is evidence, never a reason to fail the tick */ }
+}
+
 // ── the tick ─────────────────────────────────────────────────────────────────
 const isDrillAttempt = it => it.attempts.at(-1)?.drill === true;
 const rollbackStates = ['failed', 'reverting', 'reverted_unverified'];
@@ -1023,11 +1098,13 @@ async function tick() {
     const at = new Date(now).toISOString();
     const owed_work = { ...M.owedWork({ mode: MODE, paused: true }), outstanding, control: 'paused' };
     const error = outstanding ? null : 'paused with unreadable history: owed verification and rollback are unknown';
-    const summary = { mode: MODE, at, owed_work, activity: existingActivity, would_merge: null, why_none: hold, github_writes: 0, ...(error ? { error } : {}) };
+    const summary = { mode: MODE, at, owed_work, activity: existingActivity, would_merge: null, why_none: hold, github_writes: 0, github_writes_by_kind: githubWritesByKind(), ...(error ? { error } : {}) };
     if (error) log(`ERROR upgrade-night: ${error}`);
     const { table = '', records = '[]' } = stateCm?.data || {};
     const ok = !WRITE_STATE || writeLaneState(stateManifest({ mode: MODE, updated: at, summary: JSON.stringify(summary), table, records })).ok;
-    return !ok || activity.failed ? 2 : error ? 1 : 0;
+    const code = !ok || activity.failed ? 2 : error ? 1 : 0;
+    logTickEvidence(summary, { state: !WRITE_STATE ? 'not written (local run)' : ok ? 'written' : 'failed', exit: code });
+    return code;
   }
 
   let holdRules = null;
@@ -1362,6 +1439,8 @@ async function tick() {
   const halt = retryHalt || prRecords.halt;
   if (halt && ledger) ledger.halt = { at: new Date(clock()).toISOString(), ...halt };
   summary.github_writes = retryWrites + (prRecords.github_writes || 0) + (rollback?.writes ?? 0);
+  // OP1544: the same writes by kind; the terminal mirrors below add theirs to both
+  summary.github_writes_by_kind = githubWritesByKind({ records: prRecords.github_writes || 0, retries: retryWrites, rollback: rollback?.writes ?? 0 });
   summary.pr_records = { written: phaseLive, why_not: phaseWhy, identity: rcd.author?.login ?? null, ...prRecords };
   // STORY 593 (d), after the open-PR records: the terminal mirrors on PRs that left the open
   // list, owed until the record carries the event (the history marks it). Their own stop:
@@ -1381,10 +1460,18 @@ async function tick() {
         if (c.raw) log(`upgrade-night ${MODE}: marking the mirrored terminals failed: ${c.raw}`);
         delete c.raw;
         summary.github_writes += w.github_writes || 0;
+        summary.github_writes_by_kind.mirrors += w.github_writes || 0;
         summary.history.mirrors = { owed, updated: w.updated, current: w.current, no_record: w.no_record, refused: w.refused, failed: w.failed, not_attempted: w.not_attempted, skipped: t.skipped, deferred: t.deferred, halt: w.halt, marked: c };
         if (w.halt) log(`ERROR upgrade-night ${MODE}: TERMINAL MIRRORS HALTED: ${w.halt.why} (the open-PR records are not affected)`);
       } catch (e) { summary.history.mirrors = { owed, error: String(e.message).slice(0, 300) }; log(`ERROR upgrade-night ${MODE}: terminal mirrors failed: ${String(e.message).slice(0, 300)}`); }
     }
+  }
+  // OP1544: the terminal mirrors had no log line of their own; their writes were only in the total
+  const mi = summary.history?.mirrors;
+  if (mi && !mi.error) {
+    const prs = a => (Array.isArray(a) ? a : []).map(x => `#${x?.pr ?? x}`).join(', ');
+    log(`upgrade-night ${MODE}: terminal mirrors: ${mi.why_not ? `owed ${prs(mi.owed) || 'none'}, not tried (${mi.why_not})`
+      : `${summary.github_writes_by_kind.mirrors} GitHub write(s); updated ${prs(mi.updated) || 'none'}; current ${(mi.current || []).length}${(mi.failed || []).length ? `; FAILED ${prs(mi.failed)}` : ''}${(mi.refused || []).length ? `; refused ${prs(mi.refused)}` : ''}${(mi.deferred || []).length ? `; deferred ${prs(mi.deferred)}` : ''}`}`);
   }
   summary.retry = { ledger: hold || (!ledger ? lg.why : lg.absent ? 'absent (a new ledger)' : 'read'), limits: rcfg.ok ? { per_head: rcfg.per_head, per_pr: rcfg.per_pr, window_days: rcfg.window_days, per_tick: rcfg.per_tick } : rcfg.why,
     eligible: retryEligible.map(r => r.pr), tried: attempts.map(a => a.pr), attempts, github_writes: retryWrites, max_preflights_per_tick: rcfg.max_preflights_per_tick ?? null,
@@ -1444,12 +1531,13 @@ async function tick() {
   const rt = summary.retry;
   const rtLine = `${rt.attempts.length ? rt.attempts.map(a => `#${a.pr} ${String(a.head).slice(0, 8)} ${String(a.outcome).toUpperCase()}${a.why ? ` (${a.why})` : ''}`).join('; ') : 'none attempted'}; eligible ${list(rt.eligible) || 'none'}; blocked after a retry ${list([...(rt.by_state['failed-again'] || []), ...(rt.by_state['no-new-head'] || [])]) || 'none'}; waiting for Renovate ${list(rt.by_state['waiting-for-renovate']) || 'none'}; ledger ${rt.ledger}`;
   log(`upgrade-night ${MODE}: retry: ${rtLine}`);
-  log(`upgrade-night ${MODE}: GitHub writes this tick: ${summary.github_writes} (no merge in dry-run)`);
+  const byKind = summary.github_writes_by_kind;
+  log(`upgrade-night ${MODE}: GitHub writes this tick: ${summary.github_writes} (no merge in dry-run; records ${byKind.records}, retries ${byKind.retries}, mirrors ${byKind.mirrors}, rollback ${byKind.rollback})`);
   process.stdout.write(`PR records: ${recLine}\nretry: ${rtLine}\n`);
   process.stdout.write(`history: ${hLine}\n`);
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
-  if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
+  if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); logTickEvidence(summary, { state: 'not written (local run)', exit: 0 }); return 0; }
   const finalState = M.readNamedConfigMap(night.state_configmap, run);
   const finalControl = finalState ? M.pauseState(finalState.cm) : null;
   if (finalControl?.pause && !summary.owed_work.paused) {
@@ -1487,7 +1575,9 @@ async function tick() {
     try { verifyOK = writeLaneState(verifyManifest(ver.memory, ver.table), VERIFY_MANAGER).ok; }
     catch (e) { verifyOK = false; log(`ERROR upgrade-night ${MODE}: the verifier's memory was not written: ${String(e.message).slice(0, 300)}`); }
   }
-  return ok && verifyOK && !activity.failed ? 0 : 2;
+  const code = ok && verifyOK && !activity.failed ? 0 : 2;
+  logTickEvidence(summary, { state: ok ? (verifyOK ? 'written' : 'written; the verifier memory failed') : 'failed', exit: code });
+  return code;
 }
 
 const stateManifest = data => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, labels: { 'app.kubernetes.io/name': 'upgrade-shepherd', 'app.kubernetes.io/component': 'upgrade-night' } }, data });
@@ -1551,6 +1641,7 @@ if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
+    logTickEvidence({ mode: MODE, at, error: `the tick failed: ${M.publicDetail(e.message)}` }, { state: 'error record only', exit: 1 });
     const state = WRITE_STATE ? M.readNamedConfigMap(STATE.name, run) : null;
     if (state && M.pauseState(state.cm)) {
       try { writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })); }

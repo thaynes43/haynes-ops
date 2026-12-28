@@ -460,5 +460,30 @@ function retryWorld({ pause = null, pullNow = pull(), pullThen = null, persistOk
   ok(!M.retryAssess({ rec: baseRec({ head: H1 }), box: 'unticked', entries: w8.ledger.retries[4757], cfg: rcfg, now: NOW }).eligible, 'runRetry: after a failed write the same head is not tried again');
 }
 
+// ── 10. OP1544: what summary.github_writes_by_kind counts ─────────────────────
+// The tick fills records from writePrRecords().github_writes, retries from runRetry().writes
+// and mirrors from the terminal writePrRecords() call. Each counts write calls, a refused
+// one included, so the kinds add up to the calls GitHub saw.
+{
+  const N = await import(join(RES, 'run-night.mjs'));
+  const recs = [baseRec({ pr: 4757 }), baseRec({ pr: 4838, lane: 'LANE-A', class: 'cluster-change' })];
+  const gh = fakeGitHub();
+  const a = M.writePrRecords({ items: gh.items(recs), cfg, run: gh.run, env: {}, live: true, write: gh.write });
+  const b = M.writePrRecords({ items: gh.items(recs.map(r => ({ ...r, updated: '2026-11-13T07:15:00.000Z' }))), cfg, run: gh.run, env: {}, live: true, write: gh.write });
+  const c = M.writePrRecords({ items: gh.items(recs.map(r => (r.pr === 4838 ? { ...r, class: 'check-failing-after-retry', reason: 'failed again' } : r))), cfg, run: gh.run, env: {}, live: true, write: gh.write });
+  const records = a.github_writes + b.github_writes + c.github_writes;
+  ok(records === 3 && gh.writes.length === 3 && gh.writes.every(w => ['record-create', 'record-edit'].includes(w.kind)), 'OP1544: records counts every record write call (2 creates, 0 for an unchanged tick, 1 edit)', JSON.stringify(gh.writes.map(w => w.kind)));
+  const gf = fakeGitHub({ failOn: (kind, x) => x.pr === 4838 });
+  const f = M.writePrRecords({ items: gf.items(recs), cfg, run: gf.run, env: {}, live: true, write: gf.write });
+  ok(f.github_writes === gf.writes.length && f.github_writes === 2, 'OP1544: a refused record write is still a write call and is counted', JSON.stringify(f));
+  const wr = retryWorld(); const rr = wr.go();
+  const plan = retryWorld(); const pr = plan.go({ plan: true });
+  ok(rr.writes === wr.writes.length && rr.writes === 1 && wr.writes[0].kind === 'retry-box' && pr.writes === 0 && plan.writes.length === 0, 'OP1544: retries counts the retry-box write; a planned retry writes and counts nothing');
+  const by = N.githubWritesByKind({ records, retries: rr.writes, mirrors: f.github_writes, rollback: 0 });
+  ok(JSON.stringify(by) === '{"records":3,"retries":1,"mirrors":2,"rollback":0}' && Object.keys(by).join() === N.WRITE_KINDS.join(), 'OP1544: githubWritesByKind keeps the four kinds in order', JSON.stringify(by));
+  const off = M.writePrRecords({ items: fakeGitHub().items(recs), cfg, run: () => null, env: {}, live: false, write: () => { throw new Error('a dry plan must not write'); } });
+  ok(off.github_writes === 0 && off.would_create.length === 2, 'OP1544: when the phase cannot write, records plans and counts 0', JSON.stringify(off));
+}
+
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

@@ -43,7 +43,7 @@
 // Requires: node 24. No network (one loopback listener), no cluster access.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -463,6 +463,46 @@ ok(threw, 'runReadOnly throws before running a refused command');
   ok(g07.blockers.filter(b => /DevEnvRescueFailed has no namespace label and the target is cluster-wide \(csi\)/.test(b)).length === 2 && !g07.blockers.some(b => /FluxReconciliationFailure/.test(b)), 'cluster-wide target (ceph-csi): each alert with no namespace label blocks; the H7 Flux alert (exported_namespace dev-env-system) does not', g07.blockers.join(' | '));
 }
 
+// ── OP1544: the evidence line of each tick (pure) ───────────────────────────
+{
+  const leak = /ghs_|github_pat_|eyJhbGci|bearer|authorization|https?:|10\.96\.0\.10|192\.168\.|svc\.cluster|fe80:|cookie/i;
+  const hostile = {
+    mode: 'dryrun', at: '2026-11-02T07:00:00.000Z', window: { local: '02:00', open: true, tz: 'America/New_York' },
+    would_merge: null, would_merge_broad: { pr: 4662, head: 'a'.repeat(40) },
+    why_none: 'read failed: Authorization: Bearer ghs_abcdefghijklmnopqrstuvwxyz0123 at https://api.github.com/repos/x from 10.96.0.10:53 via kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090 and fe80:0:0:0:1:2:3:4',
+    merge_step: { pr: 4662, verdict: 'refused', chosen: false, merge_call: 'not reached (dry-run)' },
+    owed_work: { paused: false, control: 'open', outstanding: [], revert: null }, activity: null,
+    pilot: { blockers: [`token github_pat_${'A'.repeat(30)} and cookie: s=1 at 192.168.1.20 ${'x'.repeat(400)}`] },
+    verify: { candidates: 2, evaluated: [1, 2], verdicts: { verified: [1], failed: [], 'not-yet': [2], 'cannot-tell': [] }, needs_person: [] },
+    history: { write: 'not-needed', written: false, events: 0 },
+    github_writes: 3, github_writes_by_kind: { records: 2, retries: 1, mirrors: 0, rollback: 0 }, counts: { 'LANE-A': 1, BLOCKED: 2 },
+  };
+  const line = N.tickEvidence(hostile, { state: 'written', exit: 0 });
+  let j = null; try { j = JSON.parse(line); } catch {}
+  ok(j?.schema === N.TICK_SCHEMA && !line.includes('\n') && j.mode === 'dryrun' && j.window?.open === true && j.would_merge === null && j.would_merge_broad === 4662 &&
+    j.merge_step?.verdict === 'refused' && j.merge_step.pr === 4662 && j.owed_work?.outstanding === 0 && j.verifier?.verified === 1 && j.verifier.not_yet === 1 &&
+    j.history?.write === 'not-needed' && j.github_writes === 3 && j.state === 'written' && j.exit === 0 && j.counts?.BLOCKED === 2,
+  'OP1544: the evidence line is one JSON object with mode, window, would-merge, merge step, owed work, verifier counts, history and writes', line);
+  ok(!leak.test(line) && /\[redacted\]/.test(line) && /\[url\]/.test(line) && /\[address\]/.test(line), 'OP1544: the evidence line carries no token, header, URL or address', line);
+  ok([...j.pilot_first_blocker].length <= 160 && [...j.why_none].length <= 160, 'OP1544: each string in the line is cut to 160 characters');
+  ok(JSON.stringify(j.github_writes_by_kind) === '{"records":2,"retries":1,"mirrors":0,"rollback":0}' &&
+    Object.values(j.github_writes_by_kind).reduce((a, b) => a + b, 0) === j.github_writes, 'OP1544: the writes by kind add up to the total');
+  ok(JSON.stringify(N.githubWritesByKind({ records: -1, retries: 1.5, mirrors: '2', rollback: 3, merge: 9 })) === '{"records":0,"retries":0,"mirrors":0,"rollback":3}',
+    'OP1544: githubWritesByKind keeps the four kinds and counts only non-negative integers');
+  const big = { ...hostile, why_none: 'y'.repeat(20000), counts: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`kind-${i}-${'z'.repeat(60)}`, i])),
+    pilot_shadow: Array.from({ length: 500 }, (_, i) => ({ pr: i + 1, head: 'b'.repeat(40), qualifies: true, first_blocker: null })),
+    pilot_shadow_lane: { tick: ['w'.repeat(5000)], error: 'e'.repeat(5000) }, error: 'q'.repeat(9000) };
+  ok(Buffer.byteLength(N.tickEvidence(big, { state: 's'.repeat(999), exit: 2 })) <= 4096, 'OP1544: the worst-case line stays under 4 KiB (cut strings, capped lists)', String(Buffer.byteLength(N.tickEvidence(big))));
+  ok(JSON.parse(N.tickEvidence(big)).pilot_shadow?.qualifying.length === 10 && JSON.parse(N.tickEvidence(big)).pilot_shadow.checked === 500, 'OP1544: the shadow part of the line lists at most 10 qualifying PRs');
+  const evil = { get mode() { throw new Error(`boom ghs_${'a'.repeat(30)}`); } };
+  let thrown = false, e = null;
+  try { e = JSON.parse(N.tickEvidence(evil, { exit: 2 })); } catch { thrown = true; }
+  ok(!thrown && e?.schema === N.TICK_SCHEMA && /could not be built/.test(e.error) && !/ghs_/.test(e.error) && e.exit === 2, 'OP1544: a summary that throws still gives a parsable line, and building it never throws', JSON.stringify(e));
+  ok(JSON.parse(N.tickEvidence(null)).schema === N.TICK_SCHEMA && JSON.parse(N.tickEvidence(undefined, {})).github_writes === null, 'OP1544: an empty summary still gives a parsable line');
+  ok(N.scrubEvidence('sha 0123456789abcdef0123456789abcdef01234567 at 2026-11-02T07:00:00Z, #4477 kubernetes/main/apps/media/plex/app') === 'sha 0123456789abcdef0123456789abcdef01234567 at 2026-11-02T07:00:00Z, #4477 kubernetes/main/apps/media/plex/app',
+    'OP1544: the scrub keeps SHAs, times, PR numbers and repository paths');
+}
+
 // ── 4. the real tick against recording stubs ────────────────────────────────
 const NOW = '2026-11-02T07:00:00Z'; // 02:00 New York, inside the merge window
 const tmp = mkdtempSync(join(tmpdir(), 'lane-night-'));
@@ -705,6 +745,7 @@ process.exit(0);
   // here runs with it unset and its clock pinned by the test-only preload (FAKE_NOW,
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
+  let traceN = 0;
   const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
     pilotGatus = world.pilotGatus;
     for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${lockFile}.pilot-gather`, `${ghFile}.pull-reads`, `${historyFile}.reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
@@ -733,7 +774,12 @@ process.exit(0);
       const lockWrites = w.filter(x => x.cmd === 'kubectl' && ['create', 'replace'].includes(x.argv[0]));
       const atMerge = existsSync(`${lockFile}.at-merge`) ? JSON.parse(readFileSync(`${lockFile}.at-merge`, 'utf8')) : null;
       const ghWrites = c.filter(x => x.cmd === 'gh' && x.argv[0] === 'api' && x.argv[1] === '--method');
-      resolve({ status, stdout, stderr, calls: c, writes: w, m, recs, summary, lock: lockNow, atMerge, merges, lockWrites, ghWrites, rec: n => recs.find(r => r.pr === n) || { gates: { blockers: [] } } });
+      // OP1544: the tick's evidence lines (one JSON object per stderr line)
+      const evidence = stderr.split('\n').filter(l => l.startsWith(`{"schema":"${N.TICK_SCHEMA}"`)).map(l => { try { return JSON.parse(l); } catch { return { unparsable: l }; } });
+      // OP1544: LANE_SELFTEST_TRACE=<file> appends every tick's calls and exit status, so a
+      // run against another copy of the shipped files can be compared call by call
+      if (process.env.LANE_SELFTEST_TRACE) appendFileSync(process.env.LANE_SELFTEST_TRACE, JSON.stringify({ n: ++traceN, mode: e.UPGRADE_NIGHT_MODE, args, status, calls: c }) + '\n');
+      resolve({ status, stdout, stderr, calls: c, writes: w, m, recs, summary, lock: lockNow, atMerge, merges, lockWrites, ghWrites, evidence, rec: n => recs.find(r => r.pr === n) || { gates: { blockers: [] } } });
     });
   });
   const blk = (r, n) => (r.rec(n).gates?.blockers || []).join(' | ');
@@ -1275,6 +1321,9 @@ process.exit(0);
     ok(JSON.stringify(lv.merges[0]?.argv) === JSON.stringify(['pr', 'merge', String(PILOT_PR), '--repo', 'thaynes43/haynes-ops', '--squash', '--match-head-commit', head]), 'the merge call is a squash merge pinned to the head SHA', JSON.stringify(lv.merges[0]?.argv));
     ok(!lv.merges[0]?.argv.some(a => /^--(admin|auto|force|delete-branch)/.test(a)), 'the merge call carries no admin, auto, force or other flag');
     ok(ms(lv).verdict === 'merged' && ms(lv).merged?.merged === true && lv.summary.would_merge?.reason === 'LIVE: merge step merged', 'live: the verdict is merged, verified by a read', JSON.stringify(ms(lv)).slice(0, 400));
+    ok(lv.evidence.length === 1 && lv.evidence[0].mode === 'live' && lv.evidence[0].would_merge === PILOT_PR && lv.evidence[0].merge_step?.verdict === 'merged' &&
+      !('would_merge_broad' in lv.evidence[0]) && !('pilot_shadow' in lv.evidence[0]) && !('would_merge_broad' in lv.summary) && !('pilot_shadow' in lv.summary),
+    'OP1544: a live tick logs one evidence line; live mode has no broad comparison and no shadow', JSON.stringify(lv.evidence));
     const cmIdx = lv.calls.findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'create'), mIdx = lv.calls.findIndex(c => c.cmd === 'gh' && c.argv[1] === 'merge');
     ok(cmIdx >= 0 && cmIdx < mIdx && lv.calls.slice(cmIdx, mIdx).some(c => c.cmd === 'gh' && c.argv[1] === 'view' && c.argv.join(' ').includes('mergeStateStatus')), 'live: the lock is taken before the merge step reads the PR, and both come before the merge');
     const chartRead = c => c.cmd === 'kubectl' &&
@@ -1669,6 +1718,14 @@ process.exit(0);
     ok((await tick(wlf)).status === 1, 'a failed tick whose error record cannot be written exits 1');
     const r4 = await tick(baseWorld([4477]), {}, []);
     ok(r4.status === 0 && r4.writes.length === 0 && r4.calls.length > 0, 'without --write-state the tick makes reads only');
+    // OP1544: every exit path leaves exactly one evidence line
+    const ev1 = x => (x.evidence.length === 1 ? x.evidence[0] : { count: x.evidence.length });
+    ok(ev1(r).owed_work?.paused === true && ev1(r).state === 'written' && ev1(r).exit === 0 && ev1(r).github_writes === 0 &&
+      JSON.stringify(ev1(r).github_writes_by_kind) === '{"records":0,"retries":0,"mirrors":0,"rollback":0}' && !r.stderr.includes('tom 2026-11-10') &&
+      JSON.stringify(r.summary.github_writes_by_kind) === '{"records":0,"retries":0,"mirrors":0,"rollback":0}', 'OP1544: a paused tick logs one evidence line (paused, no writes) and never the pause text', JSON.stringify(r.evidence));
+    ok(ev1(r2).state === 'failed' && ev1(r2).exit === 2, 'OP1544: a tick whose state write failed logs one line with exit 2', JSON.stringify(r2.evidence));
+    ok(ev1(r3).exit === 1 && /the tick failed/.test(ev1(r3).error || '') && ev1(r3).mode === 'dryrun', 'OP1544: a tick that fails logs one line with exit 1 and a short error', JSON.stringify(r3.evidence));
+    ok(ev1(r4).state === 'not written (local run)' && ev1(r4).exit === 0, 'OP1544: a local run logs one line that says nothing was written', JSON.stringify(r4.evidence));
     ok(r4.calls.every(c => L.isReadOnlyCommand(c.cmd, c.argv)), 'every call of a local run is a read');
   }
 
@@ -1855,7 +1912,10 @@ process.exit(0);
     const c1 = await tick(calm, W);
     ok(c1.status === 0 && c1.ghWrites.length === 2 && c1.summary.github_writes === 2 && c1.summary.pr_records?.created?.join() === '4477,4708' && c1.ghWrites.every(isPrWrite), 'records: the first tick creates one record per open Renovate PR (2 writes)', JSON.stringify(c1.summary.pr_records));
     ok(mirrors(c1, 4477) && mirrors(c1, 4708), 'records: each comment carries the record the tick wrote to upgrade-lane-state');
-    ok(/upgrade-night dryrun: PR records: 2 written \(created #4477, #4708; updated none; demoted none\), 0 current/.test(c1.stderr) && /upgrade-night dryrun: GitHub writes this tick: 2 \(no merge in dry-run\)/.test(c1.stderr), 'records: the log line counts the writes', c1.stderr.split('\n').filter(l => /PR records|GitHub writes/.test(l)).join(' | '));
+    ok(/upgrade-night dryrun: PR records: 2 written \(created #4477, #4708; updated none; demoted none\), 0 current/.test(c1.stderr) && /upgrade-night dryrun: GitHub writes this tick: 2 \(no merge in dry-run; records 2, retries 0, mirrors 0, rollback 0\)/.test(c1.stderr), 'records: the log line counts the writes, by kind (OP1544)', c1.stderr.split('\n').filter(l => /PR records|GitHub writes/.test(l)).join(' | '));
+    ok(c1.evidence.length === 1 && c1.evidence[0].github_writes === 2 && c1.evidence[0].github_writes_by_kind?.records === 2 && c1.evidence[0].github_writes_by_kind.retries === 0 &&
+      JSON.stringify(c1.summary.github_writes_by_kind) === '{"records":2,"retries":0,"mirrors":0,"rollback":0}' && c1.evidence[0].state === 'written' &&
+      !/127\.0\.0\.1|https?:|ghs_/.test(JSON.stringify(c1.evidence)), 'OP1544: the tick logs one evidence line; its two writes are records, and the line names no address', JSON.stringify(c1.evidence));
     const c2 = await tick(calm, W, ['--write-state'], { keepGh: true });
     ok(c2.ghWrites.length === 0 && c2.summary.github_writes === 0 && c2.summary.pr_records?.current?.join() === '4477,4708' && own(4477).length === 1, 'records: the next identical tick makes no GitHub write (steady state 0), and still one record per PR', JSON.stringify(c2.summary.pr_records));
     ok(mirrors(c2, 4477) && mirrors(c2, 4708), 'records: the unchanged comments still match the state, apart from the time');
@@ -1875,6 +1935,9 @@ process.exit(0);
     ok(c3.ghWrites.length === 1 && /issues\/comments\/\d+$/.test(c3.ghWrites[0].argv[3]) && rec4477?.terminal?.type === 'merged' && rec4477.terminal.merge_commit === 'c'.repeat(40) && c3.summary.pr_records?.current?.join() === '4708' && c3.summary.history?.mirrors?.updated?.join() === '4477',
       'story 593 (L2, L3): after the open records, one edit puts terminal (merged) on #4477\'s record', JSON.stringify({ writes: c3.ghWrites.map(w => w.argv[3]), mirrors: c3.summary.history?.mirrors, terminal: rec4477?.terminal }));
     ok(Object.values(JSON.parse(hist().data.items)).some(d => d.mirrored && d.pr === 4477) && c3.summary.history.mirrors.marked?.written === true, 'story 593 (L2): the history marks the terminal mirrored', JSON.stringify(c3.summary.history.mirrors.marked));
+    ok(JSON.stringify(c3.summary.github_writes_by_kind) === '{"records":0,"retries":0,"mirrors":1,"rollback":0}' && c3.summary.github_writes === 1 &&
+      /upgrade-night dryrun: terminal mirrors: 1 GitHub write\(s\); updated #4477; current 0/.test(c3.stderr) && c3.evidence[0]?.github_writes_by_kind?.mirrors === 1,
+    'OP1544: the terminal mirror edit is counted as a mirror and has its own log line', `${JSON.stringify(c3.summary.github_writes_by_kind)} ${c3.stderr.split('\n').filter(l => /terminal mirrors/.test(l)).join(' | ')}`);
     const c4 = await tick(gone, W, ['--write-state'], { keepGh: true });
     ok(c4.ghWrites.length === 0 && !c4.summary.history?.mirrors, 'story 593 (L2): the next tick owes nothing and reads no comment for it', JSON.stringify(c4.summary.history?.mirrors));
     // L3: a denial on a terminal mirror halts only the mirrors; the open records are not halted
@@ -1904,6 +1967,9 @@ process.exit(0);
     ok(t1.calls.indexOf(ledgerApplies[0]) < iFirstGh && JSON.parse(ledgerApplies[0].stdin).metadata.resourceVersion === undefined && ledgerApplies.slice(1).every(c => /^\d+$/.test(JSON.parse(c.stdin).metadata.resourceVersion || '')), 'retry (F6/F8): the ledger is written before any GitHub write, and every later ledger write carries the version it last saw', JSON.stringify(ledgerApplies.map(c => JSON.parse(c.stdin).metadata.resourceVersion)));
     ok(ledgerNow()?.retries?.[4477]?.[0]?.status === 'ticked' && ledgerNow().retries[4477][0].head === fact(4477).head_sha, 'retry: the ledger ends with the tick on that head (data.retry_ledger, its own field manager)');
     ok(t1.ghWrites.length === 4 && t1.summary.github_writes === 4 && t1.ghWrites.every(isPrWrite) && t1.merges.length === 0, 'first night: 3 records and 1 retry, 4 GitHub writes, no merge', JSON.stringify(t1.ghWrites.map(c => c.argv.slice(2, 4))));
+    const boxWrites = t1.ghWrites.filter(c => /\/pulls\/\d+$/.test(c.argv[3])).length;
+    ok(JSON.stringify(t1.summary.github_writes_by_kind) === '{"records":3,"retries":1,"mirrors":0,"rollback":0}' && boxWrites === 1 &&
+      t1.evidence[0]?.github_writes_by_kind?.retries === 1, 'OP1544: by kind, the first night is 3 record writes and 1 retry-box write, as the calls show', JSON.stringify(t1.summary.github_writes_by_kind));
     ok(own(4477).length === 1 && M.parseRecord(own(4477)[0].body, cfg549).retry.state === 'ticked' && M.parseRecord(own(4477)[0].body, cfg549).retry.history[0]?.status === 'ticked', 'retry: the retry count shows in the PR record');
     const t2 = await tick(fw, W, ['--write-state'], { keepGh: true });
     ok(t2.rec(4477).retry?.state === 'waiting-for-renovate' && pullWrites(t2, 4477).length === 0 && pullWrites(t2, 4670).length === 1 && t2.rec(4670).retry?.state === 'ticked', 'retry: next tick, #4477 waits for Renovate (no second tick on its head) and #4670 gets the cap', JSON.stringify(t2.summary.retry?.attempts));
