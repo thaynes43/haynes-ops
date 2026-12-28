@@ -55,7 +55,9 @@ This is independent of SecureBoot — we run `secureBoot: false` but still boot 
 - **Reboot-loop caveat (omni#2382):** only add `kernelArgs` where the arg is NOT
   already in the running cmdline. On a GRUB-booted node that already has
   `net.ifnames=0` baked in, a duplicate can cause an endless reboot loop. Check
-  `talosctl -n <ip> read /proc/cmdline` before adding.
+  before adding, for that one argument only, because the whole line holds the join token
+  (§9): `talosctl -n <ip> read /proc/cmdline | tr ' ' '\n' | grep -x 'net.ifnames=0'`.
+  No output means the argument is absent.
 - **Fresh Image Factory installs DO bake it:** a clean install from the Omni ISO
   applied `net.ifnames=0` correctly (w01 came back UKI **with** `eth*`). It was
   only the older USB-recovery images that didn't. So: **bake `net.ifnames=0`
@@ -297,7 +299,10 @@ the model provider and into the stored transcript, so a printed token has left t
 - `omnictl jointoken list`, `kernel-args`, `machine-config` and `omni-endpoint`, and
   `omnictl get` on any join token type: the token is the record's ID.
 - `omnictl get` on installation media configurations or connection parameters.
-- `talosctl get kernelcmdline`, `talosctl read /proc/cmdline` and `talosctl dmesg` from boot.
+- `talosctl get kernelcmdline`, `talosctl read /proc/cmdline` and `talosctl dmesg` without a
+  `grep` for the lines you want.
+- Loki, `{talos_service="kernel"}` around a node's boot, without a filter for the lines you
+  want. The boot command line is shipped there and kept for 90 days.
 
 **Read node state with a list of the fields you want,** never with a filter that removes the
 ones you do not want:
@@ -327,6 +332,7 @@ Replacing the token is Tom's step, in the Omni web page. The steps are in OP1557
 | Node reboot-loops back to the OLD version after an upgrade | `/boot` too small for initramfs | 4 |
 | Booted ISO, node says connected but Omni says offline / won't install | VPN NIC stealing egress in maintenance | 5 |
 | Node Ready in k8s + etcd, but Omni stage stays `booting` / machine set short | an extension service still `Waiting` (`talosctl services`): nut-client with no machine-level patch, or nvidia with no GPU | 6, 7 |
+| You need a node's state from Omni, or one kernel argument | whole-record reads print the join token | 9 |
 | Node reboots about every 72 min with no audit-log entry; OSDs, mon and etcd member drop each time | a service still `Waiting` when the 70-min `startAllServices` deadline hits: `boot sequence: failed` | 7 |
 
 ## Reset Ceph after node work

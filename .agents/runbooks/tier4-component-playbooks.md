@@ -694,7 +694,7 @@ The cluster bootstrap layer — `kubernetes.version` (v1.35.5) + `talos.version`
 | Pattern | Required edit |
 |---|---|
 | UPPERCASE MAC in `deviceSelector.hardwareAddr` | Lowercase every `hardwareAddr`. Case-sensitive vs the lowercase kernel addr; uppercase silently ignores the whole interface block (no error, lastconfigerror empty). Applies LIVE via `task omni:sync` — no reboot. |
-| `net.ifnames=0` only in `machine.install.extraKernelArgs` on a UKI node (m01/m03) | Add Omni-native `kernelArgs: [net.ifnames=0]` to that node's `kind: Machine` block. Under UKI, install.extraKernelArgs is a silent no-op (#10339). Don't duplicate an arg already in `/proc/cmdline` (reboot loop, omni#2382 — check `talosctl -n <ip> read /proc/cmdline` first). |
+| `net.ifnames=0` only in `machine.install.extraKernelArgs` on a UKI node (m01/m03) | Add Omni-native `kernelArgs: [net.ifnames=0]` to that node's `kind: Machine` block. Under UKI, install.extraKernelArgs is a silent no-op (#10339). Don't duplicate an arg already in `/proc/cmdline` (reboot loop, omni#2382 — check for that one argument first, as in [talos-omni-gotchas](../reference/talos-omni-gotchas.md) §2; the whole line holds the join token). |
 | Talos 1.13.2 selected | Skip to 1.13.3 — 1.13.2 has a kube-scheduler regression (#13350) that CrashLoops on k8s 1.35. Read the release body for the specific patch before pinning. |
 | k8s minor past installed Cilium's tested matrix (e.g. 1.36) | HOLD. Cilium 1.19.5 is tested only to k8s 1.35. Bump Cilium first and confirm its notes list the target minor. Never bump k8s and Cilium in the same sync. |
 | Skipping a k8s minor (1.34→1.36) | Do them sequentially, each its own sync + verify. kubeadm/Talos won't skip minors. |
