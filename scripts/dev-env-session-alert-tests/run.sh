@@ -44,6 +44,8 @@ mem=DevEnvSessionMemoryHigh space=DevEnvSessionHomeSpaceLow inodes=DevEnvSession
 lim='kube_pod_container_resource_limits\{namespace="dev-agents",container="agent",resource="memory"\}'
 mutate "memory threshold 0.85 -> 0.95" "${mem}" "> 0.85" "> 0.95"
 mutate "memory peak window 5m -> 30s" "${mem}" "\[5m\]" "[30s]"
+ALERT=${mem} mutate_with "memory with a 1m wait" \
+  '(.groups[].rules[] | select(.alert == strenv(ALERT)) | .for) = "1m"'
 mutate "memory limit side without max by (pod, uid)" "${mem}" 'max by \(pod, uid\) \(\s+kube_pod_container_resource_limits' '(kube_pod_container_resource_limits'
 mutate "memory limit side max by -> min by" "${mem}" 'max by \(pod, uid\) \(\s+kube_pod_container_resource_limits' 'min by (pod, uid) (kube_pod_container_resource_limits'
 mutate "memory working-set side max by -> sum by" "${mem}" 'max by \(pod, uid\) \(\s+label_replace' 'sum by (pod, uid) (label_replace'
