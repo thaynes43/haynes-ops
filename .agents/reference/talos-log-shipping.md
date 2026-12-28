@@ -36,13 +36,18 @@ Query after `task omni:sync`:
 {source="talos", node="talosm02"}
 ```
 
-## Follow-up (OPTIONAL): kernel / kmsg logs — reboot-gated
+**Kernel logs come this way too,** as `talos_service="kernel"` (measured 2026-12-28). That
+includes the lines from boot, and so the kernel command line with the Omni join token. The
+`remap` step masks the token before Loki stores the line (OP1557).
 
-Service logs catch the userspace side. A **hard reset** (kernel panic, watchdog,
-thermal, MCE, power) most likely shows in the **kernel ring buffer (kmsg)**,
-which the service-log path does **not** carry. Capturing it needs the
-`talos.logging.kernel=udp://192.168.40.212:6050/` **kernel argument** — and that
-is where the cost is:
+## Follow-up (OPTIONAL): kernel logs by kernel argument — reboot-gated
+
+The path above starts only when Talos's own logging is up. On 2026-10-12 it had a gap of
+about 12 s at boot ([plex-igpu-transcode](../runbooks/plex-igpu-transcode.md)). The
+`talos.logging.kernel=udp://192.168.40.212:6050/` **kernel argument** is the other route.
+Whether it would close that gap, or catch more of a **hard reset** (panic, watchdog,
+thermal, MCE, power), is not tested here. A second source needs the same token mask. The
+cost:
 
 - **Under UKI (`bootedWithUKI: true` on these nodes) `machine.install.extraKernelArgs`
   is a NO-OP** (Talos #10339). Kernel args must go through the **Omni-native
