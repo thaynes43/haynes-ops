@@ -1,0 +1,118 @@
+{
+  "source": "OP556/12583, final PR run after the branch moved",
+  "pr": 5265,
+  "head": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+  "files": [
+    "scripts/tests/codex-stop-installer/go.mod",
+    "scripts/tests/codex-stop-installer/go.sum"
+  ],
+  "squash": "188c0d7d413c709490e6f2d3a9206d65e7f83986",
+  "workflow": {
+    "id": 49417576716,
+    "head_sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+    "head_branch": "renovate/golang.org-x-mod-0.x",
+    "event": "pull_request",
+    "name": "Flux Local",
+    "path": ".github/workflows/flux-local.yaml",
+    "status": "completed",
+    "conclusion": "success",
+    "run_attempt": 1,
+    "pull_requests": [],
+    "head_repository": {
+      "full_name": "thaynes43/haynes-ops"
+    },
+    "repository": {
+      "full_name": "thaynes43/haynes-ops"
+    }
+  },
+  "jobs": [
+    {
+      "name": "Flux Local - external-dns annotation prefix",
+      "head_sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T23:16:18Z",
+      "completed_at": "2026-12-14T23:16:23Z",
+      "run_id": 49417576716,
+      "run_attempt": 1,
+      "steps": []
+    },
+    {
+      "name": "Flux Local - Codex stop installer",
+      "head_sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T23:16:18Z",
+      "completed_at": "2026-12-14T23:20:34Z",
+      "run_id": 49417576716,
+      "run_attempt": 1,
+      "steps": [
+        {
+          "name": "Classify installer inputs offline with base policy",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Render the base and merge result with Flux Local",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Require qualification for every selected digest",
+          "status": "completed",
+          "conclusion": "success"
+        }
+      ]
+    },
+    {
+      "name": "Flux Local - Codex stop installer dry evidence",
+      "head_sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T23:20:37Z",
+      "completed_at": "2026-12-14T23:23:03Z",
+      "run_id": 49417576716,
+      "run_attempt": 1,
+      "steps": [
+        {
+          "name": "Test the offline Git policy and Diff Scope workflow",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Test rendered decisions and probe wiring without pulling agent images",
+          "status": "completed",
+          "conclusion": "success"
+        },
+        {
+          "name": "Probe the requested agent digest against the configured minimum",
+          "status": "completed",
+          "conclusion": "skipped"
+        }
+      ]
+    },
+    {
+      "name": "Flux Local - Success",
+      "head_sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-14T23:23:05Z",
+      "completed_at": "2026-12-14T23:23:09Z",
+      "run_id": 49417576716,
+      "run_attempt": 1,
+      "steps": []
+    }
+  ],
+  "carriers": [
+    {
+      "number": 5265,
+      "head": {
+        "ref": "renovate/golang.org-x-mod-0.x",
+        "sha": "ca038abbd6c257710e8fa480f3f8fc32fec33d27"
+      },
+      "base": {
+        "ref": "main"
+      }
+    }
+  ]
+}

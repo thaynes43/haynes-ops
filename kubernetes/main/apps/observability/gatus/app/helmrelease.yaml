@@ -27,7 +27,7 @@ spec:
           gatus-sidecar:
             image:
               repository: ghcr.io/home-operations/gatus-sidecar
-              tag: 0.6.1@sha256:c2b24374a8a4c5551c0122f3a7ae383ff65a0ea0bcd3b541530db84490fea2af
+              tag: 0.6.2@sha256:24e47c31aa4bbb9014dd0b1549575b892f35ff1068e1ac296d6ddea03a76b69f
             args:
               - --auto-httproute
               - --enable-httproute
@@ -43,7 +43,7 @@ spec:
             # and writes them into /config so Gatus loads them automatically.
             image:
               repository: ghcr.io/kiwigrid/k8s-sidecar
-              tag: 2.14.3
+              tag: 2.20.0
             env:
               FOLDER: /config
               LABEL: gatus.io/enabled

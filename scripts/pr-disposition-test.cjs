@@ -151,6 +151,11 @@ async function laneCheck(name,options,label,reason,changesOutcome) {
     assert(groups.some(r=>(r.matchFileNames||[]).includes(glob)&&r.automerge===false&&(!group||r.groupName===group)),path+': group manual policy changed');
     await check(path+' manual parity',{files:[glob.replace('**','app/helmrelease.yaml')]},'disposition:manual-only');
   }
+  {
+    const hold=config('.renovate/holds.json5').packageRules.find(r=>(r.matchPackageNames||[]).includes('ghcr.io/music-assistant/server'));
+    assert(hold && hold.automerge===false,'music-assistant: holds.json5 must keep automerge false for its server image');
+    for(const type of ['patch','minor','digest','major'])await check('music-assistant '+type,{files:['kubernetes/main/apps/home-automation/music-assistant/app/helmrelease.yaml'],pr:{labels:[{name:'type/'+type}]}},'disposition:manual-only','known-policy-carve-out');
+  }
   await check('mixed plex plus manual',{files:['kubernetes/main/apps/media/plex/app/helmrelease.yaml','kubernetes/main/apps/media/kometa/app/helmrelease.yaml'],pr:{changed_files:2}},'disposition:manual-only');
   await check('mixed qbit patch plus manual',{files:['kubernetes/main/apps/downloads/qbittorrent/app/helmrelease.yaml','kubernetes/main/apps/home-automation/zigbee2mqtt/app/helmrelease.yaml'],pr:{changed_files:2,labels:[{name:'type/patch'}]}},'disposition:manual-only');
   for(const options of [{pr:{user:{login:'human'}}},{fail:'pr'},{fail:'files'},{fail:'comments'},{pr:{changed_files:2}},{badFiles:null,pr:{changed_files:0}},{badFiles:[{}]},{badComments:{}},{pr:{comments:1}},{latest:{comments:1}},{latest:{head:{ref:'renovate/test-image',sha:OTHER}}},{latest:{auto_merge:enabled}},{latest:{labels:[{name:'type/major'}]}},{latest:{title:'Update thaynes43 image'}},{latest:{head:{ref:'renovate/other',sha:SHA}}},{latest:{changed_files:2}},{latest:{user:{login:'someone-else'}}},{latest:{number:3708}},{latest:{labels:null}},{pr:{labels:[{}]}}]) {

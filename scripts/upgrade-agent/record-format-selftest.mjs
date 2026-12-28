@@ -39,7 +39,12 @@ const F = await import(join(ROOT, 'scripts/upgrade-agent/schema/record-format.mj
 const tickFx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-tick-records-20261111.json'), 'utf8'));
 const L = await import(join(RES, 'lane-classify.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
-const holdRules = L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules;
+// The queue fixture is the queue as it stood on 2026-11-09, when PR 3915 was held by a rule OP1248 later
+// deleted from holds.json5 (resume condition met). The holds here are the live ones plus a frozen copy of it.
+const holdRules = [
+  ...L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules,
+  ...L.parseJson5(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/holds-frozen-k8s-archive-guard-20261110.json5'), 'utf8')).packageRules,
+];
 const queue = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
 const NOW = Date.parse(queue.now);
 const REPO = 'thaynes43/haynes-ops';
@@ -254,8 +259,11 @@ const laneRecordOf = (n, mutate) => {
   expectItem('map: an update inside one of our own images is own-image', conv(4662), { source: 'own-image', lane: 'A-night', 'installed.kind': 'semver' });
   expectItem('map: own-image wins over a digest-only update', conv(4334), { source: 'own-image' });
   expectItem('map: a hold is held, lane B-owner', conv(3915), { state: 'held', lane: 'B-owner', class: 'hold' });
-  expectItem('map: a hold finding is held even when the top class is major', conv(4376), { state: 'held', lane: 'B-owner', class: 'major' });
-  expectItem('map: EXCLUDED is excluded and needed', conv(4384), { lane: 'excluded', state: 'needed' });
+  expectItem('map: a hold finding is held even when the top class is major', conv(4610), { state: 'held', lane: 'B-owner', class: 'major' });
+  const excluded = laneRecordOf(4384);
+  expectItem('map: an excluded PR with a hold remains held', F.fromLaneRecord(excluded, { repo: REPO }), { lane: 'excluded', state: 'held' });
+  const withoutHold = { ...excluded, findings: excluded.findings.filter(f => !/^[A-Z-]+\/(hold|vet-hold):/.test(f)) };
+  expectItem('map: an excluded PR without a hold remains needed', F.fromLaneRecord(withoutHold, { repo: REPO }), { lane: 'excluded', state: 'needed' });
   expectItem('map: LANE-B-AGENT is B-agent', conv(4708), { lane: 'B-agent', state: 'needed' });
   const failing = conv(4477, f => { for (const c of f.checks) c.conclusion = 'FAILURE'; });
   expectItem('map: BLOCKED by a failing check is blocked in lane A-night', failing, { lane: 'A-night', state: 'blocked', class: 'check-failing' });

@@ -7,4 +7,6 @@ metadata:
   namespace: ai
 spec:
   interval: 15m
-  url: https://helm.openwebui.com/
+  # Use the publisher’s Pages branch directly. The custom domain returned
+  # empty HTTP 200 responses for the index and chart archive (OP1128).
+  url: https://raw.githubusercontent.com/open-webui/helm-charts/gh-pages/

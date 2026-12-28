@@ -590,7 +590,7 @@ export function factRollout(wl, ctx) {
 // Story 755: the shared Gatus component renders <APP>-gatus-ep in its own
 // Kustomization inventory. Take APP from that exact resource, never a workload or HR
 // name. No app-namespace ConfigMap read (the lane has no such permission).
-export function gatusEndpoints(sc, ks) {
+export function gatusEndpoints(sc, ks, { unique = false } = {}) {
   const names = new Set(), unread = [], mine = new Set(sc.own || []);
   for (const id of mine) {
     const k = ks?.items?.find(k => L.ksId(k) === id), inv = inventoryOf(k);
@@ -601,8 +601,9 @@ export function gatusEndpoints(sc, ks) {
     for (const e of inv.filter(e => e.kind === 'ConfigMap' && e.group === '' && e.name.endsWith('-gatus-ep'))) {
       const name = e.name.slice(0, -'-gatus-ep'.length);
       if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) { unread.push(`Gatus endpoint name in ${e.ns}/${e.name}`); continue; }
-      const resources = new Set((ks?.items || []).flatMap(k => inventoryOf(k) || []).filter(x => x.kind === 'ConfigMap' && x.group === '' && x.name === e.name).map(x => `${x.ns}/${x.name}`));
-      if (resources.size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
+      const resources = (ks?.items || []).flatMap(k => inventoryOf(k) || []).filter(x => x.kind === 'ConfigMap' && x.group === '' && x.name === e.name);
+      if (unique && resources.length > 1) unread.push(`Gatus name ${name} belongs to more than one inventory entry`);
+      else if (new Set(resources.map(x => `${x.ns}/${x.name}`)).size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
       names.add(name);
     }
   }
@@ -631,9 +632,80 @@ export function gatusSamples(answer, at, maxAgeSeconds) {
   return rows;
 }
 
-export async function factAppCheck(sc, change, ctx, memory) {
-  const mapping = gatusEndpoints(sc, ctx.ks);
+export function gatusQuery(prom, at, maxAgeSeconds) {
+  const q = `gatus_results_endpoint_success[${maxAgeSeconds}s]`;
+  return `${prom}/api/v1/query?query=${encodeURIComponent(q)}&time=${at / 1000}`;
+}
+
+const endpointRows = (rows, name) => rows.filter(r => r.name === name &&
+  ['internal', 'external'].includes(r.group) && r.key === `${r.group}_${name}`);
+
+export function pilotAppWitness(sc, ks, answer, now, maxAgeSeconds) {
+  const mapping = gatusEndpoints(sc, ks, { unique: true });
+  if (mapping.unread.length || mapping.names.length !== 1) return { why: 'the leaf must own exactly one readable Gatus endpoint' };
+  const name = mapping.names[0], rows = gatusSamples(answer, now, maxAgeSeconds);
+  const matches = rows && endpointRows(rows, name);
+  if (matches?.length !== 1) return { why: 'the leaf must have exactly one unambiguous Gatus series' };
+  const [{ key, sample }] = matches;
+  return sample?.success ? { name, key, sample_at: sample.at } : { why: 'the leaf Gatus check has no fresh passing sample' };
+}
+
+// An exact-head, single-line pin edit in one HelmRelease. The package table must
+// corroborate that edit. Runtime checks separately tie it to one running container.
+export function pilotImageChange(rec, commit, rules) {
+  const [file] = commit?.files || [];
+  const pkg = rec.packages?.[0];
+  if (commit?.sha !== rec.head || commit.parents?.length !== 1 || commit.files?.length !== 1 ||
+      file.filename !== rec.files[0] || file.status !== 'modified' || file.additions !== 1 || file.deletions !== 1 ||
+      rec.packages?.length !== 1 || !pkg?.name || typeof file.patch !== 'string') return null;
+  const repo = normRepo(pkg.name);
+  if (!/^[a-z0-9][a-z0-9./_-]*$/.test(repo) || /^(?:(?:ghcr\.io|docker\.io|quay\.io)\/)?thaynes43\//.test(repo) ||
+      rules.own_images.some(x => normRepo(x.image) === repo)) return null;
+  const lines = file.patch.split('\n'), edit = lines.filter(line => /^[+-]/.test(line));
+  const pin = /^([+-])( +tag:\s*)(["']?)(v?\d+\.\d+\.\d+)@(sha256:[a-f0-9]{64})\3(\s*(?:#.*)?)$/;
+  const from = pin.exec(edit[0]), to = pin.exec(edit[1]);
+  if (edit.length !== 2 || from?.[1] !== '-' || to?.[1] !== '+' ||
+      [2, 3, 6].some(i => from[i] !== to[i]) || from[5] === to[5]) return null;
+  const before = lines[lines.indexOf(edit[0]) - 1];
+  const repository = /^ ( +)repository:\s*(["']?)([^\s"'#]+)\2\s*(?:#.*)?$/.exec(before || '');
+  if (!repository || !from[2].startsWith(`${repository[1]}tag:`) || normRepo(repository[3]) !== repo) return null;
+  const kind = versionKindOf(rec.update_type);
+  const old = { tag: from[4], digest: from[5] }, next = { tag: to[4], digest: to[5] };
+  const versionOrder = L.compareVersions(old.tag, next.tag);
+  if (kind === 'either' || (kind === 'digest' ? old.tag !== next.tag
+    : old.tag.replace(/^v/, '').split('.')[0] !== next.tag.replace(/^v/, '').split('.')[0] || versionOrder !== -1) ||
+    !versionMatches(old, pkg.from, kind) || !versionMatches(next, pkg.to, kind)) return null;
+  return { repo, from: old, to: next };
+}
+
+// Exact declared pin and runtime digest for every replica of the one Deployment.
+// A multi-platform index whose runtime imageID differs requires other evidence.
+export function pilotImageFact(w, pods, image, expected, after = null) {
+  const active = current(podsOf(w, pods || []));
+  if (!active.length) return fact('pilot-image', 'unreadable', 'no running leaf replica');
+  for (const p of active) {
+    if (after !== null && !(Date.parse(p.metadata?.creationTimestamp) >= after)) {
+      return fact('pilot-image', 'unreadable', 'a replica has no creation time at or after the exact merge');
+    }
+    const matches = containersOf(p).filter(c => c.repo === image.repo);
+    if (matches.length !== 1 || matches[0].init || !matches[0].image_id) return fact('pilot-image', 'unreadable', 'the exact running leaf image could not be identified');
+    const c = matches[0];
+    if (c.tag !== expected.tag || c.digest !== expected.digest) {
+      return fact('pilot-image', 'fail', 'a settled replica has a different declared image pin', { class: 'wrong-image' });
+    }
+    if (`sha256:${digestOf(c.image_id)}` !== expected.digest) {
+      return fact('pilot-image', 'unreadable', 'the declared and running leaf image do not both prove the exact pin');
+    }
+  }
+  return fact('pilot-image', 'pass', `all ${active.length} leaf replicas run the exact pinned image`);
+}
+
+export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
+  const mapping = gatusEndpoints(sc, ctx.ks, { unique: !!pilot });
   if (mapping.unread.length) return fact('app-check', 'unreadable', `cannot tell: ${mapping.unread.join('; ')}`);
+  if (pilot && (mapping.names.length !== 1 || mapping.names[0] !== pilot.app.name)) {
+    return fact('app-check', 'unreadable', 'the pilot has no unique mapping to its pre-merge Gatus endpoint');
+  }
   if (!mapping.names.length) return NA('app-check', 'not applicable: the target has no endpoint from the shared Gatus component in its inventories');
   if (!memory) return fact('app-check', 'waiting', 'read once the image and rollout pass');
   if (!Number.isFinite(Date.parse(memory.at)) || Date.parse(memory.at) < Date.parse(change.merged_at) || Date.parse(memory.at) > ctx.now) return fact('app-check', 'unreadable', 'cannot tell: rollout completion observation has no valid timestamp after the update');
@@ -643,8 +715,10 @@ export async function factAppCheck(sc, change, ctx, memory) {
   const parts = [];
   let before;
   for (const name of mapping.names) {
-    const matches = rows => rows.filter(r => r.name === name && ['internal', 'external'].includes(r.group) && r.key === `${r.group}_${name}`);
-    const rows = matches(current);
+    const rows = endpointRows(current, name);
+    if (pilot && (rows.length !== 1 || rows[0].key !== pilot.app.key)) {
+      return fact('app-check', 'unreadable', 'the pilot has no unique matching series for its pre-merge Gatus check');
+    }
     if (!rows.length) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${name} has no matching series (group/name/key); endpoint missing` }); continue; }
     for (const row of rows) {
       const sample = row.sample, key = row.key;
@@ -681,7 +755,7 @@ export async function factAppCheck(sc, change, ctx, memory) {
 //     (N3); a restart of another container is cannot-tell, named (M3);
 //   - a recorded pod not Ready now fails as not-ready when an update's container is not ready
 //     and its node is Ready; on a node not Ready it is cannot-tell.
-export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}) {
+export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}, observeAfter = null) {
   const ws = wl.filter(w => w.kind !== 'CronJob');
   const minMs = ctx.cfg.min_stable_seconds * 1e3;
   const mem = { last: {}, replaced: { ...(m0.replaced || {}) }, moves: { ...(m0.moves || {}) }, passed: m0.passed ?? null };
@@ -753,6 +827,7 @@ export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}) 
   if (parts.length) return { fact: fold('stable', parts), baseline: prior, mem };
   if (maint.length) return { fact: fact('stable', 'waiting', `${maint.join('; ')}: not the update's; the pods are recorded again at ${iso(now)}`), baseline: rolloutDone ? record() : null, mem, rebaselined: true };
   if (!rolloutDone) return { fact: fact('stable', 'waiting', `the ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} are Ready with no new restarts, and the rollout is not complete now`), baseline: prior, mem };
+  if (observeAfter !== null && Date.parse(prior.at) < observeAfter) return { fact: fact('stable', 'waiting', 'the exact rollout changed and needs a new stability observation'), baseline: record(), mem };
   const detail = `the same ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} (${Math.round(age / 1000)} s ago) are Ready now with no new restarts`;
   mem.passed = { at: iso(now), detail };
   return { fact: fact('stable', 'pass', detail), baseline: prior, mem };
@@ -799,11 +874,18 @@ export function otherFor(cand, range, sc, rules, sourceSha, earlier = []) {
 
 // ── the events a verdict writes (the lane's own merge) or would write (practice) ─────────
 export function eventsFor(cand, rec, at, repo) {
-  const base = { item_id: cand.id, at, actor: { kind: 'lane', login: null }, recorded_by: 'lane', attempt: cand.attempt, carrier: { repo, pr: cand.pr } };
+  const base = { item_id: cand.id, at, actor: { kind: 'lane', login: null }, recorded_by: 'lane', attempt: cand.attempt, carrier: { repo, pr: cand.pr }, ...(cand.drill ? { drill: true } : {}) };
   const checks = rec.facts.map(f => `${f.fact}: ${f.result}${f.detail ? ` (${f.detail})` : ''}`);
   const others = rec.other_changes?.complete ? (rec.other_changes.changes.length ? `other changes: ${rec.other_changes.changes.map(c => `${short(c.sha)}${c.pr ? ` #${c.pr}` : ''}`).join(', ')}` : 'no other change') : `other changes unreadable (${rec.other_changes?.why ?? 'not read'})`;
   const evidence = { merge_commit: cand.merge_commit, checks: [...checks, others], ...(rec.flux_revision ? { flux_revision: rec.flux_revision } : {}) };
   const reason = `${rec.why}; ${others}`.slice(0, 1000);
+  if (cand.recovery) {
+    const recovery = { ...evidence, merge_commit: cand.recovery.sha, revert_commit: cand.merge_commit, revert_pr: cand.recovery.revert_pr };
+    if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'recovery-verified', from: cand.state, to: 'reverted', reason, evidence: recovery })];
+    if (rec.verdict === 'failed' || rec.needs_person) return [H.makeEvent({ ...base, type: 'recovery-failed', from: cand.state, to: 'escalated',
+      class: rec.failing?.[0]?.class ?? 'recovery-not-proved', reason, evidence: recovery })];
+    return [];
+  }
   if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'verified', from: cand.state, to: 'done', reason, evidence })];
   if (rec.verdict === 'failed' && rec.attribution === 'own-regression') return [H.makeEvent({ ...base, type: 'verification-failed', from: cand.state, to: 'failed', class: rec.failing[0].class, reason, evidence })];
   if (rec.verdict === 'failed') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'cannot-tell-which-change', reason, evidence })];
@@ -826,22 +908,35 @@ export function checkEvents(item, events) {
 // own: the merge was the lane's (the merged event's actor). Practice: anyone else's, merged at
 // or after `since`. A merge whose merged event rotated out (no merge commit) is skipped. type:
 // the update type the history recorded (H1: digest or tag).
-const packagesOf = d => (Array.isArray(d.pk) ? d.pk.map(([name, to]) => ({ name, to })) : d.name ? [{ name: d.name, to: d.to ?? null }] : []);
+const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null }] : []);
+const memoryKey = c => c.recovery ? `${c.id}/${c.merge_commit}` : c.id;
 export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
   const st = H.replay(doc);
   const merged = new Map();
   for (const ev of doc.events) if (ev.type === 'merged') merged.set(ev.item_id, ev);
   const out = [], skipped = [];
+  const slot = H.pilotSlot(doc).slot;
   for (const [id, s] of st.items) {
+    const rollback = s.item.rollback, d = doc.items[id] || {};
+    const pilot = rollback && (d.pilot !== undefined || doc.meta?.pilot?.item === id)
+      ? (slot?.item === id && slot.state === 'merged' && slot.sha === rollback.sha && slot.pr === rollback.pr ? d.pilot : { invalid: true })
+      : null;
+    if (s.item.state === 'reverted_unverified' && rollback?.revert_pr && SHA.test(rollback.revert_sha || '')) {
+      if (!onlyPrs || onlyPrs.includes(rollback.pr)) out.push({ id, pr: rollback.pr, name: d.name, from: d.to, to: d.from,
+        type: d.type, packages: packagesOf(d, true), recovery: rollback, pilot, drill: s.item.attempts.at(-1)?.drill === true,
+        merged_at: rollback.revert_at, merge_commit: rollback.revert_sha, merged_by: { kind: 'lane' },
+        own: true, state: s.item.state, attempt: RF.attemptCount(s.item), item: s.item });
+      continue;
+    }
     if (!['merged_unverified', 'awaiting_pin'].includes(s.item.state)) continue;
-    const ev = merged.get(id);
+    const ev = merged.get(id) ?? (rollback ? { evidence: { merge_commit: rollback.sha },
+      carrier: { pr: rollback.pr }, actor: { kind: 'lane' }, at: rollback.at } : null);
     if (!ev || !SHA.test(ev.evidence?.merge_commit || '')) { skipped.push({ item: id, why: 'its merged event rotated out of the history (no merge commit)' }); continue; }
     const own = ev.actor?.kind === 'lane';
     if (onlyPrs && !onlyPrs.includes(ev.carrier?.pr)) continue;
     if (!onlyPrs && !own && (!practice || !Number.isFinite(Date.parse(since)) || Date.parse(ev.at) < Date.parse(since))) continue;
-    const d = doc.items[id] || {};
     out.push({ id, pr: ev.carrier?.pr ?? null, name: d.name ?? null, from: d.from ?? null, to: d.to ?? null, type: d.type ?? null, basis: d.basis ?? 'package-table', packages: packagesOf(d), merged_at: ev.at, merge_commit: ev.evidence.merge_commit,
-      merged_by: { kind: ev.actor.kind, login: ev.actor.login ?? null }, own, state: s.item.state, attempt: RF.attemptCount(s.item), item: s.item });
+      merged_by: { kind: ev.actor.kind, login: ev.actor.login ?? null }, own, pilot, state: s.item.state, attempt: RF.attemptCount(s.item), item: s.item });
   }
   return { list: out.sort((a, b) => Date.parse(a.merged_at) - Date.parse(b.merged_at) || a.pr - b.pr), skipped };
 }
@@ -864,7 +959,7 @@ export function readInstalledAt(repo, run) {
   return SHA.test(c?.sha || '') && Number.isFinite(at) ? { since: iso(at), basis: `the first commit on main that added ${MODULE_PATH.split('/').pop()}: ${short(c.sha)} at ${iso(at)}` } : null;
 }
 // The lane's night of a tick: its local date in night.timezone (ticks run 01:00 to 05:45).
-export const nightOf = (now, tz) => { try { return new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now)); } catch { return iso(now).slice(0, 10); } };
+export const nightOf = M.nightOf;
 
 // ── the phase ───────────────────────────────────────────────────────────────────
 const kList = (run, args) => { const j = parse(tryRun(run, 'kubectl', ['get', ...args, '-o', 'json'])); return Array.isArray(j?.items) ? j : null; };
@@ -889,6 +984,8 @@ export async function judge(cand, ctx) {
   const prior = ctx.prior || {};
   const rec = { pr: cand.pr, item: cand.id, name: cand.name, from: cand.from, to: cand.to, type: cand.type ?? null, merged_at: cand.merged_at, merge_commit: cand.merge_commit, merged_by: cand.merged_by, practice: !cand.own,
     flux_revision: ctx.sourceRev ?? null, facts: [], other_changes: null, baseline: null, mem: { failing: {}, errors: {}, stable: prior.mem?.stable ?? {} } };
+  if (cand.recovery) rec.recovery = true;
+  if (cand.pilot) rec.pilot = true;
   const files = cand.files;
   if (!files) {
     rec.facts.push(fact('source', 'unreadable', `the files of ${short(cand.merge_commit)} (the merge)`));
@@ -896,6 +993,10 @@ export async function judge(cand, ctx) {
   }
   const ce = L.clusterEffect(files, rules);
   rec.cluster_effect = ce.effect; rec.targets = ce.targets; rec.files = files.slice(0, 100);
+  if (cand.pilot && (cand.pilot.invalid || ce.effect !== 'immediate' || ce.targets.length !== 1 ||
+      files.length !== 1 || files[0] !== `${ce.targets[0]}/app/helmrelease.yaml`)) {
+    rec.facts.push(fact('pilot', 'unreadable', 'the pilot proof or exact merge scope is unreadable'));
+  }
   // an own image whose digest pin Renovate auto-merges: verified through its pin
   const waits = ce.own_images.map(id => rules.own_images.find(o => o.id === id)).filter(o => o?.cluster_effect === 'delayed' && o.pin_automerge === true);
   if (ce.effect === 'delayed' && waits.length) return pinPath(rec, cand, waits, ctx);
@@ -903,6 +1004,9 @@ export async function judge(cand, ctx) {
     rec.facts.push(NA('source', `no cluster effect (${ce.effect}${ce.own_images.length ? `, own image ${ce.own_images.join(', ')}` : ''}): nothing in the cluster changes`));
     rec.other_changes = otherFor(cand, range, null, rules, null);
     return finish(rec, cand, ctx);
+  }
+  if (cand.recovery && (!cand.packages.length || cand.packages.some(p => !p.to))) {
+    rec.facts.push(fact('image', 'unreadable', 'the history has no previous version for every updated package'));
   }
   if (!ctx.ks || !ctx.hr) { rec.facts.push(fact('applied', 'unreadable', 'kustomizations or helmreleases')); rec.other_changes = { complete: false, why: 'no scope (Flux objects unreadable)', changes: [] }; return finish(rec, cand, ctx); }
   const sc = M.settleScope({ cluster_effect: 'immediate', targets: ce.targets }, ctx.ks, ctx.hr);
@@ -937,10 +1041,15 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   rec.facts.push(hrf);
   const wl = w.workloads;
   if (w.unread.length) rec.facts.push(fact('workloads', 'unreadable', w.unread.join('; ')));
+  const pilot = cand.pilot && !cand.pilot.invalid ? cand.pilot : null;
+  const leaf = pilot && wl.length === 1 && wl[0].kind === 'Deployment' && wl[0].ns === pilot.workload.ns && wl[0].name === pilot.workload.name &&
+    sc.own.length === 1 && sc.own[0] === pilot.ks && ctx.controllers(wl[0].ns)?.deployments?.items
+      ?.some(d => d.metadata?.namespace === pilot.workload.ns && d.metadata?.name === wl[0].name && d.metadata?.uid === pilot.workload.uid);
+  if (pilot && !leaf) rec.facts.push(fact('pilot', 'unreadable', 'the original single leaf Deployment is not established'));
   const u = updatedOf(upd.packages, wl, w.helmreleases, ctx);
   rec.updated = [...u.containers, ...[...u.chartWorkloads].map(k => `${k}/*`), ...u.crons.map(c => `${wkey(c.w)}/${c.container}`)].slice(0, 20);
   rec.facts.push(factPods(change.merged_at, wl, u, ctx, seen.errors, rec.mem.errors));
-  rec.facts.push(factAlerts(change.merged_at, sc, clusterWide, ctx));
+  rec.facts.push(factAlerts(cand.recovery?.at ?? change.merged_at, sc, clusterWide, ctx));
   if (ap.result !== 'pass' || !['pass', 'not-applicable'].includes(hrf.result)) {
     for (const n of ['image', 'rollout', 'app-check', 'stable']) rec.facts.push(after(n, 'read once the target applied the merge and its HelmReleases are settled'));
     return finish(rec, cand, ctx);
@@ -949,10 +1058,13 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   const im = factImage(upd, u, ro.per, ctx, seen.failing, rec.mem.failing);
   rec.facts.push(im, ro.fact);
   rec.no_pod_ran = ro.noPodRan === true;
-  const appReady = ro.fact.result === 'pass' && im.result === 'pass' && rec.facts.find(f => f.fact === 'pods')?.result === 'pass';
+  const pinned = leaf && ro.fact.result === 'pass' ? pilotImageFact(wl[0], ctx.pods(wl[0].ns)?.pods?.items, pilot.image, cand.recovery ? pilot.image.from : pilot.image.to, Date.parse(change.merged_at)) : null;
+  if (pinned) rec.facts.push(pinned);
+  const appReady = ro.fact.result === 'pass' && im.result === 'pass' && rec.facts.find(f => f.fact === 'pods')?.result === 'pass' &&
+    (!pilot || (pinned?.result === 'pass' && !ro.noPodRan));
   const oldRollout = prior.mem?.app_rollout;
   if (gatusEndpoints(sc, ctx.ks).names.length) rec.mem.app_rollout = appReady ? (oldRollout?.signature === ro.signature && Number.isFinite(Date.parse(oldRollout.at)) && Date.parse(oldRollout.at) >= Date.parse(change.merged_at) && Date.parse(oldRollout.at) <= now ? oldRollout : { at: iso(now), signature: ro.signature }) : null;
-  rec.facts.push(await factAppCheck(sc, change, ctx, rec.mem.app_rollout));
+  rec.facts.push(await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot));
   const ex = im.result === 'pass' ? factExercised(u, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
   if (ex) rec.facts.push(ex);
   const podsOk = rec.facts.find(f => f.fact === 'pods')?.result === 'pass';
@@ -961,16 +1073,26 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   // earlier one that recorded the pods (then a recorded pod gone unready fails); never when
   // the image fails
   const base = prior.baseline ?? null;
+  const readyForSoak = pilot ? appReady : rolloutDone && im.result === 'pass';
+  const observeAfter = pilot && rec.mem.app_rollout ? Date.parse(rec.mem.app_rollout.at) : null;
+  if (pilot && (!readyForSoak || oldRollout?.signature !== ro.signature)) {
+    // Discard a previous pass without losing the pods and restart counters that
+    // can attribute a subsequent failure or replacement to the update.
+    rec.mem.stable = { ...rec.mem.stable, passed: null };
+  }
   if (rec.mem.stable.passed) {
     // N3: once stable has passed it stays passed for the item
     const s = factStable(wl, u, base, now, ctx, rolloutDone, rec.mem.stable);
     rec.facts.push(s.fact); rec.baseline = base; rec.mem.stable = s.mem;
   } else if (podsOk && !w.unread.length && (rolloutDone ? im.result === 'pass' : !!base?.pods && im.result !== 'fail')) {
-    const s = factStable(wl, u, base, now, ctx, rolloutDone && im.result === 'pass', rec.mem.stable);
+    const s = factStable(wl, u, base, now, ctx, readyForSoak, rec.mem.stable, observeAfter);
     rec.facts.push(s.fact);
     rec.baseline = s.baseline;
     rec.mem.stable = s.mem;
-  } else rec.facts.push(after('stable', 'read once the image, the rollout and the pods pass'));
+  } else {
+    if (pilot) rec.baseline = base;
+    rec.facts.push(after('stable', 'read once the image, the rollout and the pods pass'));
+  }
   return finish(rec, cand, ctx);
 }
 
@@ -1030,6 +1152,10 @@ async function pinPath(rec, cand, images, ctx) {
 function finish(rec, cand, ctx) {
   const prior = ctx.prior || {};
   const v = verdictOf(rec.facts, rec.other_changes);
+  if ((cand.recovery || cand.pilot) && v.verdict === 'verified' && (!rec.other_changes?.complete || rec.other_changes.changes.length)) {
+    const subject = cand.recovery ? 'recovery cannot be attributed to the revert' : 'verification cannot be attributed to the exact change';
+    Object.assign(v, { verdict: 'cannot-tell', why: `${subject}: other changes reached the scope or the change range is unreadable` });
+  }
   Object.assign(rec, v);
   if (rec.no_pod_ran) rec.why += '; no pod ran (all target controllers are at zero replicas)';
   rec.verdict_at = iso(ctx.now);
@@ -1060,10 +1186,10 @@ function finish(rec, cand, ctx) {
 // (Prometheus base URL), getJson (tests), doc (a history document: the CLI) }. Returns
 // { summary, memory (the next data.verify, or null to keep the last), table, events (the lane's
 // own merges' events, only when night.verify.write_history_events is true) }.
-export async function verifyPhase({ rules, run, repo, now, startedAt = now, clock = () => Date.now(), prevText = null, prevUnreadable = false, deps = {}, onlyPrs = null }) {
+export async function verifyPhase({ rules, run, repo, now, startedAt = now, clock = () => Date.now(), prevText = null, prevUnreadable = false, deps = {}, onlyPrs = null, recoveryLive = true }) {
   const t0 = clock();
   const cfg = verifyConfig(rules);
-  const sum = { built: true, practice: cfg.practice ?? null, write_history_events: cfg.write_history_events ?? null, since: null, since_basis: null, history: null, candidates: 0, evaluated: [], deferred: [], kept_final: 0,
+  const sum = { built: true, completed: false, practice: cfg.practice ?? null, write_history_events: cfg.write_history_events ?? null, since: null, since_basis: null, history: null, candidates: 0, evaluated: [], deferred: [], kept_final: 0,
     verdicts: { verified: [], failed: [], 'not-yet': [], 'cannot-tell': [] }, needs_person: [], events_for_history: 0, practice_events_not_written: 0, reads: null, elapsed_ms: null, why_not: null };
   let reads = 0, gh = 0;
   const counted = (cmd, argv, o) => { reads++; if (cmd === 'gh') gh++; return run(cmd, argv, o); };
@@ -1102,13 +1228,13 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   // listed: the candidate list is complete for practice too (L3: otherwise no open record is dropped)
   const listed = !!onlyPrs || (cfg.practice && !!mem.since);
   const cands = candidatesOf(doc, { since: mem.since, practice: cfg.practice && !!mem.since, onlyPrs });
-  const isFinal = c => !!mem.done?.[c.id] || mem.items?.[c.id]?.final === true;
-  const all = cands.list.filter(c => onlyPrs || c.own || !mem.done?.[c.id]);
+  const isFinal = c => !!mem.done?.[memoryKey(c)] || mem.items?.[memoryKey(c)]?.final === true;
+  const all = cands.list.filter(c => onlyPrs || c.own || !mem.done?.[memoryKey(c)]);
   sum.candidates = all.length;
   if (cands.skipped.length) sum.skipped = cands.skipped.slice(0, 10);
   // the fair order: the least recently judged first, then the oldest merge
-  const lastAt = c => mem.items?.[c.id]?.verdict_at || '';
-  const order = [...all].sort((a, b) => lastAt(a).localeCompare(lastAt(b)) || Date.parse(a.merged_at) - Date.parse(b.merged_at));
+  const lastAt = c => mem.items?.[memoryKey(c)]?.verdict_at || '';
+  const order = [...all].sort((a, b) => Number(!!b.recovery) - Number(!!a.recovery) || lastAt(a).localeCompare(lastAt(b)) || Date.parse(a.merged_at) - Date.parse(b.merged_at));
   const pick = order.slice(0, cfg.max_items_per_tick);
   sum.deferred = order.slice(cfg.max_items_per_tick).map(c => c.pr);
   const docItems = H.replay(doc);
@@ -1161,8 +1287,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const gatus = async at => {
       if (!gatusCache.has(at)) {
         if (left() <= 0) { budgetHit = true; return null; }
-        const q = `gatus_results_endpoint_success[${cfg.gatus_sample_max_age_seconds}s]`;
-        gatusCache.set(at, Promise.resolve(gj(`${prom}/api/v1/query?query=${encodeURIComponent(q)}&time=${at / 1000}`)).catch(() => null));
+        gatusCache.set(at, Promise.resolve(gj(gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds))).catch(() => null));
       }
       return gatusCache.get(at);
     };
@@ -1186,10 +1311,10 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     // L4: the earlier merges whose own verdict is not final yet (their files, when known)
     const prevFiles = new Map(Object.entries(mem.items || {}).map(([id, r]) => [id, Array.isArray(r.files) ? r.files : null]));
     const earlierOf = c => cands.list.filter(x => x.id !== c.id && Date.parse(x.merged_at) < Date.parse(c.merged_at) && !isFinal(x))
-      .map(x => ({ sha: x.merge_commit, pr: x.pr, at: x.merged_at, verdict: mem.items?.[x.id]?.verdict ?? null, files: filesBySha.get(x.merge_commit) ?? prevFiles.get(x.id) ?? null }));
+      .map(x => ({ sha: x.merge_commit, pr: x.pr, at: x.merged_at, verdict: mem.items?.[memoryKey(x)]?.verdict ?? null, files: filesBySha.get(x.merge_commit) ?? prevFiles.get(memoryKey(x)) ?? null }));
     for (const c of pick) {
       if (left() <= 0) { sum.deferred.push(c.pr); sum.stopped = sum.stopped || `the time budget (${cfg.time_budget_seconds} s of the tick) was used; the rest is judged next tick`; continue; }
-      const prev = mem.items?.[c.id] || null;
+      const prev = mem.items?.[memoryKey(c)] || null;
       budgetHit = false;
       const files = filesOf(c);
       const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr,
@@ -1198,25 +1323,26 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
       if (budgetHit) { sum.deferred.push(c.pr); sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) ran out while #${c.pr} was judged; its last record is kept, the rest is judged next tick`; break; }
       if (!rec.files && Array.isArray(prev?.files)) rec.files = prev.files;
       rec.first_at = prev?.first_at ?? rec.verdict_at;
-      mem.items[c.id] = rec;
+      mem.items[memoryKey(c)] = rec;
       sum.evaluated.push(c.pr);
     }
     for (const c of pick) if (!sum.evaluated.includes(c.pr) && !sum.deferred.includes(c.pr)) sum.deferred.push(c.pr);
     sum.range = range ? (range.complete ? { base: short(range.base), commits: range.commits.length } : { why: range.why }) : null;
   }
   // the verdicts, the events, the memory kept
+  sum.completed = !sum.stopped;
   const ev = [];
   for (const c of pick) {
-    const r = mem.items[c.id];
+    const r = mem.items[memoryKey(c)];
     if (!r || r.verdict_at !== iso(now)) continue;
     sum.verdicts[r.verdict]?.push(c.pr);
     if (r.needs_person) sum.needs_person.push(c.pr);
     if (r.gave_up) (sum.given_up = sum.given_up || []).push(c.pr);
-    if (c.own && cfg.write_history_events) ev.push(...(r.events || []));
+    if (c.own && cfg.write_history_events && (!c.recovery || recoveryLive)) ev.push(...(r.events || []));
     else if (!c.own) sum.practice_events_not_written += (r.events || []).length;
   }
   for (const r of Object.values(mem.items)) delete r.events; // never kept: rebuilt from the facts
-  const live = new Set(cands.list.map(c => c.id));
+  const live = new Set(cands.list.map(memoryKey));
   for (const [id, r] of Object.entries(mem.items)) if (r.final) mem.done[id] = `${r.gave_up ? 'given-up' : r.verdict} ${r.verdict_at}`;
   // forget only what a complete candidate list no longer holds (L3): done is there to skip a
   // candidate, and an open record holds the pods recorded for stability
@@ -1230,7 +1356,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     }
   }
   mem.at = iso(now);
-  const mergedAt = new Map(cands.list.map(c => [c.id, c.merged_at]));
+  const mergedAt = new Map(cands.list.map(c => [memoryKey(c), c.merged_at]));
   const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '');
   Object.assign(sum, fit.counts);
   sum.kept_final = Object.keys(mem.done).length;

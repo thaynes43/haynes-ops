@@ -1,0 +1,38 @@
+// A frozen copy of the Renovate hold rule that was deleted from .renovate/holds.json5 in OP1248,
+// recorded under OpenProject story 513 on 2026-11-10. Resume condition met: Kyverno 1.20.0 is
+// deployed (#5299) and the archive-guard module builds kyverno v1.20.0 with k8s.io 0.37.1 (#5315).
+//
+// Why it is kept: the queue fixture (lane-queue-20261109.json) records Renovate PR 3915 (k8s.io
+// 0.37.2 in scripts/tests/dev-env-archive-guard/go.mod) as the queue stood on 2026-11-09, when this
+// rule held it. The lane-classify and record-format selftests use PR 3915 to prove that a hold
+// scoped by package AND file makes a PR held, lane B-owner. They classify it against the live
+// holds plus this rule, so they no longer depend on a live rule that is gone. This file is test data
+// only; Renovate never reads it.
+{
+  packageRules: [
+    {
+      description: [
+        'HELD Kubernetes Go modules (k8s.io/api, apimachinery, apiserver and their monorepo siblings) 0.37 and newer in scripts/tests/dev-env-archive-guard/go.mod only. 0.36.x patches stay allowed.',
+        'Reason: the archive-guard test module compiles github.com/kyverno/kyverno v1.19.2, the latest stable release and the version the cluster runs (chart 3.9.2, appVersion v1.19.2). It does not compile against k8s.io 0.37: kyverno@v1.19.2/pkg/admissionpolicy/mutate.go:346:42 fails with "cannot use newVersionedObject (variable of interface type k8s.io/apimachinery/pkg/runtime.Object) as k8s.io/apiserver/pkg/admission.LazyObject value in assignment" (run 42070300885, head 2ca786e6 of PR 3915). Kyverno main and v1.20.0-rc use 0.37; no stable release does. The module must keep building the same Kyverno the cluster runs.',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/3915 (0.37.2, to be closed by Renovate under this hold); failing run https://github.com/thaynes43/haynes-ops/actions/runs/42070300885.',
+        'Resume: MANUAL — when Kyverno 1.20.0 is released and deployed, bump kyverno and k8s.io together in one change and delete this rule. No vendor patch, stub or weakened assertion.',
+        'Recorded: 2026-11-10 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Scope: this one go.mod; the names are the k8s.io monorepo modules it requires (direct and indirect), not klog, utils or kube-openapi, which have their own version lines.',
+      ],
+      matchManagers: ['gomod'],
+      matchDatasources: ['go'],
+      matchPackageNames: [
+        'k8s.io/api',
+        'k8s.io/apimachinery',
+        'k8s.io/apiserver',
+        'k8s.io/apiextensions-apiserver',
+        'k8s.io/cli-runtime',
+        'k8s.io/client-go',
+        'k8s.io/component-base',
+        'k8s.io/kubectl',
+        'k8s.io/pod-security-admission',
+      ],
+      matchFileNames: ['scripts/tests/dev-env-archive-guard/go.mod'],
+      allowedVersions: '<0.37.0',
+    },
+  ],
+}

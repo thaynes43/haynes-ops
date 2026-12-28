@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main b113a505 (OP945), signed and verified by publish run 44952628125.
+# dev-env main e0dfaa21 (dev-env#1360, OP1479), signed and verified by publish run 51678443183
 APPROVED_OPERATOR_IMAGE = (
-    "sha-b113a50"
-    "@sha256:ba57ece69d3b7f190e1b1b5d8061e0d6bf8730dd6efbd8d4ca95a808b0cd9050"
+    "sha-e0dfaa2"
+    "@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
@@ -1267,12 +1267,12 @@ class ComponentRenderTest(unittest.TestCase):
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-sessions")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-grace")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-min-shared-free")], [])
-        # The measured-usage pilot (2026-10-28): one new key and the signed 2.52.0 agent image,
-        # each flag once. The parent is the coordinator session; launch stays off.
+        # The login-change trial (OP1487): one new key and the signed 2.119.1 agent image, each flag
+        # once. The parent is the coordinator session; launch stays off.
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-image")], [
-            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.52.0@sha256:87e8ab9346c2f656c0dfe19eb3d09ae89e220a341dd86e30e9ef0d43230204f9"])
+            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-session")], [
-            "--pilot-agent-session=dev-env-1027-111645/usage-pilot-1"])
+            "--pilot-agent-session=dev-env-1224-195714/op1487-login-trial-1"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--portal-launch")], [])
         self.assertNotEqual(spec, pending_spec)
         for doc in by_kind(self.docs, "ExternalSecret"):
@@ -1997,8 +1997,8 @@ class RegisteredInputsTest(unittest.TestCase):
         self.assertEqual(deployment["spec"]["strategy"], {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1, "maxUnavailable": 0}})
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, REGISTERED_PORTAL_IMAGE)
-        # dev-env main ce5a6eb9 (OP945), signed and verified by publish run 45639703227.
-        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367")
+        # dev-env main b0bcebdd (release 2.117.0, OP1357), signed and verified by publish run 51115274126.
+        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325")
         self.assertEqual(expand_config_files(mounted_files(deployment), self.docs), PRODUCTION_FILES)
 
     def test_public_ca_bundles_are_pinned_certificates_only(self):

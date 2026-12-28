@@ -1,0 +1,50 @@
+# Generation cases for default-cpu-request; expect: generate | skip (see ../test_policies.py).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: media
+  annotations: {kyverno-test.haynesops.com/expect: generate}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rook-ceph
+  annotations: {kyverno-test.haynesops.com/expect: generate}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-system
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-public
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kube-node-lease
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux-system
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kyverno
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: being-deleted
+  annotations: {kyverno-test.haynesops.com/expect: skip}
+status:
+  phase: Terminating

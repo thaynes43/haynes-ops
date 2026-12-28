@@ -40,7 +40,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: provision
-              image: ghcr.io/thaynes43/audio-authoring:0.2.0@sha256:6a468782e7852c2d7b87ba72965b1e30dac456a4a082cd4a4081f3aad30f7821
+              image: ghcr.io/thaynes43/audio-authoring:0.2.0@sha256:9b772907277b83d5954ea750ddff01f4a0fdc81a6e4e0f06e345def4de4f7590
               imagePullPolicy: IfNotPresent
               args: [prefetch]
               env:

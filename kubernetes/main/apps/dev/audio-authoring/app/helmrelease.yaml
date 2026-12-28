@@ -38,7 +38,7 @@ spec:
             image:
               repository: ghcr.io/thaynes43/audio-authoring
               # CI-validated, published, and signed runtime image.
-              tag: 0.2.0@sha256:6a468782e7852c2d7b87ba72965b1e30dac456a4a082cd4a4081f3aad30f7821
+              tag: 0.2.0@sha256:9b772907277b83d5954ea750ddff01f4a0fdc81a6e4e0f06e345def4de4f7590
             env:
               HF_HUB_OFFLINE: '1'
               HF_HUB_DISABLE_TELEMETRY: '1'

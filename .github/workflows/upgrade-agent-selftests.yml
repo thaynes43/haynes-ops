@@ -61,15 +61,16 @@ jobs:
   lane:
     name: Upgrade Agent Selftests - Night lane
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A full pass takes 7.5 to over 10 minutes on this runner; the dry-run tick step is most of it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Use the Node major of the upgrade-shepherd image (node:24-slim)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24.22.3'
+          node-version: '26.15.1'
       - name: Syntax of the shipped lane files
         run: |
           node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/lane-classify.mjs
@@ -85,6 +86,8 @@ jobs:
         run: nice -n 19 node scripts/upgrade-agent/lane-classify-selftest.mjs
       - name: Dry-run tick against stubs
         run: nice -n 19 node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs
+      - name: Order plan preview (OP602)
+        run: nice -n 19 node scripts/upgrade-agent/lane-orders-selftest.mjs
       - name: Merge step and change lock against stubs (story 752)
         run: nice -n 19 node scripts/upgrade-agent/lane-merge-step-selftest.mjs
       - name: Record format of update items and events (OP592)

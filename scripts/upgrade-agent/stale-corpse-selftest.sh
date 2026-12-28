@@ -119,5 +119,57 @@ check "B: ancient Failed corpse (> COORD_STALE_POD_HOURS) -> drop" \
       "$(pod p10 operator-owned Failed "$(date -u -d "-$(( COORD_STALE_POD_HOURS + 1 )) hours" +%FT%TZ)")" 0 drop
 check "pod gone from the API (NotFound) -> drop" "" 1 drop
 
+# OP754: replay the shared regression collector with a failed night Job and a
+# genuine failed deploy in the same namespace. Use the actual pod annotation.
+for fn in pod_failure_is_the_alert pod_is_held_audit collect_regressions; do
+  body="$(extract "$fn")"
+  [ -n "$body" ] || { echo "FATAL: cannot extract $fn"; exit 1; }
+  eval "$body"
+done
+export TZ=UTC
+NOW=1797315000
+FRESH="$(date -u -d "@$((NOW - 1200))" +%FT%TZ)"
+key=upgrade-agent.haynesnetwork.com/failure-is-the-alert
+COORD_FAILURE_IS_THE_ALERT_KEY="$key"
+night="$REPO_ROOT/kubernetes/main/apps/upgrade-agent/shepherd/app"
+cover="$(sed -n "/^      upgrade-night:/,/^    defaultPodOptions:/s|^            $key: ||p" "$night/helmrelease.yaml")"
+NIGHT_POD="$(pod night-failed upgrade-shepherd-upgrade-night-123 Failed "$FRESH")"
+NIGHT_POD="$(jq -c --arg k "$key" --arg a "$cover" '.metadata.annotations[$k] = $a' <<< "$NIGHT_POD")"
+REGRESSION_POD="$(pod deploy-failed deployed-job Failed "$FRESH")"
+JOBS_JSON="$(jq -cn --argjson n "$(job upgrade-shepherd-upgrade-night-123 '[{"kind":"CronJob","name":"upgrade-shepherd-upgrade-night"}]' '{}' 0 "$FRESH")" \
+  --argjson d "$(job deployed-job '[]' "$FLUX" 0 "$FRESH")" '{items:[$n,$d]}')"
+kubectl() {
+  case "$*" in
+    'get kustomizations.kustomize.toolkit.fluxcd.io,helmreleases.helm.toolkit.fluxcd.io -A -o json') printf '{"items":[]}' ;;
+    '-n upgrade-agent get pod night-failed -o json') printf '%s' "$NIGHT_POD" ;;
+    '-n upgrade-agent get pod deploy-failed -o json') printf '%s' "$REGRESSION_POD" ;;
+    '-n upgrade-agent get jobs -o json') printf '%s' "$JOBS_JSON" ;;
+    *) echo "unexpected kubectl $*" >&2; return 1 ;;
+  esac
+}
+curl() {
+  printf '%s' '{"data":{"result":[{"metric":{"namespace":"upgrade-agent","pod":"night-failed"}},{"metric":{"namespace":"upgrade-agent","pod":"deploy-failed"}}]}}'
+}
+PROM=http://offline.invalid
+SIG_POD_QUERY=fixture
+collect_regressions
+if [ "$cover" = 'UpgradeNightTickFailed' ] && grep -q "alert: $cover$" "$night/prometheusrule.yaml" &&
+   grep -q 'owner_name="upgrade-shepherd-upgrade-night", owner_is_controller="true"' "$night/prometheusrule.yaml" &&
+   grep -q 'kube_cronjob_next_schedule_time{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"}' "$night/prometheusrule.yaml" &&
+   grep -q 'kube_cronjob_spec_suspend{namespace="upgrade-agent", cronjob="upgrade-shepherd-upgrade-night"}' "$night/prometheusrule.yaml" &&
+   grep -q '^  - ./prometheusrule.yaml$' "$night/kustomization.yaml" &&
+   [ "$REG_IDS" = 'pod/upgrade-agent/deploy-failed' ]; then
+  echo "ok    OP754: own Failed pod goes to $cover and the genuine deploy failure stays a regression"
+else
+  echo "FAIL  OP754: cover=$cover regressions=$REG_IDS"; fails=$((fails+1))
+fi
+NIGHT_POD="$(jq -c --arg k "$key" 'del(.metadata.annotations[$k])' <<< "$NIGHT_POD")"
+collect_regressions
+if [ "$REG_IDS" = $'pod/upgrade-agent/deploy-failed\npod/upgrade-agent/night-failed' ]; then
+  echo "ok    OP754 negative control: removing the pod annotation leaves both failures in the regression set"
+else
+  echo "FAIL  OP754 negative control: regressions=$REG_IDS"; fails=$((fails+1))
+fi
+
 echo
 [ "$fails" -eq 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILED"; exit 1; }

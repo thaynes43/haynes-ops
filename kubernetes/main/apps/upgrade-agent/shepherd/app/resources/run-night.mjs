@@ -13,7 +13,8 @@
 //
 // Every gate FAILS CLOSED: a read that errors or returns nothing parseable is a
 // blocker named "unreadable: <what>", never a pass. A target is stateless only on
-// positive evidence. data.pause on upgrade-lane-state stops the tick (kill switch).
+// positive evidence. data.pause on upgrade-lane-state stops selection and routine PR
+// writes while verification and attributable rollback from durable history carry on.
 //
 // STORY 551 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/551),
 // facts, not clocks (Tom's ruling Q-548-04): the settle gate (night-merge.mjs
@@ -32,9 +33,9 @@
 // MODES (story 752, https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/752).
 // UPGRADE_NIGHT_MODE is "dryrun" (what git ships) or "live"; anything else, or an
 // UPGRADE_NIGHT_LIVE_CLASSES naming a class that does not exist, is refused before any
-// read. Live mode merges only a PR whose class is in UPGRADE_NIGHT_LIVE_CLASSES, which is
-// empty by default, so live mode with no class merges nothing. The merge step and the
-// change lock live in night-merge.mjs.
+// read. OP1236 keeps the broad class comparison for dry-run. An ordinary live merge
+// requires the stateless-leaf class alone and an explicit PR and head. The merge step
+// and the change lock live in night-merge.mjs.
 //
 // DRY-RUN GUARANTEE. In dry-run nothing reaches the merge call: night-merge.mjs's
 // callMerge() throws unless its mode is live, and laneMergeStep() calls it only in live
@@ -61,7 +62,7 @@
 // say what it did.
 //
 // STORY 593 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/593):
-// after the merge step (the lock is released by then), upgrade-history.mjs appends this
+// after the merge step, upgrade-history.mjs appends this
 // tick's events to the history, ConfigMap upgrade-agent/upgrade-ledger: an item first seen,
 // a new state, lane or class, a close, a merge by someone else, and once, with no marker,
 // the backfill of the last 30 days of merges with its count compared against GitHub. Its
@@ -69,10 +70,11 @@
 // summary.history, and changes no verdict and no other write. A PR that left the open list
 // with a terminal event gets its record's terminal field after the open-PR records, with
 // its own stop and halt. The module is loaded inside the guarded step: one that does not
-// load is an ERROR line, and the tick goes on.
+// load is an ERROR line, and the tick goes on. OP1236 reserves an ordinary live
+// attempt in the same history before the merge call.
 //
 // STORY 553 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/553):
-// after the merge step and before the history, night-verify.mjs judges, read-only, each
+// before selection and before the history write, night-verify.mjs judges, read-only, each
 // merged update the history holds in merged_unverified or awaiting_pin: verified, failed,
 // not-yet or cannot-tell, fact by fact, with the other changes on main since the merge. In
 // dry-run it practises on merges the lane did not make; those verdicts go to data.verify and
@@ -82,11 +84,10 @@
 // no other write.
 //
 // STORY 554 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/554):
-// for each failed verdict of this tick, night-claim.mjs computes the regression signature with
-// the coordination library itself (the one triage and the gate source) and reads the claims in
-// ConfigMap upgrade-agent/upgrade-remediation-state; only a live tick, for a merge the lane
-// made, claims the signature (create, or replace at the resourceVersion read), and the lane
-// stops when triage holds it. Dry-run and practice verdicts read only (summary.claims). At the
+// night-claim.mjs computes the regression signature with the coordination library and
+// checks upgrade-remediation-state. Story 753 retries owed live work from the history and
+// uses the same claim on later ticks. The lane stops when triage holds it. Dry-run and
+// practice verdicts read only (summary.claims). At the
 // end of each tick night-summary.mjs composes the morning summary from what the tick holds (no
 // read of its own) and the tick writes it to data.morning (field manager upgrade-night-summary)
 // and a delivery copy, morning_* keys only, to ConfigMap upgrade-orphan-report, which the health
@@ -102,9 +103,11 @@ import * as M from './night-merge.mjs';
 const MODES = ['dryrun', 'live'];
 const MODE = process.env.UPGRADE_NIGHT_MODE || 'dryrun';
 const LIVE = M.parseLiveClasses(process.env.UPGRADE_NIGHT_LIVE_CLASSES);
+const DRILL = process.env.UPGRADE_NIGHT_REVERT_DRILL_PR || '';
+const PILOT = M.pilotPin(process.env.UPGRADE_NIGHT_PILOT_PR, process.env.UPGRADE_NIGHT_PILOT_HEAD);
 if (!MODES.includes(MODE) || LIVE.unknown.length) {
   // REFUSAL before any read: a mistyped switch must not run as something else.
-  const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${M.LANE_A_CLASSES.join(', ')})`;
+  const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${[...M.LANE_A_CLASSES, M.PILOT_CLASS].join(', ')})`;
   console.error(`upgrade-night: REFUSED: ${what}; nothing was read or changed.`);
   process.exit(3);
 }
@@ -495,7 +498,491 @@ export function stateEvidence(k, hr, rs, pods, cronjobs, controllers, pvcs) {
   return { ks: ksId(k), namespace: ns, evidence: [...new Set(evidence)].slice(0, 6), sources };
 }
 
+const leafResources = new Set(['/ConfigMap', '/Service', '/ServiceAccount', 'apps/Deployment',
+  'helm.toolkit.fluxcd.io/HelmRelease', 'gateway.networking.k8s.io/HTTPRoute',
+  'networking.k8s.io/Ingress', 'networking.k8s.io/NetworkPolicy', 'policy/PodDisruptionBudget']);
+const appTemplateName = 'app-template';
+const sourceGroup = 'source.toolkit.fluxcd.io';
+const isAppTemplate = e => e.group === sourceGroup && e.kind === 'OCIRepository' && e.name === appTemplateName;
+
+function leafInventory(k, h, ns, V, readChartSource) {
+  const owned = V.inventoryOf(k), rendered = V.inventoryOf(h);
+  const invalid = { why: 'the leaf inventories must be complete and contain only supported namespaced objects without duplicates' };
+  if (!owned?.length || owned.length !== k.status.inventory.entries.length ||
+      !rendered?.length || rendered.length !== h.status.inventory.entries.length) return invalid;
+  const all = [...owned, ...rendered];
+  if (all.some(e => e.ns !== ns || (!isAppTemplate(e) && !leafResources.has(`${e.group}/${e.kind}`))) ||
+      new Set(all.map(e => `${e.group}/${e.kind}/${e.name}`)).size !== all.length) return invalid;
+
+  const chart = all.find(isAppTemplate);
+  const ref = h.spec?.chartRef;
+  const localRef = ref?.namespace === undefined || ref.namespace === ns;
+  if (!chart && !(localRef && ref?.name === appTemplateName)) return {};
+
+  // The existing exact-head pin proof limits the PR to one image line. The
+  // source must be in this Kustomization's inventory and be the release's sole
+  // chart reference. Several Kustomizations can apply the same namespaced
+  // app-template component, so a label on that object cannot prove membership.
+  const ownedByLeaf = o => {
+    const labels = o.metadata?.labels;
+    return labels?.['kustomize.toolkit.fluxcd.io/name'] === k.metadata.name &&
+      labels?.['kustomize.toolkit.fluxcd.io/namespace'] === k.metadata.namespace;
+  };
+  const releaseEntry = e => e.group === 'helm.toolkit.fluxcd.io' && e.kind === 'HelmRelease' && e.name === h.metadata.name;
+  if (!owned.includes(chart) || h.metadata.namespace !== ns || !owned.some(releaseEntry) || !ownedByLeaf(h) ||
+      !localRef || ref?.kind !== 'OCIRepository' || ref.name !== appTemplateName || h.spec.chart !== undefined) {
+    return { why: 'the local app-template source must be inventoried by the leaf Kustomization and match its HelmRelease chartRef' };
+  }
+
+  const sources = readChartSource(ns);
+  const source = sources?.items?.length === 1 ? sources.items[0] : null;
+  const m = source?.metadata;
+  const state = M.fluxSettleState(source);
+  const revision = source?.status?.artifact?.revision;
+  if (source?.kind !== 'OCIRepository' || typeof source.apiVersion !== 'string' || source.apiVersion.split('/')[0] !== sourceGroup ||
+      m?.namespace !== ns || m.name !== appTemplateName || m.deletionTimestamp ||
+      typeof m.uid !== 'string' || !m.uid || source.spec?.url !== 'oci://ghcr.io/bjw-s-labs/helm/app-template' ||
+      state.state !== 'settled' || state.suspended || typeof revision !== 'string' || !revision.trim()) {
+    return { why: 'the leaf app-template source is unreadable, unsettled or does not match the expected chart' };
+  }
+  return { chartSource: { uid: m.uid, generation: m.generation, revision } };
+}
+
+const readPilotChartSource = ns => kget([`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`]);
+const transientVolumes = new Set(['name', 'emptyDir', 'configMap', 'secret', 'downwardAPI', 'projected']);
+const ephemeralOnly = spec => Array.isArray(spec?.containers) && spec.containers.length > 0 &&
+  (spec.volumes || []).every(v => Object.keys(v).length === 2 && Object.keys(v).every(k => transientVolumes.has(k)));
+const leafPath = /^kubernetes\/main\/apps\/[a-z0-9-]+\/[a-z0-9-]+$/;
+
+export function pilotRecordRefusal(rec, pin) {
+  if (!pin) return 'an explicit pilot PR and full head SHA are required';
+  if (rec?.head !== pin.head || rec.pr !== pin.pr) return 'the pinned PR or exact head is unavailable or moved';
+  if (rec.lane !== 'LANE-A') return `the pinned PR is ${rec.lane}/${rec.class}: ${rec.reason}`;
+  if (rec.commit_count !== 1) return 'the pinned PR requires exactly one commit to prove its complete change';
+  const target = rec.targets[0];
+  if (rec.class !== 'cluster-change' || rec.cluster_effect !== 'immediate' || rec.targets.length !== 1 || !leafPath.test(target) ||
+      rec.cluster_wide.length || rec.via_components.length || rec.own_images.length || rec.files.length !== 1 ||
+      rec.files[0] !== `${target}/app/helmrelease.yaml`) return 'the pinned change does not name one private leaf HelmRelease path';
+  if (rec.backup?.stateful) return 'the pinned target has durable state or a backup dependency';
+  return null;
+}
+
+// Runtime evidence of one namespaced leaf. The inventory is a positive boundary
+// on what Flux manages; controller and pod lists corroborate what actually runs.
+export function pilotLeaf(rec, scope, { ks, hr, rs, backups, schedules, ceph, controllers }, nsFacts, rules, V, image, readChartSource = readPilotChartSource) {
+  if (![ks, hr, rs, backups, schedules, ceph, ...Object.values(M.CONTROLLERS).map(k => controllers?.[k])].every(l => Array.isArray(l?.items))) {
+    return { why: 'unreadable: leaf Flux, workload or storage lists' };
+  }
+  if (!ceph.items.length || ceph.items.some(c => c.status?.ceph?.health !== 'HEALTH_OK')) return { why: 'Ceph is not proved healthy' };
+  const target = rec.targets[0];
+  if (rules.cnpg_clients.some(c => c.paths.some(p => L.matchGlob(`${target}/x`, p) || p.startsWith(target + '/')))) {
+    return { why: 'the leaf has a known CNPG storage dependency' };
+  }
+  const own = ks.items.filter(k => scope?.own?.includes(ksId(k)));
+  const k = own[0], id = k && ksId(k);
+  if (own.length !== 1 || String(k.spec?.path).replace(/^\.\//, '') !== `${target}/app` ||
+      ks.items.some(o => (o.spec?.dependsOn || []).some(d => `${d.namespace || o.metadata.namespace}/${d.name}` === id))) {
+    return { why: 'the target must be one Flux leaf without downstream Kustomizations' };
+  }
+  const ns = k.spec?.targetNamespace || k.metadata.namespace;
+  const releases = V.workloadsOf(scope, ks, hr);
+  const h = hr.items.filter(h => releases.helmreleases.includes(`${h.metadata.namespace}/${h.metadata.name}`));
+  if (h.length !== 1 || releases.helmreleases.length !== 1 || releases.unread.length) {
+    return { why: 'the leaf inventories must be complete and identify one HelmRelease' };
+  }
+  const inventory = leafInventory(k, h[0], ns, V, readChartSource);
+  if (inventory.why) return inventory;
+  const [w] = releases.workloads, live = M.scopeControllers(scope, ks, hr, controllers);
+  if (releases.workloads.length !== 1 || w.kind !== 'Deployment' || w.ns !== ns || live.length !== 1 ||
+      live[0].kind !== w.kind || live[0].ns !== w.ns || live[0].name !== w.name) return { why: 'the inventory and live ownership must agree on exactly one Deployment' };
+  const f = nsFacts(ns);
+  if (![f.pods, f.cronjobs, f.pvcs].every(l => Array.isArray(l?.items))) return { why: 'unreadable: leaf pods, CronJobs or persistent volume claims' };
+  const storage = stateEvidence(k, hr, rs, f.pods, f.cronjobs, controllers, f.pvcs);
+  const pods = V.podsOf(w, f.pods.items);
+  const deployments = controllers.deployments.items.filter(o => o.metadata?.namespace === ns && o.metadata?.name === w.name);
+  const d = deployments[0];
+  if (deployments.length !== 1 || !d.metadata?.uid || !ephemeralOnly(d.spec?.template?.spec) ||
+      !pods.every(p => ephemeralOnly(p.spec)) || storage.sources.length || storage.evidence.length) {
+    return { why: 'the Deployment or its pods have durable or unverifiable storage' };
+  }
+  const templatePins = d.spec.template.spec.containers.map(c => V.parseImage(c.image)).filter(c => c?.repo === image.repo);
+  if (templatePins.length !== 1 || templatePins[0].tag !== image.from.tag || templatePins[0].digest !== image.from.digest) {
+    return { why: 'the Deployment template does not prove one matching previous digest pin' };
+  }
+  const rollout = V.factRollout([w], { pods: nsFacts, controllers: () => controllers });
+  if (rollout.fact.result !== 'pass' || rollout.noPodRan) return { why: 'the leaf Deployment is not proved running, Ready and rolled out' };
+  if (V.pilotImageFact(w, pods, image, image.from).result !== 'pass') return { why: 'the currently running image does not prove the previous digest pin' };
+  return { ks: id, workload: { ns, name: w.name, uid: d.metadata.uid }, ...inventory };
+}
+
+const NIGHT_CONTROLLER = 'upgrade-shepherd-upgrade-night';
+export function pilotControllerRefusal(run, rules) {
+  const ns = rules.night.namespace;
+  const jobs = M.readKubeList(run, ['cronjobs', '-n', ns, '--field-selector', `metadata.name=${NIGHT_CONTROLLER}`]);
+  const c = jobs?.items?.length === 1 ? jobs.items[0] : null;
+  return c?.metadata?.name === NIGHT_CONTROLLER && c.metadata.namespace === ns && typeof c.metadata.uid === 'string' && !!c.metadata.uid && !c.metadata.deletionTimestamp &&
+    c.spec?.concurrencyPolicy === 'Forbid' && c.spec.suspend === false ? null : 'the night CronJob is suspended or its controller state is unreadable';
+}
+
+export function pilotRecoveryRefusal({ rules, V, C, token, write, verifier }) {
+  if (!write || !V?.verifyConfig(rules).ok || rules.night.verify.write_history_events !== true ||
+      !C?.claimConfig(rules).write || !token?.can_merge || !token.names?.includes('checks:read') || verifier?.completed !== true) {
+    return 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
+  }
+  return null;
+}
+
+const strictCheckRefusal = (rec, facts, now, rules) => {
+  const checks = L.evaluateChecks(L.expectedChecks(rec.files, rules).expected, facts?.checks, now, rules.check_max_age_days, { strict: true });
+  return [...checks.failing, ...checks.missing, ...checks.pending, ...checks.stale].length ? 'the exact head has failed, missing or stale checks' : null;
+};
+
+const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
+  packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
+
+async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
+  const blockers = [];
+  const add = why => { if (why) blockers.push(why); };
+  const now = clock(), { pr, head } = rec;
+  const image = V.pilotImageChange(rec, L.githubJson(REPO, `commits/${head}`, run), rules);
+  const cfg = V.verifyConfig(rules);
+  add(strictCheckRefusal(rec, facts, now, rules));
+  add(pilotControllerRefusal(run, rules));
+  add(H.pilotHistoryRefusal(snapshot, now, rules));
+  add(pilotRecoveryRefusal({ rules, V, C, token, write, verifier }));
+  if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) add('live selection requires the stateless-leaf class alone');
+  if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
+  const pinHold = image && imagePinHold(rec, image, holdRules);
+  if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
+  const leaf = image ? pilotLeaf(rec, scope, initial, nsFacts, rules, V, image) : null;
+  add(leaf?.why);
+  if (!leaf || leaf.why || !cfg.ok) return { blockers, leaf: null, app: null, guard: null };
+  const witnessAt = clock();
+  const app = V.pilotAppWitness(scope, initial.ks, await httpGetJson(V.gatusQuery(PROM, witnessAt, cfg.gatus_sample_max_age_seconds)), witnessAt, cfg.gatus_sample_max_age_seconds);
+  add(app.why);
+  const recoverable = at => {
+    const occupied = M.pilotRevertRefusal(pr, run);
+    if (occupied) return occupied;
+    if (!claimDeps) return 'the rollback claim backend is unavailable';
+    const recScope = { pr, scope: { own: scope.own, hr: scope.own_hr }, workloads: [`Deployment ${leaf.workload.ns}/${leaf.workload.name}`] };
+    return C.pilotClaimRefusal(claimDeps.read(), recScope, claimDeps.signature(), at, run);
+  };
+  if (!blockers.length) add(recoverable(clock()));
+  const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
+  const guard = {
+    pin: { pr, head }, fresh,
+    priorMergeKnown(old) {
+      const slot = H.pilotSlot(snapshot?.saved.doc).slot;
+      // Legacy locks wrote 'merging' before reserving the slot. The slot must
+      // still fall in that lock's preflight interval to prove its outcome.
+      const start = Date.parse(old.merge_started_at);
+      const reserved = Date.parse(slot?.at);
+      const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
+      const sameAttempt = old.pilot_reservation_at === undefined
+        ? reserved >= start && reserved - start <= bound
+        : slot?.at === old.pilot_reservation_at;
+      return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
+          (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
+        [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
+          item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
+    },
+    recheck(reservation) {
+      const ctl = pilotControllerRefusal(run, rules);
+      if (ctl) return ctl;
+      const read = M.readNamedConfigMap(rules.night.state_configmap, run);
+      if (!read?.cm?.metadata?.resourceVersion) return 'unreadable: the ordinary lane control';
+      const orders = M.readNamedConfigMap(rules.night.work_orders_configmap, run);
+      if (!orders) return 'unreadable: work orders at the merge call';
+      try {
+        if (Object.values(orders.cm?.data || {}).some(v => JSON.parse(v)?.status === 'claimed')) return 'another work order is claimed';
+        const next = H.readReplay(run);
+        const debt = H.pilotHistoryRefusal(next, clock(), rules, reservation);
+        if (debt) return debt;
+        const holds = L.fetchHoldRules(REPO, run);
+        const facts = L.gatherFacts(REPO, pr, run, rules);
+        const current = L.classify(facts, rules, { now: clock(), holdRules: holds, historyItems: H.historyItems(next.saved.doc) });
+        const changed = pilotRecordRefusal(current, { pr, head }) ?? strictCheckRefusal(current, facts, clock(), rules);
+        if (changed) return changed;
+        if (current.package !== rec.package || current.from !== rec.from || current.to !== rec.to || current.update_type !== rec.update_type) {
+          return 'the pinned change no longer matches the package evidence selected by the tick';
+        }
+        const held = imagePinHold(current, image, holds);
+        if (held) return `the pinned image tag is held: ${held.why}`;
+        const flux = M.readSettleFacts(REPO, rules, run);
+        const sc = M.settleScope(current, flux.ks, flux.hr);
+        const settled = M.settleVerdict(flux, sc, rules);
+        if (!settled.settled) return `settle gate at the pilot boundary: ${settled.blockers[0]}`;
+        const storage = { rs: kget(['replicationsources.volsync.backube', '-A']), backups: kget(['backups.postgresql.cnpg.io', '-A']),
+          schedules: kget(['scheduledbackups.postgresql.cnpg.io', '-A']), ceph: kget(['cephclusters.ceph.rook.io', '-A']) };
+        const perNs = ns => ({ pods: kget(['pods', '-n', ns]), cronjobs: kget(['cronjobs', '-n', ns]), pvcs: kget(['persistentvolumeclaims', '-n', ns]) });
+        const actual = pilotLeaf(current, sc, { ...flux, ...storage }, perNs, rules, V, image);
+        if (actual.why) return actual.why;
+        if (JSON.stringify(actual) !== JSON.stringify(leaf)) return 'the leaf identity changed after selection';
+        const mapping = V.gatusEndpoints(sc, flux.ks, { unique: true });
+        if (mapping.unread.length || mapping.names.length !== 1 || mapping.names[0] !== app.name) return 'the leaf Gatus endpoint changed after selection';
+        return recoverable(clock());
+      } catch { return 'the ordinary pilot preflight could not be read at the merge boundary'; }
+    },
+    reserve() {
+      return H.reservePilot({ snapshot: H.readReplay(run), rec, proof: { ...leaf, app, image }, repo: REPO, now: clock(), startedAt, rules, env: childEnv });
+    },
+  };
+  return { blockers, leaf, app, guard };
+}
+
 // ── the tick ─────────────────────────────────────────────────────────────────
+const isDrillAttempt = it => it.attempts.at(-1)?.drill === true;
+const rollbackStates = ['failed', 'reverting', 'reverted_unverified'];
+function owedItems(history) {
+  if (!history) return null;
+  return [...history.items.values()].flatMap(({ item }) => {
+    const anchor = item.rollback;
+    return anchor && !isDrillAttempt(item) && [...rollbackStates, 'merged_unverified', 'awaiting_pin'].includes(item.state)
+      ? [{ pr: anchor.pr, merge_commit: anchor.sha, state: item.state }] : [];
+  });
+}
+
+// The dev-env declaration writers require their session filesystem or operator API
+// identity. This record uses the lane's existing state writer and responder read.
+const ACTIVITY_SCHEMA = 'haynes.upgrade-night-activity/v1';
+const ACTIVITY_TTL_SECONDS = 4 * 3600;
+const ACTIVITY_SCOPE_MAX = 64;
+const objectId = /^(Kustomization|HelmRelease|Deployment|StatefulSet|DaemonSet|CronJob)\/[a-z0-9][a-z0-9-]{0,62}\/[a-z0-9][a-z0-9.-]{0,252}$/;
+const sha = /^[a-f0-9]{40}$/;
+const epoch = ms => Math.floor(ms / 1000);
+function activityScope(scope, workloads, hr) {
+  return [...new Set([
+    ...(scope?.own || []).map(id => `Kustomization/${id}`),
+    ...[...(scope?.own_hr || []), ...hr].map(id => `HelmRelease/${id}`),
+    ...workloads.map(w => `${w.kind}/${w.ns}/${w.name}`),
+  ])].filter(id => objectId.test(id)).sort();
+}
+
+export function readActivity(raw, now) {
+  let a;
+  try { a = JSON.parse(raw || 'null'); } catch { return null; }
+  return a?.schema === ACTIVITY_SCHEMA && Number.isSafeInteger(a.pr) && a.pr > 0 && typeof a.head === 'string' && sha.test(a.head) &&
+    ['upgrade', 'rollback'].includes(a.action) && (a.action === 'upgrade' ? a.original_merge === null : typeof a.original_merge === 'string' && sha.test(a.original_merge)) &&
+    Number.isSafeInteger(a.started_at) && a.started_at > 0 && a.started_at <= epoch(now) && Number.isSafeInteger(a.until) &&
+    a.until > epoch(now) && a.until - a.started_at <= ACTIVITY_TTL_SECONDS &&
+    Array.isArray(a.scope) && a.scope.length > 0 && a.scope.length <= ACTIVITY_SCOPE_MAX && a.scope.every(id => typeof id === 'string' && objectId.test(id)) ? a : null;
+}
+
+export function activityComplete(a, doc, history) {
+  if (!a || !history || history.errors.length) return false;
+  const merged = a.original_merge ?? doc?.events.find(e => e.type === 'merged' && e.actor.kind === 'lane' &&
+    e.carrier?.pr === a.pr && e.carrier.head === a.head && epoch(Date.parse(e.at)) >= a.started_at)?.evidence?.merge_commit;
+  return !!merged && [...history.items.values()].some(({ item }) => item.rollback?.pr === a.pr &&
+    item.rollback.sha === merged && ['done', 'reverted', 'escalated'].includes(item.state));
+}
+
+function activityTracker({ rules, run, clock, write, stateVersion }) {
+  let failed = false, foreignVersion = false;
+  const read = () => M.readNamedConfigMap(rules.night.state_configmap, run)?.cm;
+  const save = (cm, value) => {
+    const rv = cm?.metadata?.resourceVersion;
+    if (!rv || !M.pauseState(cm)) return false;
+    const w = writeLaneState({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, resourceVersion: rv },
+      data: { activity: JSON.stringify(value) } }, ACTIVITY_MANAGER);
+    if (!w.ok || !w.rv) failed = true;
+    else if (rv === stateVersion) stateVersion = w.rv;
+    else foreignVersion = true;
+    return w.ok && !!w.rv;
+  };
+  return {
+    get failed() { return failed; },
+    // The activity manager only changes its own key. A chain of its successful
+    // CAS writes can advance the tick's ledger snapshot; an intervening writer
+    // still invalidates the snapshot that authorized routine PR writes.
+    get stateVersion() { return stateVersion; },
+    get foreignVersion() { return foreignVersion; },
+    prune(cm, doc, history) {
+      const active = readActivity(cm.data.activity, clock());
+      if (write && cm.data.activity && cm.data.activity !== 'null' && (!active || activityComplete(active, doc, history)) && save(cm, null)) return null;
+      return active;
+    },
+    merge(args, spec) {
+      let active = null, prior = null;
+      if (spec) {
+        const cm = read();
+        const control = cm ? M.pauseState(cm) : null;
+        prior = readActivity(cm?.data?.activity, clock());
+        const same = prior?.pr === spec.pr && (spec.action === 'rollback'
+          ? prior.action === 'upgrade' || prior.original_merge === spec.original_merge
+          : prior.action === 'upgrade' && prior.head === spec.head);
+        const started_at = epoch(clock());
+        active = { schema: ACTIVITY_SCHEMA, ...spec, started_at, until: started_at + ACTIVITY_TTL_SECONDS };
+        const why = !control || (control.pause && !args.owedRevert) ? M.pauseRefusal(control, 'before declaring the change')
+          : prior && !same ? 'another upgrade-night activity is active'
+            : !readActivity(JSON.stringify(active), clock()) ? 'the change has no bounded activity scope' : null;
+        if (why || !save(cm, active)) {
+          const refusal = why || 'the scoped activity could not be written before the change';
+          return { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: refusal },
+            verdict: { verdict: 'not-run', why: refusal } };
+        }
+      }
+      const step = M.laneMergeStep(args);
+      if (active && !['merged', 'merge-unknown'].includes(step.verdict.verdict)) {
+        const latest = read();
+        if (latest?.data?.activity === JSON.stringify(active)) save(latest, readActivity(JSON.stringify(prior), clock()));
+      }
+      return step;
+    },
+  };
+}
+
+export function revertPhase({ mode, write, drill, stopped = false, history, ver, V, H, C, rules, run, env, token, clock, now,
+  holder, claimDeps, proveHistory, mergeStep = M.laneMergeStep, open = M.openRevert, activity = null }) {
+  const at = new Date(now).toISOString();
+  const nightOf = t => V.nightOf(t, rules.night.timezone);
+  const items = [...(history?.items.values() || [])].map(s => s.item).filter(it => it.rollback);
+  const owedAt = it => Date.parse(it.rollback.owed_at ?? it.observed_at);
+  const allPending = items.filter(it => rollbackStates.includes(it.state));
+  if (!stopped && (drill || items.some(isDrillAttempt))) stopped = !!M.pauseRefusal(M.readPause(rules, run), 'before a drill');
+  if (stopped) drill = '';
+  const pending = allPending.filter(it => !stopped || !isDrillAttempt(it)).sort((a, b) => owedAt(a) - owedAt(b));
+  const fresh = Object.values(ver.records || {}).find(r => !r.practice && !r.recovery &&
+    r.verdict_at === at && r.verdict === 'failed' && r.attribution === 'own-regression');
+  const validDrill = /^[1-9]\d*$/.test(drill) && Number.isSafeInteger(Number(drill));
+  const completed = items.find(it => {
+    const at = it.rollback.revert_failed_at ?? it.rollback.revert_at;
+    return at && nightOf(Date.parse(at)) === nightOf(now);
+  });
+  const cleared = !stopped && items.find(it => it.state === 'reverted' && isDrillAttempt(it));
+  const requested = validDrill && items.find(it => it.rollback.pr === Number(drill) && it.state === 'done');
+  const item = pending[0] ?? (!fresh ? requested || (drill ? null : cleared) || null : null);
+  const anchor = item?.rollback;
+  const targetPr = anchor?.pr ?? fresh?.pr ?? (validDrill ? Number(drill) : completed?.rollback.pr);
+  const isDrill = (!!item && isDrillAttempt(item)) || !!(requested && item === requested) || (!!drill && !item && !fresh);
+  const result = (outcome, extra = {}) => ({ stop: true, outcome, pr: targetPr, merge_commit: anchor?.sha ?? fresh?.merge_commit ?? completed?.rollback.sha ?? null,
+    drill: isDrill, events: [], writes: 0, ...extra });
+  const regression = !!(item || fresh || drill);
+  if (mode === 'live' && !history) return result(regression ? 'revert owed, cannot write history' : 'history unreadable: no live merge');
+  if (!regression) return completed && mode === 'live'
+    ? result(completed.rollback.revert_failed_at ? 'night stopped: revert needs a person' : 'night stopped after revert') : null;
+  if (drill && !validDrill && !pending.length && !fresh) return result('invalid drill PR number');
+  const reason = isDrill ? 'drill requested in git' : fresh?.why ?? 'the lane verifier recorded an attributable regression';
+  if (mode !== 'live') {
+    if (allPending.length > 1) return result('multiple reverts owed: needs a person');
+    if (item?.state === 'reverted_unverified' || item?.state === 'reverted') return result('revert already merged');
+    if (isDrill) {
+      const target = L.revertTarget(M.REPO, targetPr, run);
+      if (!target || (anchor && anchor.sha !== target.sha)) return result('drill target is not a readable squash merge on main');
+      return result('would revert (drill)', { merge_commit: target.sha, reason });
+    }
+    return result('would revert', { reason });
+  }
+  if (!write || !V.verifyConfig(rules).ok || !rules.night.verify.write_history_events) {
+    return result('revert owed, cannot write history', { reason });
+  }
+  const debtControl = M.readPause(rules, run);
+  if (!debtControl || (debtControl.pause && isDrill)) {
+    return result('revert held by pause control', { reason: M.pauseRefusal(debtControl, 'before proving rollback history') });
+  }
+  if (!proveHistory()) return result('revert owed, cannot write history', { reason });
+  const make = (type, to, evidence = {}, extra = {}) => H.makeEvent({
+    item_id: item.id, type, from: item.state, to, at, actor: { kind: 'lane' }, recorded_by: 'lane',
+    attempt: item.attempts.at(-1).n + Number(type === 'drill-requested'), carrier: { repo: M.REPO, pr: targetPr },
+    ...(isDrill ? { drill: true } : {}), reason, evidence: { merge_commit: anchor.sha, ...evidence }, ...extra,
+  });
+  if (!item) {
+    if (fresh) return result('revert owed, recording the failed verification first', { reason });
+    return result(completed?.rollback.pr === targetPr || items.some(it => it.rollback.pr === targetPr && it.attempts.at(-1)?.drill)
+      ? 'drill already attempted: clear its git setting' : 'live drill needs a verified lane merge in history', { reason });
+  }
+  if (item.state === 'reverted_unverified') return result('night stopped: verifying recovery', { revert_pr: anchor.revert_pr, revert_commit: anchor.revert_sha });
+  if (item.state === 'reverted') return result('night stopped: clearing verified drill memory', { events: [make('drill-cleared', 'needed')] });
+  const work = C.claimConfig(rules);
+  if (!work.ok || !work.write) return result('revert owed, cannot claim the regression', { reason });
+  const expired = ['failed', 'reverting'].includes(item.state) && now >= owedAt(item) + work.max_work_seconds * 1000;
+  const escalateExpired = () => {
+    const why = `the lane could not confirm a revert merge within its ${work.max_work_seconds}s work limit`;
+    return result('night stopped: revert needs a person', { reason: why,
+      events: [make('escalated', 'escalated', {}, { class: 'revert-time-box', reason: why })] });
+  };
+  const target = L.revertTarget(M.REPO, targetPr, run);
+  if (!target || target.sha !== anchor.sha) return expired ? escalateExpired() : result('revert owed: the exact squash commit could not be established', { reason });
+  if (allPending.length > 1 && !expired) return result('multiple reverts owed: needs a person');
+  if (item.state === 'done') return result('revert owed (drill)', { reason, events: [make('drill-requested', 'failed')] });
+  const found = M.findRevert({ target, run, rules, recordedPr: anchor.revert_pr });
+  if (found.why) return expired ? escalateExpired() : result('revert owed: ' + found.why, { reason });
+  const pull = found.pull;
+  const revertEvent = (type, to, evidence = {}, extra = {}) => make(type, to,
+    { revert_pr: pull?.number, revert_branch: L.revertBranch(target.pr), ...evidence }, extra);
+  if (anchor.revert_pr && pull?.number !== anchor.revert_pr) return result('revert owed: the recorded revert PR could not be read');
+  const landed = p => {
+    const merged = L.revertEvidence(M.REPO, found.branch, p?.merge_commit_sha, run, target);
+    if (p?.merged !== true || !merged || !L.onMain(M.REPO, p.merge_commit_sha, run) || !L.exactInverse(target, merged.before, merged.after) ||
+      !Number.isFinite(Date.parse(p.merged_at))) return result('revert merge reported, but its inverse or merge time could not be proved');
+    const actor = H.actorOf(p.merged_by?.login, H.historyConfig(rules));
+    if (!actor || !['shepherd', 'hand', 'person'].includes(actor.kind)) return result('revert merged by an unreadable actor');
+    const mergedAt = new Date(Math.max(Date.parse(p.merged_at), Date.parse(item.observed_at))).toISOString();
+    return result('night stopped after revert', { revert_pr: p.number, events: [
+      revertEvent('revert-merged', 'reverted_unverified', { revert_commit: p.merge_commit_sha }, {
+        at: mergedAt, actor: actor.kind === 'shepherd' ? { kind: 'lane' } : actor,
+      }),
+    ] });
+  };
+  if (pull?.merged === true && item.state === 'reverting') return landed(pull);
+  if (pull?.merged === true && item.state === 'failed') return result('revert PR merged: recording its opening first', {
+    revert_pr: pull.number, events: [revertEvent('revert-opened', 'reverting')],
+  });
+  if (pull && pull.state !== 'open' && pull.merged !== true) return result('revert PR was closed: needs a person', { revert_pr: pull.number,
+    events: [make('escalated', 'escalated', {}, { class: 'revert-pr-closed', reason: 'the revert PR was closed before merging' })] });
+  if (expired) return escalateExpired();
+  if (!token?.can_merge) return result('revert owed: the lane token cannot merge', { reason: token?.why });
+  if (!claimDeps) return result('revert owed: regression claim is unreadable');
+  // The original lane squash was established from GitHub and agrees with the
+  // immutable anchor replayed from upgrade-ledger. A fresh verdict or a drill
+  // cannot use this authority.
+  const owedRevert = !isDrill && ['failed', 'reverting'].includes(item.state) ? { pr: anchor.pr, sha: anchor.sha } : null;
+  const control = M.readPause(rules, run);
+  if (!control || (control.pause && !owedRevert)) return result('revert held by pause control', { reason: M.pauseRefusal(control, 'before the regression claim') });
+  const rec = { pr: targetPr, item: item.id, name: history.items.get(item.id).desc?.name,
+    verdict: 'failed', attribution: 'own-regression', failing: fresh?.failing || [] };
+  const ce = L.revertScope(target.paths, rules);
+  let scope = null, objects = [];
+  if (ce.cluster_effect === 'immediate') {
+    const ks = M.readKubeList(run, ['kustomizations.kustomize.toolkit.fluxcd.io', '-A']);
+    const hr = M.readKubeList(run, ['helmreleases.helm.toolkit.fluxcd.io', '-A']);
+    scope = M.settleScope(ce, ks, hr);
+    if (scope.unreadable || !scope.own.length) return result('revert owed: the regression target scope is unreadable');
+    const w = V.workloadsOf(scope, ks, hr);
+    if (w.unread.length) return result('revert owed: the regression workloads are unreadable');
+    rec.scope = { own: scope.own, hr: w.helmreleases };
+    rec.workloads = w.workloads.map(w => `${w.kind} ${w.ns}/${w.name}`);
+    objects = activityScope(scope, w.workloads, w.helmreleases);
+  }
+  let refusal = C.revertClaimRefusal(claimDeps.read(), rec, null, clock());
+  if (refusal) return result('revert held by claim', { reason: refusal.why, claim_holder: refusal.holder });
+  const claim = C.claimStep({ rec, live: true, now: clock(), work, deps: claimDeps });
+  if (!claim.revert_allowed) return result('revert held by claim', { claim, reason: claim.why, claim_holder: claim.holder });
+  const authorize = () => {
+    refusal = C.revertClaimRefusal(claimDeps.read(), rec, claim, clock());
+    return refusal?.why ?? null;
+  };
+  if (item.state === 'failed') {
+    const opened = pull ? { outcome: 'found', pull, record: found.record, writes: 0 } : open({ mode, target, token, run, env, rules, authorize, owedRevert });
+    const evidence = { revert_pr: opened.pull?.number, revert_branch: L.revertBranch(target.pr) };
+    return result(opened.pull ? 'revert PR open' : opened.outcome, {
+      reason: opened.why || reason, claim, claim_holder: refusal?.holder ?? claim.holder, writes: opened.writes, revert_pr: opened.pull?.number, record: opened.record,
+      events: opened.pull ? [make('revert-opened', 'reverting', evidence)] : opened.denied ? [make('escalated', 'escalated', {}, { class: 'revert-write-denied', reason: opened.why })] : [],
+    });
+  }
+  const subject = { pr: pull.number, head: pull.head.sha, class: 'lane-revert', chosen: true, revert: target, scope };
+  const args = { mode, subject, rules, run, env, clock, token, holder, takeAllowed: write,
+    tickStartedAt: now, authorizeRevert: authorize, owedRevert, windowOpen: t => inWindow(t, rules.night.timezone, '01:00', rules.night.verify_only_until_local) };
+  const step = activity && scope ? activity.merge(args, { action: 'rollback', pr: target.pr, head: subject.head, original_merge: target.sha, scope: objects }) : mergeStep(args);
+  if (step.verdict.verdict === 'merged') {
+    return { ...landed(M.readPull(M.REPO, pull.number, run)), step, subject, claim, record: found.record };
+  }
+  const denied = step.verdict.merge_denied === true;
+  return result(denied ? 'revert merge denied: needs a person' : 'revert merge held', { step, subject, claim,
+    claim_holder: refusal?.holder ?? claim.holder, revert_pr: pull.number, record: found.record,
+    events: denied ? [make('escalated', 'escalated', {}, { class: 'revert-write-denied', reason: 'GitHub refused the revert merge' })] : [],
+  });
+}
+
 async function tick() {
   const rules = L.loadRules(process.env.UPGRADE_RULES || join(HERE, 'upgrade-rules.json'));
   // UPGRADE_NIGHT_NOW (ISO time) pins the clock for a local read-only run (refused above with
@@ -512,29 +999,54 @@ async function tick() {
   if (MODE === 'live') log(`upgrade-night live: class allowlist: ${LIVE.classes.length ? LIVE.classes.join(', ') : 'empty, so this tick merges nothing'}`);
   const cms = kget(['configmaps', '-n', night.namespace]);
   const cm = name => (cms?.items || []).find(c => c.metadata?.name === name) || null;
-  const pause = cm(night.state_configmap)?.data?.pause;
-  if (pause) {
-    // Pause stops new merges and new lock takes. Work already owed for a merge the lane
-    // made (verify, revert) carries on through this hook; it is not built yet.
-    const owed = M.owedWork({ mode: MODE, paused: true });
-    log(`upgrade-night: PAUSED by ${night.state_configmap} data.pause=${JSON.stringify(String(pause).slice(0, 80))}; no merge, no lock take, nothing read from GitHub or written; owed work: ${owed.note}`);
-    return 0;
+  // A failed namespace-wide list also loses work-order evidence. Try the named
+  // control read independently. Its failure or malformed data permits no write.
+  const named = cms ? null : M.readNamedConfigMap(night.state_configmap, run);
+  const stateCm = cms ? cm(night.state_configmap) : named?.cm;
+  const control = cms || named ? M.pauseState(stateCm) : null;
+  const hold = M.pauseRefusal(control, 'at the start of the tick');
+  if (!control) { log(`ERROR upgrade-night: ${hold}`); return 1; }
+  if (hold) log(`upgrade-night: PAUSED; ${hold}`);
+
+  let H = null, snapshot = null, savedHistory = null, history = null, historyItems = [];
+  try {
+    H = await import('./upgrade-history.mjs');
+    snapshot = H.readReplay(run);
+    if (snapshot) { savedHistory = snapshot.saved; history = snapshot.history; historyItems = H.historyItems(savedHistory.doc); }
+  } catch (e) { log(`ERROR upgrade-night: reading revert history: ${M.publicDetail(e.message)}`); }
+
+  const activity = activityTracker({ rules, run, clock, write: WRITE_STATE, stateVersion: stateCm?.metadata?.resourceVersion ?? null });
+  const existingActivity = stateCm?.data?.activity ? activity.prune(stateCm, savedHistory?.doc, history) : null;
+  const outstanding = owedItems(history);
+  const pendingPilot = H?.pilotSlot(savedHistory?.doc).slot?.state === 'reserved';
+  if (control?.pause && !outstanding?.length && !pendingPilot) {
+    const at = new Date(now).toISOString();
+    const owed_work = { ...M.owedWork({ mode: MODE, paused: true }), outstanding, control: 'paused' };
+    const error = outstanding ? null : 'paused with unreadable history: owed verification and rollback are unknown';
+    const summary = { mode: MODE, at, owed_work, activity: existingActivity, would_merge: null, why_none: hold, github_writes: 0, ...(error ? { error } : {}) };
+    if (error) log(`ERROR upgrade-night: ${error}`);
+    const { table = '', records = '[]' } = stateCm?.data || {};
+    const ok = !WRITE_STATE || writeLaneState(stateManifest({ mode: MODE, updated: at, summary: JSON.stringify(summary), table, records })).ok;
+    return !ok || activity.failed ? 2 : error ? 1 : 0;
   }
 
-  const holdRules = L.fetchHoldRules(REPO, run);
-  const nums = L.listRenovatePrs(REPO, rules, run);
+  let holdRules = null;
+  if (!control.pause) {
+    try { holdRules = L.fetchHoldRules(REPO, run); }
+    catch { log('ERROR upgrade-night: .renovate/holds.json5 could not be read'); }
+  }
+  const nums = control?.pause ? [] : L.listRenovatePrs(REPO, rules, run);
   const factsByPr = new Map(); // story 549: the record comments and the retry box of each PR
   const records = nums.map(n => {
-    try { const f = L.gatherFacts(REPO, n, run); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules }); }
+    try { const f = L.gatherFacts(REPO, n, run, rules); factsByPr.set(n, f); return L.classify(f, rules, { now, holdRules, historyItems }); }
     catch (e) { return { schema: 'haynes.upgrade-lane/v1', pr: n, lane: 'BLOCKED', class: 'facts-incomplete', reason: `read failed: ${e.message}`, update_type: 'unknown', rules: [], checks: {}, targets: [] }; }
   });
 
   // STORY 549: the retry ledger (data.retry_ledger) and each record's retry state, before
   // the gates: a failure on the head that follows a retry changes the record's class.
   const rcfg = M.retryConfig(rules);
-  const stateCm = cm(night.state_configmap);
   const lg = !cms ? { ok: false, ledger: null, why: 'unreadable: configmaps in upgrade-agent (the retry ledger)' } : M.parseLedger(stateCm?.data?.retry_ledger);
-  const ledger = lg.ok ? M.pruneLedger(lg.ledger, nums, now) : null;
+  const ledger = lg.ok && !hold ? M.pruneLedger(lg.ledger, nums, now) : null;
   const ledgerBefore = JSON.stringify(lg.ledger);
   const eligibleSet = new Set();
   for (const r of records) {
@@ -542,9 +1054,10 @@ async function tick() {
     const a = !rcfg.ok ? { field: { state: 'unreadable', why: rcfg.why, count_7d: null, limits: {}, history: [] }, eligible: false, block: null, update: null }
       : M.retryAssess({ rec: r, box: f?.retry_box ?? null, entries: ledger ? (ledger.retries[String(r.pr)] || []) : null, cfg: rcfg, now });
     if (ledger && a.update) M.applyRetryUpdate(ledger.retries[String(r.pr)], a.update);
-    if (a.block) { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
+    const rollbackBlocked = ['reverted', 'revert-failed'].includes(r.class);
+    if (a.block && !rollbackBlocked) { r.class = a.block.class; r.reason = a.block.reason; r.findings = [...(r.findings || []), `BLOCKED/${a.block.class}: ${a.block.reason}`]; }
     r.retry = a.field;
-    if (a.eligible) eligibleSet.add(r.pr);
+    if (a.eligible && !rollbackBlocked) eligibleSet.add(r.pr);
   }
   // the PR-write phase below tries them in PR order; the cap counts box writes, not PRs tried
   const retryEligible = records.filter(r => eligibleSet.has(r.pr)).sort((a, b) => a.pr - b.pr);
@@ -647,24 +1160,80 @@ async function tick() {
   const effOrder = { none: 0, delayed: 1, immediate: 2 };
   const order = (a, b) => (effOrder[a.cluster_effect] - effOrder[b.cluster_effect]) || (a.backup.stateful - b.backup.stateful) || (a.pr - b.pr);
   const eligible = lanes.filter(r => r.gates.would_be_eligible).sort(order);
-  // Live mode prefers a PR of an allowlisted class; with none, the first eligible PR goes
-  // to the merge step, which refuses it for its class (so the refusal is recorded).
-  const pick = (MODE === 'live' ? eligible.find(r => LIVE.classes.includes(r.class)) : null) || eligible[0] || null;
-  // Dry-run exercises the merge step on the nearest lane-A candidate when the tick chose
-  // none, so every night records a verdict. Live mode runs it on the chosen PR only.
-  const nearest = !pick && MODE === 'dryrun' ? [...lanes].sort(order)[0] || null : null;
-  const subjectRec = pick || nearest;
-  const subject = subjectRec ? { pr: subjectRec.pr, head: subjectRec.head, class: subjectRec.class, chosen: !!pick, scope: subjectRec.cluster_effect === 'immediate' ? (scopes.get(subjectRec.pr) ?? { unreadable: 'the target scope (not computed)' }) : null } : null;
-
-  // THE MERGE STEP AND THE CHANGE LOCK (night-merge.mjs). With --write-state the lock is
-  // taken before the step's reads and released before this returns, except after a live
-  // merge, when it stays held through verification (story 553: not built; the post-merge
-  // lease is the hold). Dry-run never reaches the merge call.
   const holder = `upgrade-night/${process.env.HOSTNAME || 'local'}/${randomBytes(4).toString('hex')}`;
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
-  const step = M.laneMergeStep({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now });
-  const verdict = step.verdict || { verdict: 'not-run' };
 
+  // Judge earlier merges before selecting an upgrade. Rollback work can span ticks
+  // while CI or recovery runs, so the history takes priority over the ordinary queue.
+  let V = null, ver;
+  try {
+    V = await import('./night-verify.mjs');
+    const verifyRules = hold ? { ...rules, night: { ...night, verify: { ...night.verify, practice: false } } } : rules;
+    ver = await V.verifyPhase({ rules: verifyRules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null,
+      recoveryLive: MODE === 'live', deps: { alertSubject, nsFacts, prom: PROM, records,
+        ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}),
+        ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
+  } catch (e) { ver = { summary: { error: `${V ? '' : 'night-verify.mjs did not load: '}${M.publicDetail(e.message)}` }, memory: null, table: null, events: [] }; }
+  let C = null, claimDeps = null, rollback = null;
+  const claims = [];
+  const at = new Date(now).toISOString();
+  try {
+    C = await import('./night-claim.mjs');
+    const work = C.claimConfig(rules);
+    claimDeps = C.liveDeps({ run, env: childEnv, now, prom: PROM, work, clock, startedAt: now });
+    rollback = revertPhase({ mode: MODE, write: WRITE_STATE, drill: DRILL, stopped: !!hold, history, ver, V, H, C, rules, run, env: childEnv, token, clock, now, holder, claimDeps, activity,
+      proveHistory: () => !!savedHistory?.rv && H.applyHistory(H.historyManifest(savedHistory.doc, savedHistory.rv), H.MANAGER, childEnv).ok });
+    if (rollback?.claim) claims.push(rollback.claim);
+    const failed = Object.values(ver.records || {}).filter(r => !r.recovery && r.verdict === 'failed' && r.verdict_at === at);
+    for (const r of failed) {
+      if (claims.some(c => c.pr === r.pr)) continue;
+      claims.push(C.claimStep({ rec: r, live: false, now, work, deps: claimDeps,
+        readOnlyWhy: MODE === 'live' && !r.practice && work.ok && !work.write ? 'read only: night.claim.write is off' : null }));
+    }
+  } catch (e) {
+    log(`ERROR upgrade-night: revert or claim phase: ${M.publicDetail(e.message)}`);
+    rollback ??= { stop: true, outcome: 'revert or claim phase could not finish', events: [], writes: 0 };
+  }
+  const noSelection = rollback?.outcome ?? hold;
+  const candidate = records.find(r => r.pr === PILOT?.pr);
+  const pilot = { pin: PILOT, blockers: [], leaf: null, app: null };
+  let pilotGuard = null;
+  if (noSelection) pilot.blockers.push(noSelection);
+  else {
+    const reason = pilotRecordRefusal(candidate, PILOT);
+    if (reason) pilot.blockers.push(reason);
+    else {
+      pilot.blockers.push(...candidate.gates.blockers);
+      try {
+        const proof = await assessPilot({ rec: candidate, scope: scopes.get(candidate.pr), initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts,
+          snapshot, V, H, C, rules, run, clock, startedAt: now, token, claimDeps, write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary,
+          facts: factsByPr.get(candidate.pr), holdRules });
+        pilot.blockers.push(...proof.blockers);
+        pilot.leaf = proof.leaf; pilot.app = proof.app; pilotGuard = proof.guard;
+      } catch (e) { pilot.blockers.push(`pilot preflight failed: ${M.publicDetail(e.message)}`); }
+    }
+  }
+  const ordinaryPick = MODE === 'live' ? (pilotGuard && !pilot.blockers.length ? candidate : null) : eligible[0] ?? null;
+  const pick = hold || rollback?.stop ? null : ordinaryPick;
+  const nearest = !rollback?.stop && !pick && MODE === 'dryrun' ? [...lanes].sort(order)[0] || null : null;
+  const subjectRec = pick || nearest;
+  const subject = rollback?.subject ?? (subjectRec ? { pr: subjectRec.pr, head: subjectRec.head, class: subjectRec.class, chosen: !!pick,
+    scope: subjectRec.cluster_effect === 'immediate' ? (scopes.get(subjectRec.pr) ?? { unreadable: 'the target scope (not computed)' }) : null } : null);
+  let proposedActivity = null;
+  if (!noSelection && MODE === 'live' && WRITE_STATE && token.can_merge && pick?.backup.stateful &&
+      pick.cluster_effect === 'immediate' && LIVE.classes.includes(pick.class)) {
+    const workloads = V?.workloadsOf(subject.scope, cf.ks, cf.hr);
+    proposedActivity = { action: 'upgrade', pr: subject.pr, head: subject.head, original_merge: null,
+      scope: activityScope(subject.scope, workloads?.workloads || [], workloads?.helmreleases || []) };
+  }
+  const stepHold = noSelection ?? (MODE === 'live' && !pick ? pilot.blockers[0] : null);
+  const step = rollback?.step ?? (stepHold
+    ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: stepHold }, verdict: { verdict: 'not-run', why: stepHold } }
+    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
+      pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
+  const verdict = step.verdict;
+  const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
+  if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
   const summary = {
     mode: MODE, at: new Date(now).toISOString(), repo: REPO, window: { ...win, tz: night.timezone },
@@ -673,57 +1242,52 @@ async function tick() {
       critical_alerts: (alerts || []).map(m => `${m.alertname || '(unnamed)'} @ ${nsOf(m)}${(alertScope.subject_labels || []).filter(k => m[k]).slice(0, 1).map(k => ` ${k}=${m[k]}`).join('')}`).slice(0, 40),
       flux_warnings: fluxWarnings },
     token_permissions: { names: token.names, can_merge: token.can_merge, why: token.why },
-    live_classes: LIVE.classes,
+    live_classes: LIVE.classes, pilot,
     settle: settleFacts ? { read: true, source_revision: settleFacts.source?.status?.artifact?.revision ?? null, unapplied_complete: !!settleFacts.range?.complete, unapplied_why: settleFacts.range?.why ?? null,
       unapplied_commits: (settleFacts.range?.commits || []).map(c => ({ sha: c.sha, pr: c.pr, subject: c.subject })).slice(0, 20) } : { read: false, why: 'no lane-A candidate with an immediate cluster effect' },
-    change_lock: step.lock, merge_step: verdict, merge_step_settle: step.settle || null, merge_step_shepherd_jobs: step.shepherd_jobs || null, owed_work: step.owed || M.owedWork({ mode: MODE, paused: false }),
+    change_lock: step.lock, merge_step: verdict, merge_step_settle: step.settle || null, merge_step_shepherd_jobs: step.shepherd_jobs || null, owed_work: { ...M.owedWork({ mode: MODE, paused: !!control?.pause, revert: rollback ? { pr: revert.pr, outcome: revert.outcome } : null }), outstanding },
+    revert: rollback ? revert : null, verify: ver.summary, claims, activity: null,
     work_orders_claimed: claimed, counts, lane_a_candidates: lanes.map(r => r.pr),
     would_merge: pick ? { pr: pick.pr, head: pick.head, class: pick.class, reason: MODE === 'live' ? `LIVE: merge step ${verdict.verdict}` : 'DRY-RUN: nothing was merged' } : null,
-    why_none: pick ? null : (lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
+    why_none: pick ? null : noSelection ?? (MODE === 'live' ? pilot.blockers[0] : lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
   };
   for (const r of records) { r.updated = summary.at; r.preapproval = {}; r.schedule = {}; r.last_attempt = {}; }
   if (subjectRec) subjectRec.last_attempt = { at: summary.at, mode: MODE, chosen: subject.chosen, verdict: verdict.verdict, pr_refusals: verdict.pr_refusals || [], lane_refusals: verdict.lane_refusals || [], merge_call: verdict.merge_call || null };
 
-  // THE VERIFIER (story 553): after the merge step, before the history, read-only. Practice
-  // verdicts on merges the lane did not make go to data.verify only; the lane's own merges'
-  // verdicts become history events only with night.verify.write_history_events (git ships
-  // false). Its failure is logged and recorded; it changes no verdict, no lock and no other
-  // write, and the state keeps the last data.verify.
-  let V = null, ver;
-  try {
-    V = await import('./night-verify.mjs');
-    ver = await V.verifyPhase({ rules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null, prevUnreadable: !cms,
-      deps: { alertSubject, nsFacts, prom: PROM, records, ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}), ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
-  } catch (e) { ver = { summary: { error: `${V ? '' : 'night-verify.mjs did not load: '}${String(e.message).slice(0, 300)}` }, memory: null, table: null, events: [] }; }
-  summary.verify = ver.summary;
   log(`${ver.summary.error ? 'ERROR ' : ''}upgrade-night ${MODE}: verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}`);
+  log(`upgrade-night ${MODE}: claims: ${claims.length ? C.claimLine(claims) : 'no failed verdict this tick'}`);
 
-  // WHO HANDLES A REGRESSION (story 554): each verdict this tick that failed. Only a live tick,
-  // for the lane's own merge, may claim (write); dry-run and practice read only. A claim that is
-  // not the lane's, or cannot be read, means the lane does not revert (story 753 reads
-  // revert_allowed). Its failure is logged and recorded; it changes no verdict and no other write.
-  let C = null;
-  summary.claims = [];
+  // Story 593's resourceVersion write advances the recovery state. If it conflicts,
+  // the next tick rereads the exact branch/PR and derives the same transition.
+  let hist;
+  const planned = MODE === 'live' ? [...(ver.events || []), ...revertEvents] : [];
+  // A drill request is permission to start only while the control still reads open.
+  // Keep recording already observed real outcomes if a pause arrived during the tick.
+  const keepDrill = !planned.some(e => e.drill && e.type === 'drill-requested') ||
+    (!hold && !M.pauseRefusal(M.readPause(rules, run), 'before recording a drill request'));
+  const verifyEvents = planned.filter(e => !e.drill || (!hold && (e.type !== 'drill-requested' || keepDrill)));
+  // This paused tick did not list the queue. Do not use an empty list as
+  // evidence that the ledger's prior open carriers have all left the queue.
+  const openPrs = control.pause && history ? [...new Set([...history.items.values()]
+    .filter(s => H.OPEN.includes(s.item.state)).map(s => s.item.carrier?.pr).filter(Number.isInteger))] : nums;
   try {
-    const failed = Object.values(ver.records || {}).filter(r => r?.verdict === 'failed' && r.verdict_at === summary.at);
-    if (failed.length) {
-      C = await import('./night-claim.mjs');
-      const work = C.claimConfig(rules);
-      const deps = C.liveDeps({ run, env: childEnv, now, prom: PROM, work, clock, startedAt: now });
-      // night.claim.write (git: false) gates every claim write: story 753 turns it on with the revert
-      for (const r of failed) summary.claims.push(C.claimStep({ rec: r, live: MODE === 'live' && WRITE_STATE && !r.practice && work.ok && work.write, now, work, deps,
-        readOnlyWhy: MODE === 'live' && !r.practice && work.ok && !work.write ? 'read only: night.claim.write is off until story 753 builds the revert' : null }));
+    hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at, records, openPrs,
+      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now,
+      reconcilePilot: MODE === 'live' && WRITE_STATE && night.verify.write_history_events === true });
+  } catch (e) { hist = { summary: { error: M.publicDetail(e.message), written: false, write: 'failed' }, terminals: [] }; }
+  if (rollback && MODE === 'live' && revertEvents.length && !['written', 'not-needed'].includes(hist.summary.write) && !hist.summary.written) {
+    summary.revert.reason = `${revert.outcome}; ${hist.summary.why_not || 'history write could not be confirmed'}`;
+    summary.revert.outcome = 'revert owed, cannot write history';
+  }
+  const replay = hist.ctx?.doc ? H.replay(hist.ctx.doc) : history;
+  if (replay && !replay.errors.length) summary.owed_work.outstanding = owedItems(replay);
+  if (C && claimDeps && rules.night.claim.write && MODE === 'live' && WRITE_STATE) {
+    if (replay && !replay.errors.length) {
+      const items = hold ? new Map([...replay.items].filter(([, s]) => !isDrillAttempt(s.item))) : replay.items;
+      const updates = C.syncRevertClaims(items, clock(), claimDeps);
+      if (updates.length) summary.revert_claim_updates = updates;
     }
-  } catch (e) { summary.claims_error = `${C ? '' : 'night-claim.mjs did not load: '}${String(e.message).slice(0, 300)}`; }
-  log(`${summary.claims_error ? 'ERROR ' : ''}upgrade-night ${MODE}: claims: ${summary.claims_error ? `FAILED: ${summary.claims_error}` : C ? C.claimLine(summary.claims) : 'no failed verdict this tick'}`);
-
-  // THE HISTORY (story 593): after the merge step, whose lock is released by now. Its
-  // failure is logged and recorded; it changes no verdict and stops no other write.
-  let H = null, hist;
-  try {
-    H = await import('./upgrade-history.mjs');
-    hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at: summary.at, records, openPrs: nums, verdict, write: WRITE_STATE, verifyEvents: ver.events || [], clock, startedAt: now });
-  } catch (e) { hist = { summary: { error: `${H ? '' : 'upgrade-history.mjs did not load: '}${String(e.message).slice(0, 300)}`, written: false, write: 'failed' }, terminals: [] }; }
+  }
   summary.history = hist.summary;
   const terminalOf = new Map((hist.terminals || []).map(t => [t.pr, t.terminal]));
   for (const r of records) r.terminal = terminalOf.get(r.pr) ?? null;
@@ -740,17 +1304,19 @@ async function tick() {
   // ledger with no halt, and no pause (read again here). Never a merge. A local run plans.
   const rcd = M.recordConfig(rules);
   const prWrite = M.prWriteAllowed(token);
+  const activityHold = activity.failed ? 'the activity state write failed'
+    : activity.foreignVersion ? 'another writer changed the lane state before the activity write; no routine PR write this tick' : null;
   let phaseWhy = !WRITE_STATE ? 'a local run (no --write-state): planned, nothing written'
-    : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
+    : noSelection ? noSelection : activityHold ? activityHold : !rcd.ok ? rcd.why : !prWrite.ok ? prWrite.why : !ledger ? `${lg.why}; it also holds the PR-write halt` : ledger.halt ? `halted: ${ledger.halt.why}` : null;
   if (!phaseWhy) phaseWhy = M.pauseRefusal(M.readPause(rules, run), 'before the PR writes');
   // F6/F8 (story 549 review): every ledger write carries the resourceVersion of the last
   // read or write of upgrade-lane-state, and before any GitHub write the tick proves the
   // ledger writable with one such write. A Job that overlaps this one and wrote the state
   // since makes that write fail, and this tick then writes nothing to GitHub; so does a
   // ledger that cannot be written (the halt it may need to hold would be lost).
-  let ledgerRv = stateCm?.metadata?.resourceVersion ?? null;
+  let ledgerRv = activity.stateVersion;
   const persistLedger = l => {
-    if (!WRITE_STATE) return false;
+    if (!WRITE_STATE || activity.foreignVersion) return false;
     const w = writeLaneState(ledgerManifest(l, ledgerRv), LEDGER_MANAGER);
     if (w.ok && w.rv) ledgerRv = w.rv;
     return w.ok;
@@ -795,7 +1361,7 @@ async function tick() {
   // F4: a denial (or a record written under another identity) is a stop: a durable halt
   const halt = retryHalt || prRecords.halt;
   if (halt && ledger) ledger.halt = { at: new Date(clock()).toISOString(), ...halt };
-  summary.github_writes = retryWrites + (prRecords.github_writes || 0);
+  summary.github_writes = retryWrites + (prRecords.github_writes || 0) + (rollback?.writes ?? 0);
   summary.pr_records = { written: phaseLive, why_not: phaseWhy, identity: rcd.author?.login ?? null, ...prRecords };
   // STORY 593 (d), after the open-PR records: the terminal mirrors on PRs that left the open
   // list, owed until the record carries the event (the history marks it). Their own stop:
@@ -820,23 +1386,33 @@ async function tick() {
       } catch (e) { summary.history.mirrors = { owed, error: String(e.message).slice(0, 300) }; log(`ERROR upgrade-night ${MODE}: terminal mirrors failed: ${String(e.message).slice(0, 300)}`); }
     }
   }
-  summary.retry = { ledger: !ledger ? lg.why : lg.absent ? 'absent (a new ledger)' : 'read', limits: rcfg.ok ? { per_head: rcfg.per_head, per_pr: rcfg.per_pr, window_days: rcfg.window_days, per_tick: rcfg.per_tick } : rcfg.why,
+  summary.retry = { ledger: hold || (!ledger ? lg.why : lg.absent ? 'absent (a new ledger)' : 'read'), limits: rcfg.ok ? { per_head: rcfg.per_head, per_pr: rcfg.per_pr, window_days: rcfg.window_days, per_tick: rcfg.per_tick } : rcfg.why,
     eligible: retryEligible.map(r => r.pr), tried: attempts.map(a => a.pr), attempts, github_writes: retryWrites, max_preflights_per_tick: rcfg.max_preflights_per_tick ?? null,
     by_state: Object.fromEntries([...new Set(records.map(r => r.retry?.state))].map(s => [s, records.filter(r => r.retry?.state === s).map(r => r.pr)])) };
 
-  // THE MORNING SUMMARY (story 554): composed from what this tick holds; no read of its own
+  // THE MORNING SUMMARY (story 554): read the dashboard once for report-only pre-PR facts.
   // Preserve both published copies if this tick could not read the preceding summary.
   let morning = { ok: false, why: 'unreadable: configmaps in upgrade-agent (the prior morning summary)' };
-  if (cms) {
+  if (cms && !control?.pause) {
     let S = null;
     try {
       S = await import('./night-summary.mjs');
+      let pendingApproval = null;
+      try {
+        // gh api defaults to GET with no fields. Keep failures and the issue body out of logs.
+        const issue = JSON.parse(run('gh', ['api', `repos/${REPO}/issues/1`], { allowFail: true, timeoutMs: 10_000 }));
+        if (issue?.number === 1 && issue.state === 'open' && !issue.pull_request
+          && issue.title === 'Renovate Dashboard 🤖' && issue.user?.type === 'Bot'
+          && issue.user.login === M.RENOVATE.commit_login && issue.user.id === M.RENOVATE.commit_id) {
+          pendingApproval = S.parsePendingApproval(issue.body);
+        }
+      } catch { /* Unknown dashboard evidence still allows the morning summary. */ }
       const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
-        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed } });
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
-  }
+  } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
   summary.morning = morning.ok ? { night: morning.morning.night, ticks_completed: morning.morning.ticks_completed, finished: morning.morning.finished, bytes: morning.morning.bytes, lines_cut: morning.morning.lines_cut } : { error: morning.why };
   log(`${morning.ok ? '' : 'ERROR '}upgrade-night ${MODE}: morning summary: ${morning.ok ? `night ${morning.morning.night}, tick ${morning.morning.ticks_completed} at ${morning.morning.last_tick_local}${morning.morning.finished ? ' (the night\'s last)' : ''}, ${morning.morning.bytes} bytes${morning.morning.lines_cut ? `, ${morning.morning.lines_cut} line(s) cut` : ''}` : `NOT COMPOSED: ${morning.why}`}`);
 
@@ -874,9 +1450,22 @@ async function tick() {
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
   if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
+  const finalState = M.readNamedConfigMap(night.state_configmap, run);
+  const finalControl = finalState ? M.pauseState(finalState.cm) : null;
+  if (finalControl?.pause && !summary.owed_work.paused) {
+    const owed = M.owedWork({ mode: MODE, paused: true, revert: summary.owed_work.revert });
+    Object.assign(summary.owed_work, owed);
+  }
+  summary.owed_work.control = finalControl ? (finalControl.pause ? 'paused' : 'open') : 'unreadable';
   // the ledger first (its own field manager), then the tick's state
   if (ledger && JSON.stringify(ledger) !== ledgerBefore) summary.retry.ledger_written = persistLedger(ledger);
-  const ok = writeLaneState(stateManifest({ mode: MODE, updated: summary.at, summary: JSON.stringify(summary), table, records: JSON.stringify(records) })).ok;
+  if (finalState?.cm?.data?.activity && finalState.cm.data.activity !== 'null') {
+    const current = M.readNamedConfigMap(night.state_configmap, run)?.cm;
+    if (current?.data?.activity) summary.activity = activity.prune(current, hist.ctx?.doc ?? savedHistory?.doc, replay);
+  }
+  const ok = writeLaneState(stateManifest({ mode: MODE, updated: summary.at, summary: JSON.stringify(summary),
+    table: control?.pause ? stateCm?.data?.table ?? table : table,
+    records: control?.pause ? stateCm?.data?.records ?? '[]' : JSON.stringify(records) })).ok;
   // story 554: the morning summary under its own field manager, then the delivery copy the
   // health gate's 06:30 CronJob reads (it cannot read upgrade-lane-state). Only after a state
   // write that landed: a tick whose state was refused did not complete. Guarded like the
@@ -893,11 +1482,12 @@ async function tick() {
   // record never touch them; a verifier that failed, or kept its memory, writes nothing.
   // guarded: writeLaneState throws on a refused shape or a manifest over its budget, and a
   // throw here would reach the tick's error path, which replaces the state just written
+  let verifyOK = true;
   if (ver.memory && !ver.summary.error) {
-    try { writeLaneState(verifyManifest(ver.memory, ver.table), VERIFY_MANAGER); }
-    catch (e) { log(`ERROR upgrade-night ${MODE}: the verifier's memory was not written: ${String(e.message).slice(0, 300)}`); }
+    try { verifyOK = writeLaneState(verifyManifest(ver.memory, ver.table), VERIFY_MANAGER).ok; }
+    catch (e) { verifyOK = false; log(`ERROR upgrade-night ${MODE}: the verifier's memory was not written: ${String(e.message).slice(0, 300)}`); }
   }
-  return ok ? 0 : 2;
+  return ok && verifyOK && !activity.failed ? 0 : 2;
 }
 
 const stateManifest = data => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, labels: { 'app.kubernetes.io/name': 'upgrade-shepherd', 'app.kubernetes.io/component': 'upgrade-night' } }, data });
@@ -910,6 +1500,7 @@ const VERIFY_MANAGER = 'upgrade-night-verify';
 const VERIFY_KEYS = Object.freeze(['verify', 'verify,verify_table']);
 // story 554: data.morning (the morning summary and its facts) under its own field manager
 const SUMMARY_MANAGER = 'upgrade-night-summary';
+const ACTIVITY_MANAGER = 'upgrade-night-activity';
 const morningManifest = m => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE }, data: { morning: JSON.stringify(m) } });
 const verifyManifest = (memory, table) => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE }, data: { verify: memory, ...(table ? { verify_table: table } : {}) } });
 // rv = the resourceVersion of the last read or write of the ConfigMap: a precondition, so a
@@ -928,7 +1519,8 @@ function writeLaneState(manifest, manager = 'upgrade-night') {
   const delivery = manager === SUMMARY_MANAGER && m.name === DELIVERY.name && m.namespace === DELIVERY.namespace
     && Object.keys(manifest.data || {}).length > 0 && Object.entries(manifest.data || {}).every(([k, v]) => DELIVERY_KEYS.includes(k) && typeof v === 'string');
   if (manifest.kind !== 'ConfigMap' || (!delivery && (m.name !== STATE.name || m.namespace !== STATE.namespace)) || Object.keys(manifest).some(k => !['apiVersion', 'kind', 'metadata', 'data'].includes(k))
-    || !['upgrade-night', LEDGER_MANAGER, VERIFY_MANAGER, SUMMARY_MANAGER].includes(manager) || ((manager === LEDGER_MANAGER) !== (Object.keys(manifest.data || {}).join() === 'retry_ledger'))
+    || !['upgrade-night', LEDGER_MANAGER, VERIFY_MANAGER, SUMMARY_MANAGER, ACTIVITY_MANAGER].includes(manager) || ((manager === LEDGER_MANAGER) !== (Object.keys(manifest.data || {}).join() === 'retry_ledger'))
+    || ((manager === ACTIVITY_MANAGER) !== (Object.keys(manifest.data || {}).join() === 'activity')) || (manager === ACTIVITY_MANAGER && !m.resourceVersion)
     || ((manager === VERIFY_MANAGER) !== VERIFY_KEYS.includes(Object.keys(manifest.data || {}).sort().join())) || (manager !== VERIFY_MANAGER && Object.keys(manifest.data || {}).some(k => /^verify/.test(k)))
     || ((manager === SUMMARY_MANAGER) !== (delivery || Object.keys(manifest.data || {}).join() === 'morning'))) {
     throw new Error('writeLaneState: refused (only ConfigMap upgrade-agent/upgrade-lane-state may be written, and data.retry_ledger, data.verify and data.morning only by their own field managers; and the morning_* keys of upgrade-orphan-report by the summary\'s)');
@@ -953,16 +1545,17 @@ const DELIVERY = { name: 'upgrade-orphan-report', namespace: 'upgrade-agent' };
 const DELIVERY_KEYS = Object.freeze(['morning_text', 'morning_night', 'morning_composed_at', 'morning_ticks', 'morning_last_tick', 'morning_last_tick_expected', 'morning_mode']);
 const deliveryManifest = data => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...DELIVERY }, data });
 
-// Exit codes: 0 = tick done (or paused); 2 = the state write failed, the one failure
-// the ConfigMap cannot record; 1 = the tick failed and its error record could not be
-// written either. A tick that fails otherwise writes data.error and exits 0, because
-// a Failed pod in upgrade-agent is what the gate and triage read as a regression (see
-// the runbook, "When a tick fails").
+// A failed tick stays failed even if its best-effort error record lands. The failed
+// Job is covered by UpgradeNightTickFailed, including a refused primary state write.
 if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
-    const written = WRITE_STATE && writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })).ok;
-    process.exit(written ? 0 : 1);
+    const state = WRITE_STATE ? M.readNamedConfigMap(STATE.name, run) : null;
+    if (state && M.pauseState(state.cm)) {
+      try { writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })); }
+      catch (writeError) { log(`upgrade-night: error record failed: ${M.publicDetail(writeError.message)}`); }
+    }
+    process.exit(1);
   });
 }

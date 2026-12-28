@@ -37,6 +37,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runRevertFixtures } from './fixtures/night-revert.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -50,6 +51,7 @@ const NOW = Date.parse('2026-11-11T16:00:00Z');
 let fails = 0, passes = 0;
 const ok = (cond, name, detail = '') => { if (cond) passes++; else { fails++; console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`); } };
 const has = (list, re) => (list || []).some(x => re.test(x));
+passes += await runRevertFixtures();
 
 // ── 1. the PR preflight (pure) ─────────────────────────────────────────────────
 const view = (f = v => v) => f(structuredClone(fx.view));
@@ -243,8 +245,8 @@ const evalSeq = (views, w = {}) => { const s = seqReader(views, w), p = pauser()
   const src = readFileSync(join(RES, 'night-merge.mjs'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
   const count = re => (src.match(re) || []).length;
   ok(count(/(?<!function )\breadMergeView\(/g) === 2 && /function readMergeViewAnswered\([^)]*\{ rereadPause = sleepSync \} = \{\}\)/.test(src), 'readMergeView() is called only by readMergeViewAnswered() (twice: the first read and each re-read); the default pause is sleepSync', String(count(/(?<!function )\breadMergeView\(/g)));
-  ok(count(/(?<!function )\breadMergeViewAnswered\(/g) === 1 && /export function evaluate\(\{[^}]*rereadPause \}\) \{\n\s*const r = readMergeViewAnswered\(repo, pr, run, \{ rereadPause \}\);/.test(src), 'evaluate() is the one caller of readMergeViewAnswered(), with the injected pause');
-  ok(count(/(?<!function )\bevaluate\(\{[^}]*\brereadPause \}\)/g) === 2 && count(/(?<!function )\bevaluate\(\{/g) === 2, 'both callers of evaluate() (the lane step, the hand run) pass the pause through');
+  ok(count(/(?<!function )\breadMergeViewAnswered\(/g) === 1 && /export function evaluate\(\{[^}]*rereadPause, revert = null \}\) \{\n\s*const r = readMergeViewAnswered\(repo, pr, run, \{ rereadPause \}\);/.test(src), 'evaluate() is the one caller of readMergeViewAnswered(), with the injected pause');
+  ok(count(/(?<!function )\bevaluate\(\{[^}]*\brereadPause(?:, revert)? \}\)/g) === 2 && count(/(?<!function )\bevaluate\(\{/g) === 2, 'both callers of evaluate() (the lane step, the hand run) pass the pause through');
   ok(count(/Atomics\.wait\(/g) === 1 && !/\bsetTimeout\(|\bsetInterval\(|\bsleep\s+\d|execSync\(['"]sleep/.test(src) && count(/\brereadPause\(ms\)/g) === 1, 'night-merge.mjs has one wait, the pause between mergeability reads (no other sleep or timer)');
 }
 
@@ -720,38 +722,47 @@ fail('stub: unexpected call ' + cmd + ' ' + argv.join(' '));
   const OPEN = () => ({ open: true, local: '02:00' });
   const base = { rules, env, clock: () => NOW, liveClasses: [], token: M.tokenPermissions('{"contents":"read"}'), holder: 'upgrade-night/test/lane', takeAllowed: true, windowOpen: OPEN, tickStartedAt: NOW };
   const subject = { pr: 3915, head: HEAD, class: 'no-cluster-effect', chosen: true };
+  // Unit seam for the gate owned by run-night. Its real fact, replay and CAS checks
+  // are exercised by the tick and history selftests.
+  const liveSubject = { ...subject, class: 'cluster-change' };
+  const pilot = { pin: { pr: liveSubject.pr, head: HEAD }, recheck: () => null, fresh: () => true,
+    reserve: () => ({ slot: { at: new Date(NOW).toISOString() } }) };
+  world();
+  const broad = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['cluster-change'], subject: liveSubject, run });
+  ok(broad.verdict.verdict === 'refused' && !lockNow() && !calls().some(c => c.argv[1] === 'merge'), 'live refuses a broad class without the exact pilot guard');
+
   world();
   const s1 = M.laneMergeStep({ ...base, mode: 'dryrun', subject, run });
   ok(s1.lock.outcome === 'taken-and-released' && s1.verdict.verdict === 'refused' && s1.verdict.pr_ready === true && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'dry-run step on PR 3915: PR ready, refused for the lane (class, token), lock taken and released, no merge', JSON.stringify(s1.verdict.lane_refusals));
   world();
   // a crash after the take and the PR reads (here: inside the class check)
-  const boom = { includes() { throw new Error('simulated crash in the merge step'); } };
+  const boom = { 0: M.PILOT_CLASS, length: 1, includes() { throw new Error('simulated crash in the merge step'); } };
   let threw = null;
-  try { M.laneMergeStep({ ...base, mode: 'live', liveClasses: boom, subject, run }); } catch (e) { threw = e.message; }
+  try { M.laneMergeStep({ ...base, mode: 'live', liveClasses: boom, subject: liveSubject, run, pilot }); } catch (e) { threw = e.message; }
   ok(threw === 'simulated crash in the merge step' && lockNow()?.data.holder === '' && lockNow().data.phase === 'released', 'an exception inside the merge step still releases the lock (finally)', `${threw} ${JSON.stringify(lockNow()?.data)}`);
   world();
-  const s2 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], subject, run });
+  const s2 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], subject: liveSubject, run, pilot });
   ok(s2.verdict.verdict === 'refused' && has(s2.verdict.lane_refusals, /token cannot merge/) && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'live with a read-only token: refused, released, no merge call');
   world();
   const tokW = M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}');
-  const s3 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
+  const s3 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
   const mc = calls().filter(c => c.cmd === 'gh' && c.argv[1] === 'merge');
   ok(s3.verdict.verdict === 'merged' && mc.length === 1 && JSON.stringify(mc[0].argv) === JSON.stringify(M.mergeArgv(M.REPO, 3915, HEAD)) && lockNow().data.phase === 'merged-awaiting-verification' && lockNow().data.holder === 'upgrade-night/test/lane' && lockNow().data.expires_at === '2026-11-11T20:00:00.000Z', 'live, clean: one pinned merge call; the lock stays held for the 4h post-merge lease', JSON.stringify(lockNow()?.data));
   world();
-  const s4 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run, clock: (() => { let n = 0; return () => NOW + (n++ > 1 ? 400e3 : 0); })() });
+  const s4 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot, clock: (() => { let n = 0; return () => NOW + (n++ > 1 ? 400e3 : 0); })() });
   ok(s4.verdict.verdict === 'refused' && has(s4.verdict.lane_refusals, /has 200s of lease left, under 240s/) && lockNow().data.holder === '' && !calls().some(c => c.argv[1] === 'merge'), 'live: not merging on a lease about to lapse', JSON.stringify(s4.verdict.lane_refusals));
   world({ cms: [{ metadata: { name: 'upgrade-lane-state', resourceVersion: '3' }, data: { pause: 'tom testing' } }] });
-  const s5 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
-  ok(s5.verdict.verdict === 'refused' && has(s5.verdict.pr_refusals, /^paused before the lock take: data\.pause="tom testing"$/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'a set pause: no lock take and no merge');
+  const s5 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
+  ok(s5.verdict.verdict === 'refused' && has(s5.verdict.pr_refusals, /^paused before the lock take: data\.pause is set$/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'a set pause: no lock take and no merge');
   world({ cmFail: true });
-  const s6 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run });
+  const s6 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot });
   ok(s6.verdict.verdict === 'refused' && has(s6.verdict.pr_refusals, /unreadable: data\.pause/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'an unreadable pause fails closed: no lock take and no merge');
   world();
-  const s7 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject, run, takeAllowed: false });
+  const s7 = M.laneMergeStep({ ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, run, pilot, takeAllowed: false });
   ok(s7.verdict.verdict === 'refused' && has(s7.verdict.pr_refusals, /no change lock held: a local run \(no --write-state\) never takes it/) && !calls().some(c => ['create', 'replace'].includes(c.argv[0]) || c.argv[1] === 'merge'), 'a local live run never takes the lock and so never merges');
 
   // the independent review of PR 4827, in process: each guard refuses without help from the others
-  const live = { ...base, mode: 'live', liveClasses: ['no-cluster-effect'], token: tokW, subject };
+  const live = { ...base, mode: 'live', liveClasses: [M.PILOT_CLASS], token: tokW, subject: liveSubject, pilot };
   const noMerge = () => !calls().some(c => c.cmd === 'gh' && c.argv[1] === 'merge');
   // finding 1: pause set while the step reads the PR (the reviewer's probe)
   world();
@@ -762,7 +773,7 @@ fail('stub: unexpected call ' + cmd + ' ' + argv.join(' '));
     return run(cmd, argv, o);
   };
   const f1 = M.laneMergeStep({ ...live, run: probe });
-  ok(f1.verdict.verdict === 'refused' && has(f1.verdict.pr_refusals, /^paused just before the merge call: data\.pause="tom"$/) && noMerge() && lockNow().data.holder === '', "finding 1: a pause set during the PR read stops the merge (the reviewer's probe); lock released", JSON.stringify(f1.verdict.pr_refusals));
+  ok(f1.verdict.verdict === 'refused' && has(f1.verdict.pr_refusals, /^paused just before the merge call: data\.pause is set$/) && noMerge() && lockNow().data.holder === '', "finding 1: a pause set during the PR read stops the merge (the reviewer's probe); lock released", JSON.stringify(f1.verdict.pr_refusals));
   // finding 2: the window and the age of the gates, at the merge call
   world();
   const f2a = M.laneMergeStep({ ...live, run, windowOpen: () => ({ open: false, local: '05:46' }) });
@@ -905,8 +916,9 @@ if (!t.taken) { console.log('NOT TAKEN ' + t.why); process.exit(9); }`;
     const script = `const M = await import(process.env.M_PATH); const L = await import(process.env.L_PATH);
 const run = (c, a, o = {}) => L.runReadOnly(c, a, { env: process.env, ...o });
 const rules = L.loadRules(process.env.RULES_PATH);
-M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no-cluster-effect', chosen: true }, rules, run, env: process.env, clock: () => ${NOW},
-  liveClasses: ['no-cluster-effect'], token: M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}'), holder: 'child-merge', takeAllowed: true,
+M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cluster-change', chosen: true }, rules, run, env: process.env, clock: () => ${NOW},
+  pilot: { pin: { pr: 3915, head: '${HEAD}' }, recheck: () => null, fresh: () => true, reserve: () => ({ slot: { at: new Date(${NOW}).toISOString() } }) },
+  liveClasses: [M.PILOT_CLASS], token: M.tokenPermissions('{"contents":"write","pull_requests":"write","checks":"read"}'), holder: 'child-merge', takeAllowed: true,
   windowOpen: () => ({ open: true, local: '02:00' }), tickStartedAt: ${NOW} });`;
     const p = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...env, M_PATH: join(RES, 'night-merge.mjs'), L_PATH: join(RES, 'lane-classify.mjs'), RULES_PATH: join(RES, 'upgrade-rules.json') }, detached: true });
     const stop = setTimeout(() => { try { process.kill(-p.pid, 'SIGKILL'); } catch {} }, 30000);
@@ -936,7 +948,7 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
   const c3 = cli(CHECK, { lock: lockOf({ holder: 'upgrade-night/x/1', phase: 'taken', expires_at: '2026-11-11T16:08:00Z' }) });
   ok(c3.status === 1 && /refused: the change lock is held by upgrade-night\/x\/1/.test(c3.stdout) && c3.writes.length === 0, '--check-only refuses while the lock is held', c3.stdout);
   const c4 = cli(CHECK, { cms: [{ metadata: { name: 'upgrade-lane-state', resourceVersion: '3' }, data: { pause: 'tom' } }] });
-  ok(c4.status === 1 && /refused: paused at the start: data\.pause="tom"/.test(c4.stdout), '--check-only refuses while the lane is paused', c4.stdout);
+  ok(c4.status === 1 && /refused: paused at the start: data\.pause is set/.test(c4.stdout), '--check-only refuses while the lane is paused', c4.stdout);
   const c5 = hand();
   const m5 = c5.calls.filter(c => c.cmd === 'gh' && c.argv[1] === 'merge');
   ok(c5.r.verdict === 'merged' && m5.length === 1 && JSON.stringify(m5[0].argv) === JSON.stringify(M.mergeArgv(M.REPO, 3915, HEAD)) && !c5.calls.some(c => c.cmd === 'kubectl' && c.argv[0] !== 'get'), '--merge on a clean verdict: one pinned squash merge, verified; the lock is not written', JSON.stringify(c5.r.refusals));
@@ -960,7 +972,7 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
   ok(k5.r.verdict === 'refused' && !k5.calls.some(c => c.argv[1] === 'merge') && has(k5.r.refusals, /^lane LANE-B-OWNER/), 'finding 4: --merge on a major update makes no merge call', JSON.stringify(k5.r.refusals));
   // finding 1, hand path: a pause that appears between the first read and the merge call
   const k6 = hand({ pauseFromRead: 2 });
-  ok(k6.r.verdict === 'refused' && has(k6.r.refusals, /^paused just before the merge call: data\.pause="set mid-run"$/) && !k6.calls.some(c => c.argv[1] === 'merge'), 'finding 1: --merge re-reads the pause just before the call and refuses', JSON.stringify(k6.r.refusals));
+  ok(k6.r.verdict === 'refused' && has(k6.r.refusals, /^paused just before the merge call: data\.pause is set$/) && !k6.calls.some(c => c.argv[1] === 'merge'), 'finding 1: --merge re-reads the pause just before the call and refuses', JSON.stringify(k6.r.refusals));
   // finding 6 and round 2, finding 3: --merge never runs on a test clock
   const k7 = cli(MERGE);
   ok(k7.status === 2 && /--merge refuses a pinned clock \(UPGRADE_NIGHT_NOW is set\)/.test(k7.stderr) && k7.calls.length === 0, 'finding 6: --merge with UPGRADE_NIGHT_NOW set exits 2 before any call', `${k7.status} ${k7.stderr}`);
@@ -1009,10 +1021,10 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
   ok(g2n.settle?.applicable === false && !g2n.verdict.lane_refusals.some(x => /settle gate/.test(x)), 'a subject with no immediate cluster effect: the settle gate does not apply');
   // live: held at the step read
   world(onTarget);
-  const g3 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run });
+  const g3 = M.laneMergeStep({ ...live, subject: subjT, run });
   ok(g3.verdict.verdict === 'refused' && has(g3.verdict.lane_refusals, /^settle gate: F1 /) && noMerge() && lockNow().data.holder === '', 'live: unsettled at the step: refused, no merge call, lock released', JSON.stringify(g3.verdict.lane_refusals));
   world();
-  const g3c = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run });
+  const g3c = M.laneMergeStep({ ...live, subject: subjT, run });
   ok(g3c.verdict.verdict === 'merged', 'live: the same subject on settled facts merges (the facts are what held it)', JSON.stringify(g3c.verdict.lane_refusals));
   // live: settled at the step, then another actor's change reaches main before the call
   world();
@@ -1023,24 +1035,25 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
     if (cmd === 'gh' && api.endsWith(`/commits/${C1}`)) return JSON.stringify(onTarget.commitFiles[C1]);
     return run(cmd, argv, o);
   };
-  const g4 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run: lateMerge });
+  const g4 = M.laneMergeStep({ ...live, subject: subjT, run: lateMerge });
   ok(g4.verdict.verdict === 'refused' && cmpReads === 2 && has(g4.verdict.lane_refusals, /^settle gate at the merge call: F1 .*plex-hw-canary/) && g4.verdict.settle_at_merge_call?.settled === false && noMerge() && lockNow().data.holder === '', "live: a change to the target that reaches main between the step's read and the call is caught at the call", JSON.stringify(g4.verdict.lane_refusals));
   // R5: at the call the fact reads come first, then the freshness checks
   world();
   let cmpAt = null;
   const slowFacts = (cmd, argv, o) => { if (cmd === 'gh' && /\/compare\/[0-9a-f]{40}\.\.\.main/.test(argv.find(a => String(a).startsWith('repos/')) || '')) cmpAt = (cmpAt ?? 0) + 1; return run(cmd, argv, o); };
   let tick = NOW;
-  const g5 = M.laneMergeStep({ ...live, subject: subjT, liveClasses: ['cluster-change'], run: (c, a, o) => { const r = slowFacts(c, a, o); if (cmpAt === 2) tick = NOW + 301e3; return r; }, clock: () => tick });
+  const g5 = M.laneMergeStep({ ...live, subject: subjT, run: (c, a, o) => { const r = slowFacts(c, a, o); if (cmpAt === 2) tick = NOW + 301e3; return r; }, clock: () => tick });
   ok(g5.verdict.verdict === 'refused' && has(g5.verdict.lane_refusals, /^the tick's gates are 301s old at the merge call, over 300s$/) && noMerge(), 'R5: a fact re-read that takes the gates past their age limit is caught by the freshness check after it', JSON.stringify(g5.verdict.lane_refusals));
   {
     const lm = readFileSync(join(RES, 'night-merge.mjs'), 'utf8').replace(/^\s*\/\/.*$/gm, '');
     const body = lm.slice(lm.indexOf('export function laneMergeStep('), lm.indexOf('export function parseCli('));
     const i = k => body.indexOf(k);
     const live0 = i("if (mode !== 'live') {");
-    const s1 = body.indexOf('settleCheck(', live0), fresh = i('const left = Date.parse(held.data.expires_at) - t;'), pz = i("pauseRefusal(readPause(rules, run), 'just before the merge call')"), bm = i('const begin = beginMerge('), f4 = body.indexOf('readMergingJobs(run)', bm), cm = i('callMerge({');
-    ok(i('settleCheck({ rules, run, scope: subject.scope ?? null });\n    laneRef.push') > 0 && i('settleCheck({ rules, run, scope: subject.scope ?? null });\n    laneRef.push') < live0 && i('const jobs0 = readMergingJobs(run);') < live0, 'night-merge.mjs: the step reads the settle facts and F4 before its dry-run return');
-    ok(s1 > live0 && s1 < fresh && fresh < pz && pz < bm && bm < f4 && f4 < cm, 'R5 and R1: at the call, the fact reads, then the freshness checks, then the pause, the merging write, F4, and the merge call', JSON.stringify({ s1, fresh, pz, bm, f4, cm }));
-    const ev0 = i('const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause });');
+    const s1 = body.indexOf('settleCheck(', live0), fresh = i('const left = Date.parse(held.data.expires_at) - t;'), pz = i("owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed)"), bm = i('const begin = beginMerge('), f4 = body.indexOf('readMergingJobs(run)', bm), cm = i('callMerge({');
+    const lastPause = i("owedPauseRefusal(readPause(rules, run), 'at the merge call', owed)");
+    ok(i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') > 0 && i('settleCheck({ rules, run, scope: subject.scope ?? null, revert });\n    laneRef.push') < live0 && i('const jobs0 = readMergingJobs(run);') < live0, 'night-merge.mjs: the step reads the settle facts and F4 before its dry-run return');
+    ok(s1 > live0 && s1 < fresh && fresh < pz && pz < bm && bm < f4 && f4 < lastPause && lastPause < cm, 'R5, R1 and OP754: fact freshness and pause before the merging write, F4 after it, and a final pause check before the call', JSON.stringify({ s1, fresh, pz, bm, f4, lastPause, cm }));
+    const ev0 = i('const ev = evaluate({ repo: REPO, pr: subject.pr, head: subject.head, rules, now: clock(), run, rereadPause, revert });');
     ok(ev0 > 0 && ev0 < live0 && ev0 < fresh && body.indexOf('evaluate(', ev0 + 'const ev = evaluate('.length) < 0, 'story 773: the one evaluate() (and so every mergeability re-read) is among the fact reads, before the dry-run return and the freshness checks; no second PR view read before the call', JSON.stringify({ ev0, live0, fresh }));
   }
   // F4: a shepherd Job running at the step read
@@ -1053,19 +1066,40 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'no
   ok(j2.verdict.verdict === 'refused' && noMerge() && !calls().some(c => c.argv[0] === 'replace' && /"phase":"merging"/.test(c.stdin)) && lockNow().data.holder === '', 'live: a shepherd Job running at the step read: refused before the merging write, no merge', JSON.stringify(j2.verdict.lane_refusals));
   world({ flux: { ...settledFlux(), jobs: 'FAIL' } });
   ok(has(M.laneMergeStep({ ...live, run }).verdict.lane_refusals, /^F4 unreadable: Jobs in upgrade-agent/) && noMerge(), 'live: unreadable Jobs fail closed');
-  // THE HANDSHAKE (R1): the shepherd's Job starts after the step read, before the merging
-  // write. The lane writes merging, then reads the Jobs, sees it, and yields; the shepherd,
-  // reading the lock after its Job exists, would have seen merging and stood aside.
+  // Catch a shepherd Job both immediately after publishing 'merging' and after recheck.
   world({ jobsLater: { items: [shepJob] }, jobsFromRead: 2 });
   const j3 = M.laneMergeStep({ ...live, run });
+  ok(j3.verdict.yielded === 'yielded-to-shepherd' && j3.verdict.reservation && noMerge(),
+    'R1: an active shepherd seen immediately after publishing merging stops the reserved pilot');
+  world({ jobsLater: { items: [shepJob] }, jobsFromRead: 3 });
+  const j4 = M.laneMergeStep({ ...live, run });
   const mergingWrite = calls().findIndex(c => c.cmd === 'kubectl' && c.argv[0] === 'replace' && /"phase":"merging"/.test(c.stdin));
   const jobsAfter = calls().findIndex((c, k) => k > mergingWrite && c.cmd === 'kubectl' && c.argv[1] === 'jobs');
-  ok(j3.verdict.verdict === 'refused' && j3.verdict.yielded === 'yielded-to-shepherd' && has(j3.verdict.lane_refusals, /^F4 at the merge call: a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\); yielded-to-shepherd, the next tick tries again$/) && noMerge(), 'R1: a shepherd Job that starts after the step read is seen after the merging write: the lane yields, no merge call', JSON.stringify(j3.verdict.lane_refusals));
+  ok(j4.verdict.verdict === 'refused' && j4.verdict.yielded === 'yielded-to-shepherd' &&
+    has(j4.verdict.lane_refusals, /^F4 after reserving the pilot: a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\)$/) && noMerge(),
+  'R1: a shepherd Job that starts during reservation is seen after the merging write and the lane yields', JSON.stringify(j4.verdict.lane_refusals));
   ok(mergingWrite >= 0 && jobsAfter > mergingWrite, 'R1: the order: the merging write, then the Jobs read', `${mergingWrite} ${jobsAfter}`);
-  ok(lockNow().data.holder === '' && lockNow().data.phase === 'released' && lockNow().data.last_note === 'yielded-to-shepherd' && j3.lock.outcome === 'taken-and-released', 'R1: after yielding, the lock is released with the note yielded-to-shepherd (no merge was made, no 4h hold)', JSON.stringify(lockNow()?.data));
+  ok(lockNow().data.holder === '' && lockNow().data.phase === 'released' && lockNow().data.last_note === 'yielded-to-shepherd' && j4.lock.outcome === 'taken-and-released', 'R1: after yielding, the lock is released with the note yielded-to-shepherd (no merge was made, no 4h hold)', JSON.stringify(lockNow()?.data));
   // what the shepherd reads in that window: the merging phase, which is a stand-aside
   // (run-shepherd.sh merge_gate_decide; shepherd-stand-aside-selftest.sh pins it)
   ok(atMerge() === null, 'R1: and no merge call was made, so nothing recorded a lock at a merge');
+  world();
+  let phaseDuringRecheck = null, finishedJobRead = false;
+  const finishedShepherd = { ...shepJob, status: { conditions: [{ type: 'Complete', status: 'True' }] } };
+  const finishingRun = (cmd, argv, options) => {
+    if (phaseDuringRecheck && cmd === 'kubectl' && argv[0] === 'get' && argv[1] === 'jobs') {
+      finishedJobRead = true;
+      return JSON.stringify({ items: [finishedShepherd] });
+    }
+    return run(cmd, argv, options);
+  };
+  const during = M.laneMergeStep({ ...live, run: finishingRun, pilot: { ...pilot, recheck(reservation) {
+    const { data } = lockNow();
+    phaseDuringRecheck = data.phase;
+    return data.pilot_reservation_at === reservation.at ? null : 'the pilot reservation is missing from the lock';
+  } } });
+  ok(phaseDuringRecheck === 'merging' && finishedJobRead && during.verdict.verdict === 'merged',
+    'R1: a shepherd that starts and finishes during the final recheck sees a merging lock and must stand aside');
   // the hand run: the settle gate and F4 at its start and again just before a --merge call
   const h1 = cli(CHECK, onTarget);
   ok(h1.status === 0 && /settle gate: not applicable \(no immediate cluster effect/.test(h1.stdout), "--check-only on PR 3915 (no cluster effect): the settle gate does not apply", h1.stdout);

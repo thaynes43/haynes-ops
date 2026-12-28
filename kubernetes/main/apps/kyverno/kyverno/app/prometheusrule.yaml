@@ -81,9 +81,18 @@ spec:
               [1h]/for:0m — image-signature deploy transients (GHCR sig propagation; see
               haynesnetwork OPS-004 §1b/1c) burst-denied and paged despite self-healing
               under helm remediation retries; short bursts no longer page.
+          # OP1231: the enforce policies are policies.kyverno.io types now and count in
+          # their own metrics (Deny mode; a Deny ImageValidatingPolicy also blocks on
+          # `error`). Scoped to the four ported policies, which the legacy term covered,
+          # so the dev-env guard ValidatingPolicies keep not paging here. The legacy term
+          # stays for any kyverno.io policy that might still run on an older Kyverno.
           expr: |
             sum by (policy_name) (
               increase(kyverno_policy_results_total{rule_execution_cause="admission_request", policy_validation_mode="enforce", rule_result="fail"}[10m])
+              or
+              increase(kyverno_validating_policy_results_total{execution_cause="admission_request", policy_validation_mode="Deny", result="fail", policy_name=~"pod-security-baseline|restrict-image-registries|restrict-rbac-escalation"}[10m])
+              or
+              increase(kyverno_image_validating_policy_results_total{execution_cause="admission_request", policy_validation_mode="Deny", result=~"fail|error", policy_name="verify-haynesnetwork-images"}[10m])
             ) >= 3
           for: 15m
           labels:

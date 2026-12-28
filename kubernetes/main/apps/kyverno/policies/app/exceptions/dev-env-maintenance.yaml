@@ -1,65 +1,106 @@
-# UNAPPLIED. Requires the separate fail-closed maintenance shape/owner/exec guards.
+# Requires the separate fail-closed maintenance shape/owner/exec guards.
 # No controller/autogen, namespace-wide or ordinary-session exception.
-apiVersion: kyverno.io/v2
+#
+# OP1231: policies.kyverno.io port of the legacy kyverno.io/v2 exception of the same
+# name. The legacy `subjects` (the dev-env-broker ServiceAccount) is the requester check
+# below; like the legacy `background: false`, it never matches in a background scan,
+# which has no requester. The `conditions` are ported one for one. The two
+# allowedValues entries are the legacy `podSecurity` exclusions, verbatim.
+---
+apiVersion: policies.kyverno.io/v1
 kind: PolicyException
 metadata:
   name: pss-baseline-dev-env-maintenance
   namespace: kyverno
 spec:
-  background: false
-  exceptions:
-    - policyName: pod-security-baseline
-      ruleNames: [baseline]
-  match:
-    any:
-      - resources:
-          kinds: [Pod]
-          namespaces: [dev-agents]
-          selector:
-            matchExpressions:
-              - key: dev-env.haynesops.com/maintenance
-                operator: Exists
-        subjects:
-          - kind: ServiceAccount
-            name: dev-env-broker
-            namespace: dev-env-system
-  conditions:
-    all:
-      - key: "{{ request.object.spec.serviceAccountName || '' }}"
-        operator: Equals
-        value: dev-env-maintenance
-      - key: "{{ request.object.metadata.labels.\"dev-env.haynesops.com/maintenance\" || '' }}"
-        operator: NotEquals
-        value: ""
-      - key: "{{ request.object.metadata.labels.\"dev-env.haynesops.com/grant\" || '' }}"
-        operator: Equals
-        value: "{{ request.object.metadata.name }}"
-      - key: "{{ length(request.object.metadata.ownerReferences || `[]`) }}"
-        operator: Equals
-        value: 1
-      - key: "{{ request.object.metadata.ownerReferences[0].apiVersion || '' }}"
-        operator: Equals
-        value: dev-env.haynesops.com/v1alpha1
-      - key: "{{ request.object.metadata.ownerReferences[0].kind || '' }}"
-        operator: Equals
-        value: AccessGrant
-      - key: "{{ request.object.metadata.ownerReferences[0].name || '' }}"
-        operator: Equals
-        value: "{{ request.object.metadata.name }}"
-      - key: "{{ request.object.metadata.ownerReferences[0].uid || '' }}"
-        operator: Equals
-        value: "{{ request.object.metadata.labels.\"dev-env.haynesops.com/maintenance\" }}"
-      - key: "{{ request.object.metadata.ownerReferences[0].controller || `false` }}"
-        operator: Equals
-        value: true
-  podSecurity:
-    - controlName: Capabilities
-      images: ["*"]
-      restrictedField: spec.containers[*].securityContext.capabilities.add
-      values: [SYS_ADMIN, SYS_RAWIO]
-    - controlName: HostPath Volumes
-      restrictedField: spec.volumes[*].hostPath
-      values:
-        - /dev/nvidia*
-        - /dev/dri/renderD*
-        - /var/lib/maintenance-inputs/*
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: maintenance-pod
+      expression: |-
+        object.kind == 'Pod' && object.metadata.?namespace.orValue(request.namespace) == 'dev-agents' && 'dev-env.haynesops.com/maintenance' in object.metadata.?labels.orValue({})
+    - name: broker-requester
+      expression: |-
+        request.userInfo.username == 'system:serviceaccount:dev-env-system:dev-env-broker'
+    - name: maintenance-service-account
+      expression: |-
+        object.spec.?serviceAccountName.orValue('') == 'dev-env-maintenance'
+    - name: maintenance-label-set
+      expression: |-
+        object.metadata.?labels[?'dev-env.haynesops.com/maintenance'].orValue('') != ''
+    - name: grant-label-is-pod-name
+      expression: |-
+        object.metadata.?labels[?'dev-env.haynesops.com/grant'].orValue('') == object.metadata.?name.orValue('')
+    - name: single-owner
+      expression: |-
+        size(object.metadata.?ownerReferences.orValue([])) == 1
+    - name: owner-api-version
+      expression: |-
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.?apiVersion.orValue('') == 'dev-env.haynesops.com/v1alpha1')
+    - name: owner-kind
+      expression: |-
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.?kind.orValue('') == 'AccessGrant')
+    - name: owner-name-is-pod-name
+      expression: |-
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.?name.orValue('') == object.metadata.?name.orValue(''))
+    - name: owner-uid-is-maintenance-label
+      expression: |-
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.?uid.orValue('') == object.metadata.?labels[?'dev-env.haynesops.com/maintenance'].orValue(''))
+    - name: owner-is-controller
+      expression: |-
+        object.metadata.?ownerReferences.orValue([]).exists(o, o.?controller.orValue(false) == true)
+  allowedValues:
+    - '{"controlName":"Capabilities","images":["*"],"restrictedField":"spec.containers[*].securityContext.capabilities.add","values":["SYS_ADMIN","SYS_RAWIO"]}'
+    - '{"controlName":"HostPath Volumes","restrictedField":"spec.volumes[*].hostPath","values":["/dev/nvidia*","/dev/dri/renderD*","/var/lib/maintenance-inputs/*"]}'
+# The same exception for the OLD object of an UPDATE (see the policy header).
+---
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: pss-baseline-dev-env-maintenance-old-object
+  namespace: kyverno
+spec:
+  policyRefs:
+    - name: pod-security-baseline
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: update-of-existing-object
+      expression: |-
+        request.operation == 'UPDATE' && oldObject != null
+    - name: maintenance-pod
+      expression: |-
+        oldObject.kind == 'Pod' && oldObject.metadata.?namespace.orValue(request.namespace) == 'dev-agents' && 'dev-env.haynesops.com/maintenance' in oldObject.metadata.?labels.orValue({})
+    - name: broker-requester
+      expression: |-
+        request.userInfo.username == 'system:serviceaccount:dev-env-system:dev-env-broker'
+    - name: maintenance-service-account
+      expression: |-
+        oldObject.spec.?serviceAccountName.orValue('') == 'dev-env-maintenance'
+    - name: maintenance-label-set
+      expression: |-
+        oldObject.metadata.?labels[?'dev-env.haynesops.com/maintenance'].orValue('') != ''
+    - name: grant-label-is-pod-name
+      expression: |-
+        oldObject.metadata.?labels[?'dev-env.haynesops.com/grant'].orValue('') == oldObject.metadata.?name.orValue('')
+    - name: single-owner
+      expression: |-
+        size(oldObject.metadata.?ownerReferences.orValue([])) == 1
+    - name: owner-api-version
+      expression: |-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.?apiVersion.orValue('') == 'dev-env.haynesops.com/v1alpha1')
+    - name: owner-kind
+      expression: |-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.?kind.orValue('') == 'AccessGrant')
+    - name: owner-name-is-pod-name
+      expression: |-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.?name.orValue('') == oldObject.metadata.?name.orValue(''))
+    - name: owner-uid-is-maintenance-label
+      expression: |-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.?uid.orValue('') == oldObject.metadata.?labels[?'dev-env.haynesops.com/maintenance'].orValue(''))
+    - name: owner-is-controller
+      expression: |-
+        oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.?controller.orValue(false) == true)
+  allowedValues:
+    - 'oldObject:{"controlName":"Capabilities","images":["*"],"restrictedField":"spec.containers[*].securityContext.capabilities.add","values":["SYS_ADMIN","SYS_RAWIO"]}'
+    - 'oldObject:{"controlName":"HostPath Volumes","restrictedField":"spec.volumes[*].hostPath","values":["/dev/nvidia*","/dev/dri/renderD*","/var/lib/maintenance-inputs/*"]}'

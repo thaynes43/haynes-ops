@@ -1,0 +1,24 @@
+---
+# LAN-only route on the internal Traefik and private DNS path, the same pattern
+# as frontend/haynes-quest playtest. No external ingress, Cloudflare tunnel or
+# public DNS record. Only the three page paths match; anything else is a
+# Traefik 404 before it reaches the pod.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: panel-trial
+  annotations:
+    external-dns.kubernetes.io/target: internal.haynesops
+    kubernetes.io/ingress.class: traefik-internal
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`panel-trial.haynesops.com`) && (Path(`/`) || Path(`/index.html`) || Path(`/probe.html`))
+      services:
+        - kind: Service
+          name: panel-trial
+          port: 8080
+  tls:
+    secretName: certificate-haynesops

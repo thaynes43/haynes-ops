@@ -40,7 +40,7 @@ spec:
           migrate-seed:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.8-slim@sha256:9555489b1ec84c53275dbf63c4c101e7002222e6f273d7fc10e8ff18f8f726c0
+              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -89,7 +89,7 @@ spec:
           app:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.8-slim@sha256:9555489b1ec84c53275dbf63c4c101e7002222e6f273d7fc10e8ff18f8f726c0
+              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -178,7 +178,7 @@ spec:
           nginx:
             image:
               repository: docker.io/library/nginx
-              tag: stable-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+              tag: stable-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
             command:
             - sh
             - -ec
@@ -218,7 +218,7 @@ spec:
           wait-for-database:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.8-slim@sha256:9555489b1ec84c53275dbf63c4c101e7002222e6f273d7fc10e8ff18f8f726c0
+              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -278,7 +278,7 @@ spec:
           app:
             image:
               repository: docker.io/openproject/openproject
-              tag: 17.9.8-slim@sha256:9555489b1ec84c53275dbf63c4c101e7002222e6f273d7fc10e8ff18f8f726c0
+              tag: 17.9.9-slim@sha256:86b8d538ade1459632bb09e529f936e655a7f66e81a82398c1f902f5ccb8ab1c
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -327,7 +327,7 @@ spec:
           app:
             image:
               repository: docker.io/library/memcached
-              tag: 1.6-alpine@sha256:084fb554292d1447bc2c68b80c2331b98834514f56c866bc21a61be3c2ee376d
+              tag: 1.6-alpine@sha256:6cddaa7796e9322de7ca2778b48ed7878c51b6514acaa68773f3282a75c76f32
             args:
             - -m
             - '64'

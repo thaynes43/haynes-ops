@@ -82,6 +82,11 @@ spec:
             env:
               PORT: &metricsPort 9709
               URL: http://localhost:8686
+              # OP1138: Exportarr json-decodes the whole /api/v1/artist list (67 MB
+              # on 2026-12-14). Past 64 MiB the decoder buffer doubles to 128 MiB
+              # and both copies are live, so a soft Go limit below the container
+              # limit makes the GC drop old buffers before the kernel OOM-kills.
+              GOMEMLIMIT: 320MiB
               APIKEY:
                 valueFrom:
                   secretKeyRef:
@@ -102,9 +107,9 @@ spec:
             resources:
               requests:
                 cpu: 10m
-                memory: 64Mi
+                memory: 192Mi
               limits:
-                memory: 256Mi
+                memory: 384Mi
             securityContext:
               allowPrivilegeEscalation: false
               capabilities:

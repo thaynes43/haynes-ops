@@ -1,0 +1,34 @@
+---
+# Tom's named workbench Codex coordinator host (OpenProject #858, DESIGN-067 section 4).
+# A Codex remote host on the `workbench` profile, which runs its pod as
+# dev-agents/dev-env-workbench (see ../../templates/app/templates.yaml). Created once by
+# Flux (ssa: IfNotPresent) and never pruned; ../ks.yaml says how it ends. Its pod is
+# `dev-env-codex-coordinator-2` and its volume `home-dev-env-codex-coordinator-2`.
+# The declared model and effort are the host's defaults; coordinator threads choose their
+# own (the first, for hass-sandbox OP1033, uses gpt-6.3-astra at high, ADR-034).
+# Only what the operator and broker read is set: no idempotency key, request hash or
+# project snapshot, and no copied API or credential state.
+apiVersion: dev-env.haynesops.com/v1alpha1
+kind: AgentSession
+metadata:
+  name: dev-env-codex-coordinator-2
+  namespace: dev-agents
+  labels:
+    # The depth the API records for a client-created session; DESIGN-067 requires "0".
+    dev-env.haynesops.com/depth: "0"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  agent: codex
+  mode: remote
+  model: gpt-6.1-sol
+  effort: medium
+  title: Dev-env coordinator 2
+  repo: dev-env
+  base: main
+  size: L
+  profile: workbench
+  # The creator, as the API records a non-session caller: Flux's kustomize-controller.
+  parent: flux-system/kustomize-controller
+  operatingMode: Running

@@ -1,0 +1,8 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./display.sops.yaml
+  - ./addresses.sops.yaml
+  - ./controls.sops.yaml
+  - ./boardkeeper.sops.yaml

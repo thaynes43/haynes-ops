@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
 const L = await import(join(RES, 'lane-classify.mjs'));
+const M = await import(join(RES, 'night-merge.mjs'));
 
 // R8 (OP550): who includes each shared component, read from the repository. Every
 // kustomization.yaml under kubernetes/ is read; an entry of its `components:` list that
@@ -81,6 +82,10 @@ if (process.argv.includes('--print-shared-components')) {
 }
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const holdRules = L.parseJson5(readFileSync(join(ROOT, '.renovate/holds.json5'), 'utf8')).packageRules;
+// PR 3915 in the queue fixture was held by a rule OP1248 deleted from holds.json5 (its resume condition
+// was met). The tests that pin 3915 as held classify against the live holds plus a frozen copy of it.
+const frozenHold = L.parseJson5(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/holds-frozen-k8s-archive-guard-20261110.json5'), 'utf8')).packageRules;
+const holdRulesAt3915 = [...holdRules, ...frozenHold];
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
 const NOW = Date.parse(fx.now);
 
@@ -88,9 +93,9 @@ let fails = 0, passes = 0;
 const ok = (cond, name, detail = '') => { if (cond) passes++; else { fails++; console.log(`FAIL ${name}${detail ? `\n     ${detail}` : ''}`); } };
 const clone = o => JSON.parse(JSON.stringify(o));
 const fact = n => { const p = fx.prs.find(x => x.facts.number === n); if (!p) throw new Error(`no fixture #${n}`); return clone(p.facts); };
-const cls = (facts) => L.classify(facts, rules, { now: NOW, holdRules });
-const expectLane = (name, facts, lane, klass, rulesX = rules) => {
-  const r = L.classify(facts, rulesX, { now: NOW, holdRules });
+const cls = (facts, holds = holdRules) => L.classify(facts, rules, { now: NOW, holdRules: holds });
+const expectLane = (name, facts, lane, klass, rulesX = rules, holds = holdRules) => {
+  const r = L.classify(facts, rulesX, { now: NOW, holdRules: holds });
   ok(r.lane === lane && (!klass || r.class === klass), name, `got ${r.lane}/${r.class}: ${r.reason}`);
   return r;
 };
@@ -184,11 +189,12 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
 
 // ── 2. other rules ────────────────────────────────────────────────────────────
 {
-  expectLane('a hold matches by package and file (k8s.io 0.37 in archive-guard)', fact(3915), 'LANE-B-OWNER', 'hold');
+  expectLane('a hold matches by package and file (k8s.io 0.37 in archive-guard, frozen copy of the deleted rule)', fact(3915), 'LANE-B-OWNER', 'hold', rules, holdRulesAt3915);
+  ok(cls(fact(3915)).class !== 'hold', 'OP1248: without the frozen copy, the live holds no longer hold k8s.io 0.37 in archive-guard');
   const h = fact(3915);
   for (const p of h.packages) p.to = 'v0.36.6';
   for (const c of h.checks) if (c.conclusion === 'FAILURE') c.conclusion = 'SUCCESS';
-  expectLane('the same packages inside allowedVersions are not held', h, 'LANE-A', 'no-cluster-effect');
+  expectLane('the same packages inside allowedVersions are not held', h, 'LANE-A', 'no-cluster-effect', rules, holdRulesAt3915);
   expectLane('python 3.15 in studio-render is held', fact(4642), 'LANE-B-OWNER', 'hold');
   expectLane('a digest update inside a held line is not held (python 3.14 base)', fact(4334), 'LANE-A', 'no-cluster-effect');
   const q = fact(4477);
@@ -496,7 +502,13 @@ function prTrigger(text) {
       const hit = jobIds.includes(c) || jobNames.some(n => n === c || new RegExp('^' + n.replace(/[.*+?^()|[\]\\]/g, '\\$&').replace(/\$\\?\{\\?\{[^}]*\}\}/g, '.+').replace(/\$\{\{[^}]*\}\}/g, '.+') + '$').test(c));
       ok(hit, `drift: check "${c}" exists in ${e.source}`);
     }
-    if (e.filter === 'job') for (const p of e.paths) ok(text.includes(p), `drift: job-level path ${p} appears in ${e.source}`);
+    if (e.filter === 'job') for (const p of e.paths) {
+      const prefix = e.pr_run_steps ? p.replace(/\/\*\*$/, '') : p;
+      ok(text.includes(prefix), `drift: job-level path ${prefix} appears in ${e.source}`);
+    }
+    for (const steps of Object.values(e.pr_run_steps || {})) for (const step of steps) {
+      ok(text.includes(`name: ${step}\n`), `drift: the exact PR run includes the step ${step}`);
+    }
   }
   for (const src of listed) ok(files.includes(src.split('/').pop()), `drift: ${src} still exists`);
   const prCount = files.filter(f => prTrigger(readFileSync(join(dir, f), 'utf8'))).length;
@@ -545,7 +557,7 @@ function prTrigger(text) {
   ok(reviewed.length === 27, `27 reviewed PRs in the fixture (${reviewed.length})`);
   const rows = [];
   for (const { facts, review } of reviewed) {
-    const r = cls(clone(facts));
+    const r = cls(clone(facts), holdRulesAt3915);
     ok(r.lane === pinned[facts.number], `reviewed #${facts.number}: lane pinned`, `got ${r.lane}/${r.class}, pinned ${pinned[facts.number]}`);
     if (r.lane === 'LANE-A') ok(['MERGE', 'MERGE-WITH-PRECONDITION'].includes(review.verdict), `safety: #${facts.number} is LANE-A only if a reviewer would merge it`, review.verdict);
     rows.push(`#${facts.number}  ${review.verdict.padEnd(23)} ${r.lane.padEnd(12)} ${r.class}`);
@@ -594,6 +606,114 @@ function prTrigger(text) {
   ok(cr.findings.some(f => f.startsWith('LANE-B-OWNER/rule-owner')), '  ... and the one-way rule is still in its findings', cr.findings.join(' | '));
   const dr = expectLane('Dragonfly 2.1 with the shipped rules: the shepherd owns it', fact(4658), 'EXCLUDED', 'shepherd-ramp');
   ok(dr.findings.some(f => f.startsWith('LANE-B-OWNER/rule-owner')), '  ... and the licence rule is still in its findings', dr.findings.join(' | '));
+}
+
+// OP1236: read-only hold head snapshots. Closure, merge and head movement do not
+// remove a hold. Each entry requires a reviewed rule change to release.
+{
+  const held = [
+    [4943, '38aadb3ed1c15e43d29b3964f434ffa5236f71eb', 'OPEN'],
+    [5134, 'b4adfe5df094bcfb810aade41e4a2eeae9d34788', 'CLOSED'],
+    [5138, 'c81832067ea59c64849f479605821a6ddbbc44f6', 'MERGED'],
+    [5161, 'e8a1e6e9db08f05e16b0cc6134803cdea7a40da9', 'OPEN'],
+    [5166, '84747889fbc8dc5e00d33aa57c3fd6d4c4c77a35', 'OPEN'],
+    [5221, 'd66431e8de54dc32795689634b5aea2545a76a54', 'CLOSED'],
+    [5238, '777d1b6ac64090254b59a1415b527244b20ec146', 'OPEN'],
+  ];
+  for (const [pr, head, state] of held) {
+    ok(rules.night.manual_holds[pr] === head, `#${pr} ${state} readback binds the hold to its recorded SHA`);
+    for (const current of [head, 'f'.repeat(40), null]) {
+      const r = cls({ ...fact(4477), number: pr, head_sha: current });
+      ok(r.lane === 'LANE-B-OWNER' && r.rules.includes('manual-hold') && r.reason.includes(head) &&
+        (current === head || r.reason.includes('hold remains')), `#${pr} remains held at ${current === head ? 'the recorded head' : current ? 'a moved head' : 'an unreadable head'}`);
+    }
+  }
+  const runtimeHold = { number: 9991, files: ['kubernetes/main/apps/management/openproject/app/helmrelease.yaml'],
+    packages: [{ name: 'openproject/openproject', from: '16.0.0', to: '16.0.1', update: 'patch' }] };
+  ok(L.holdMatches(runtimeHold, holdRules).some(h => /automatic merge is held/.test(h.why)), 'the automerge:false Ceph recovery package hold also applies to the night classifier');
+  const pathHold = { files: ['kubernetes/main/apps/ai/studio-render/app/requirements-op964.txt'],
+    packages: [{ name: 'fixture-python-package', from: '1.0.0', to: '1.0.1', update: 'patch' }] };
+  ok(L.holdMatches(pathHold, holdRules).some(h => /held for this path/.test(h.why)), 'the path-only Studio lock covers any dependency in the held file');
+  ok(L.classify(fact(4477), rules, { now: NOW, holdRules: null }).lane === 'BLOCKED', 'a failed holds.json5 read does not clear standing holds');
+}
+
+// The final merged #5265 run supplies the comparator. The aggregate and an
+// unrelated successful job remain green in every negative control.
+{
+  const f = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/codex-stop-installer-5265.json'), 'utf8'));
+  const repo = 'thaynes43/haynes-ops', when = Date.parse('2026-12-15T00:00:00Z');
+  const id = 'flux-local-codex-stop-installer';
+  const expected = L.expectedChecks(f.files, rules);
+  ok(f.pr === 5265 && f.workflow.id === 49417576716 && f.head === 'ca038abbd6c257710e8fa480f3f8fc32fec33d27' &&
+    f.files.join() === 'scripts/tests/codex-stop-installer/go.mod,scripts/tests/codex-stop-installer/go.sum', 'module coverage uses OP556/12583 final run and both changed Go module files');
+  ok(!expected.unvalidated.length && expected.expected.filter(e => e.check.includes('Codex stop installer')).length === 2, 'both installer jobs are required for the Go module');
+  const actions = (workflow, jobs, carriers = f.carriers) => (cmd, argv) => {
+    if (cmd === 'gh' && argv[1] === `repos/${repo}/actions/workflows/flux-local.yaml/runs?event=pull_request&head_sha=${f.head}&per_page=100`) {
+      return JSON.stringify({ total_count: 1, workflow_runs: [workflow] });
+    }
+    if (cmd === 'gh' && argv[1] === `repos/${repo}/actions/runs/${f.workflow.id}/attempts/1/jobs?per_page=100`) {
+      return JSON.stringify({ total_count: jobs.length, jobs });
+    }
+    if (cmd === 'gh' && argv[1] === `repos/${repo}/commits/${f.head}/pulls?per_page=100`) return JSON.stringify(carriers);
+    throw new Error('unexpected GH read');
+  };
+  const evidence = (workflow = f.workflow, jobs = f.jobs, carriers = f.carriers) => L.readModuleChecks(repo, {
+    files: f.files, number: f.pr, head: f.head, branch: f.workflow.head_branch,
+  }, rules, actions(workflow, jobs, carriers));
+  const problems = ev => L.moduleCheckProblems(f.files, f.head, rules, ev, when);
+  const moduleFacts = {
+    ...fact(4477), number: 5265, files: f.files, head_sha: f.head, branch: f.workflow.head_branch, title: 'fix(deps): update module golang.org/x/mod',
+    head_committed_at: '2026-12-14T23:05:00Z', commits: [{ sha: f.head, authors: ['renovate[bot]'] }], labels: ['type/patch'],
+    packages: [{ name: 'golang.org/x/mod', update: 'patch', from: '0.31.0', to: '0.31.1' }],
+    checks: expected.expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS',
+      started_at: '2026-12-14T23:12:00Z', completed_at: '2026-12-14T23:23:03Z' })),
+  };
+  const moduleRecord = module_checks => L.classify({ ...moduleFacts, module_checks }, rules, { now: when, holdRules });
+  const view = { number: f.pr, state: 'OPEN', isDraft: false, isCrossRepository: false, baseRefName: 'main',
+    headRefOid: f.head, headRefName: f.workflow.head_branch, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    author: { login: 'app/renovate', is_bot: true }, changedFiles: f.files.length, files: f.files.map(path => ({ path })),
+    commits: [{ oid: f.head, committedDate: moduleFacts.head_committed_at, authors: [{ login: 'renovate[bot]' }] }],
+    statusCheckRollup: moduleFacts.checks.map(c => ({ __typename: 'CheckRun', workflowName: c.workflow, name: c.name, status: c.status,
+      conclusion: c.conclusion, completedAt: c.completed_at, startedAt: c.started_at })),
+  };
+  const preflight = jobs => M.evaluate({ repo, pr: f.pr, head: f.head, rules, now: when, run: (cmd, argv) => {
+    if (cmd === 'gh' && argv[0] === 'pr' && argv[1] === 'view') return JSON.stringify(view);
+    if (cmd === 'gh' && argv[1] === `repos/${repo}/pulls/5265/commits?per_page=100`) return JSON.stringify([{
+      sha: f.head, author: { login: 'renovate[bot]', id: 29139614, type: 'Bot' }, committer: { login: 'web-flow' }, commit: { verification: { verified: true } },
+    }]);
+    if (cmd === 'gh' && argv[1].startsWith(`repos/${repo}/commits?sha=main&`)) return '[]';
+    return actions(f.workflow, jobs)(cmd, argv);
+  } }).refusals;
+  ok(problems(evidence()).length === 0, 'both applicable jobs and their test steps passed on the final PR run');
+  ok(!preflight(f.jobs).length, 'merge preflight accepts the exact workflow evidence with the other PR checks green', preflight(f.jobs).join(' | '));
+  ok(!moduleRecord(evidence()).checks.missing.length && moduleRecord(evidence()).cluster_effect === 'none',
+    'classifier recognizes the final Go module evidence and leaves it outside immediate cluster changes');
+  const isApp = j => j.name === 'Flux Local - Codex stop installer dry evidence';
+  for (const [label, change] of [
+    ['failed', j => ({ ...j, conclusion: 'failure' })],
+    ['missing', () => ({ name: 'Unrelated test with success' })],
+    ['skipped', j => ({ ...j, conclusion: 'skipped' })],
+    ['outdated', j => ({ ...j, completed_at: '2026-12-01T00:00:00Z' })],
+    ['different SHA', j => ({ ...j, head_sha: 'a'.repeat(40) })],
+    ['wrong run', j => ({ ...j, run_id: j.run_id - 1 })],
+    ['superseded attempt', j => ({ ...j, run_attempt: 0 })],
+    ['skipped applicable step under green job', j => ({ ...j, steps: j.steps.map(s => s.name.startsWith('Test rendered decisions') ? { ...s, conclusion: 'skipped' } : s) })],
+  ]) {
+    const jobs = f.jobs.map(j => isApp(j) ? change(j) : j);
+    const ev = evidence(f.workflow, jobs);
+    ok(problems(ev).length === 1 && ev[id].jobs.find(j => j.name === 'Flux Local - Success').conclusion === 'success',
+      `the ${label} installer test is refused with green aggregate and unrelated checks`);
+    ok(moduleRecord(ev).lane === 'BLOCKED' && moduleRecord(ev).checks.missing.some(c => c.includes('dry evidence')),
+      `the classifier holds ${label} exact jobs even when the check rollup shows both job names green`);
+    ok(preflight(jobs).some(c => c.includes('dry evidence')), `merge preflight refuses ${label} module coverage at the pinned head`);
+  }
+  ok(problems(evidence({ ...f.workflow, event: 'push' })).length === 2, 'push jobs cannot stand in for the PR workflow');
+  ok(problems(evidence({ ...f.workflow, head_sha: 'a'.repeat(40) })).length === 2, 'different-head PR workflow evidence is rejected');
+  ok(problems(evidence({ ...f.workflow, pull_requests: [{ ...f.carriers[0], number: 5266 }] })).length === 2, 'another PR cannot supply the jobs');
+  ok(problems(evidence(f.workflow, f.jobs, [...f.carriers, { ...f.carriers[0], number: 5266 }])).length === 2,
+    'a detached workflow with an ambiguous PR carrier cannot supply the jobs');
+  ok(problems({}).length === 2, 'unreadable job coverage fails closed');
+  ok(L.expectedChecks(f.files, rules, { revert: true }).expected.every(e => !e.check.includes('Codex stop installer')), 'a proven revert keeps its previous required-check policy');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

@@ -4,16 +4,42 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env v2.113.0 ebcdbff6ece343bdf7c56a89962c37784e3033bb (release PR #1232).
+# Source: dev-env main e0dfaa21c458680440da03e7fcd8c4a1ada5267b (PR #1360).
+# Generated document below this header is byte-identical to that source.
+# Generated document SHA-256 73284c3d52af2bc9702ffbb33e16533f7eddaccba82866cc0fe0a852bef04d6a.
+# OP1478 and OP1479 (DESIGN-075, ADR-037) changes since the previous copy, additive:
+# - spec.resources, optional and immutable: CPU, memory, /tmp and HOME chosen at create.
+# - spec.resourceResize, optional and grow-only: the same choice for a suspended session.
+# Install this CRD before the operator pin that writes them. Keep it on an operator
+# rollback: the records on existing sessions must survive.
+#
+# The previous copy was from dev-env main 65e280bb445cbd808d6cc96a7f7537809d64d987 (PR #1347).
+# Generated document SHA-256 035a89eeb71f527510e1e7f8c843dfa799723a79b91ecb77d6a5698da98007ff.
+# OP1474 (DESIGN-074, ADR-036) change since the previous copy, additive:
+# - spec.sizeResize and spec.homeResize, two optional records of a grow-only
+#   resize of a suspended session, and their rules. spec.size stays immutable.
+# Install this CRD before the operator pin that writes them. Keep it on an
+# operator rollback: a resized session's records must survive.
+#
+# The previous copy was from dev-env main 2b9a2dc478a8cb91699a38838d043909b675acb3 (PR #1321).
+# Generated document SHA-256 191c98de4ce78f6f9a5eb42d74b97d6b2a660a58719d69c70a543f1d2a6b94b9.
+# OP877 (DESIGN-068) changes since the v2.113.0 copy:
+# - dev-env#1313 (slice A) adds the optional Codex remote stop operation and
+#   capability records, their validation, and evidence retention rules.
+# - dev-env#1321 (slice C) adds recovery hold removal intent and its guards,
+#   preserves a consistent committed removal, and bounds rescue podUID and stamp.
+# Install this CRD before the operator pin for slices A to D. Verify that no
+# slice-B2 operator remains running before resuming affected lifecycle work.
+#
+# The prior source was dev-env v2.113.0 ebcdbff6ece343bdf7c56a89962c37784e3033bb (release PR #1232).
 # Generated document SHA-256 d01d02321367feed9759502293a7ec1ce228f27ab005117522ba3a3a32bd36e7.
-# Two optional status additions since e0ce9958:
+# Its two optional status additions since e0ce9958:
 # - dev-env#1234 (OP922, DESIGN-070) adds status.agent.codexHostMemory with
 #   currentBytes, limitBytes and observedAt for a measuring Codex remote host.
 # - dev-env#1236 (OP937, DESIGN-069 slice 2) adds status.claudeAuthHistory and
 #   status.claudeAuthHistoryReportedAt for the bounded snapshot and receipt time.
-# Safe with the current operator. It never writes these fields, and its full
-# status updates can clear them if present. Copy this schema before the operator
-# pin that stores them. Older schemas prune the optional fields.
+# At that update, the older operator could clear these fields on a full status
+# update. Older schemas prune them.
 #
 # The previous copy was from dev-env main e0ce9958fb1e5395d960765c04a068209bb42ca6 (merge of PR #1179),
 # verified byte for byte (SHA-256 7b289c2c2a5efba037c3787100b7696315bc8be02631a0032a5ed33b77c2c70f
@@ -180,9 +206,9 @@ spec:
           spec:
             description: |-
               AgentSessionSpec is what the caller asked for. The operator's /v1 API writes
-              it; agents never write AgentSession objects themselves (DESIGN-001 6.11). The
-              operator never writes spec either: what it resolves (the default profile and
-              tools, the timers per mode) it reads from the templates or records in status.
+              it; agents never write AgentSession objects themselves (DESIGN-001 6.11).
+              The operator resolves defaults from the templates and records observations in
+              status. Lifecycle and resize actions can change the Session's desired state.
 
               Install this CRD only while no AgentSession carries spec.caller. The
               coordinator's read at 2026-11-11T20:35Z found none of 255, and none had
@@ -307,6 +333,49 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              homeResize:
+                description: HomeResize records the most recent grow request for the
+                  retained claim.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  claimUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                  reason:
+                    maxLength: 256
+                    type: string
+                  state:
+                    description: SessionHomeResizeState is the outcome of submitting
+                      a PVC storage request.
+                    enum:
+                    - Pending
+                    - Requested
+                    - Refused
+                    maxLength: 9
+                    type: string
+                  storage:
+                    maxLength: 64
+                    minLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - claimUID
+                - previous
+                - state
+                - storage
+                type: object
               idempotencyKey:
                 description: |-
                   IdempotencyKey lets a summoning caller repeat a create safely, for example
@@ -430,6 +499,7 @@ spec:
                 enum:
                 - Running
                 - Suspended
+                maxLength: 9
                 type: string
               parent:
                 description: |-
@@ -587,6 +657,145 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              resourceResize:
+                description: ResourceResize holds cumulative grow-only CPU, memory
+                  and /tmp raises.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  homeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  overrides:
+                    description: SessionComputeResources stores raises in canonical
+                      whole millicores or bytes.
+                    minProperties: 1
+                    properties:
+                      cpu:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cpu must be positive whole millicores up to 8 CPU
+                          rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                      memory:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: memory must be positive whole bytes up to 24Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('24Gi'))
+                      tmp:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: tmp must be positive whole bytes up to 64Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('64Gi'))
+                    type: object
+                  previous:
+                    description: SessionComputeResources stores raises in canonical
+                      whole millicores or bytes.
+                    minProperties: 1
+                    properties:
+                      cpu:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cpu must be positive whole millicores up to 8 CPU
+                          rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                      memory:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: memory must be positive whole bytes up to 24Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('24Gi'))
+                      tmp:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: tmp must be positive whole bytes up to 64Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('64Gi'))
+                    type: object
+                required:
+                - at
+                - caller
+                - homeUID
+                - overrides
+                - previous
+                type: object
+                x-kubernetes-validations:
+                - message: recorded cpu must be an increase
+                  rule: '!has(self.previous.cpu) || (has(self.overrides.cpu) && quantity(self.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))'
+                - message: recorded memory must be an increase
+                  rule: '!has(self.previous.memory) || (has(self.overrides.memory)
+                    && quantity(self.overrides.memory).isGreaterThan(quantity(self.previous.memory)))'
+                - message: recorded tmp must be an increase
+                  rule: '!has(self.previous.tmp) || (has(self.overrides.tmp) && quantity(self.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))'
+                - message: a resource resize cannot move to a different HOME
+                  rule: self.homeUID == oldSelf.homeUID
+                - message: a resource resize must retain or increase cpu and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.cpu) ? (has(self.overrides.cpu)
+                    && (!has(oldSelf.overrides.cpu) || !quantity(oldSelf.overrides.cpu).isGreaterThan(quantity(self.previous.cpu))))
+                    : (has(self.overrides.cpu) == has(oldSelf.overrides.cpu) && (!has(self.overrides.cpu)
+                    || self.overrides.cpu == oldSelf.overrides.cpu)))'
+                - message: a resource resize must retain or increase memory and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.memory) ? (has(self.overrides.memory)
+                    && (!has(oldSelf.overrides.memory) || !quantity(oldSelf.overrides.memory).isGreaterThan(quantity(self.previous.memory))))
+                    : (has(self.overrides.memory) == has(oldSelf.overrides.memory)
+                    && (!has(self.overrides.memory) || self.overrides.memory == oldSelf.overrides.memory)))'
+                - message: a resource resize must retain or increase tmp and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.tmp) ? (has(self.overrides.tmp)
+                    && (!has(oldSelf.overrides.tmp) || !quantity(oldSelf.overrides.tmp).isGreaterThan(quantity(self.previous.tmp))))
+                    : (has(self.overrides.tmp) == has(oldSelf.overrides.tmp) && (!has(self.overrides.tmp)
+                    || self.overrides.tmp == oldSelf.overrides.tmp)))'
+              resources:
+                description: Resources holds the accepted resource choices for the
+                  session.
+                minProperties: 1
+                properties:
+                  cpu:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: cpu must be positive whole millicores up to 8 CPU
+                      rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                  home:
+                    description: |-
+                      Quantities with a binary suffix saturate at MaxInt64 when oversized.
+                      Every exact binary-suffixed value is an even integer below MaxInt64.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: home must be positive whole bytes in the storage range
+                      rule: 'self.matches(''^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$'')
+                        && (self.endsWith(''i'') ? quantity(self).isLessThan(quantity(''9223372036854775807''))
+                        : !quantity(self).isGreaterThan(quantity(''9223372036854775807'')))'
+                  memory:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: memory must be positive whole bytes up to 24Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('24Gi'))
+                  tmp:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: tmp must be positive whole bytes up to 64Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('64Gi'))
+                type: object
               restore:
                 description: |-
                   Restore is a rescue on the shared volume, <session>/<stamp> (D-67). On
@@ -621,16 +830,64 @@ spec:
                   rule: self == oldSelf
               size:
                 default: M
-                description: Size picks the requests and limits preset.
+                description: Size picks the initial requests and limits preset and
+                  HOME storage class.
                 enum:
                 - S
                 - M
                 - L
+                maxLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              sizeResize:
+                description: SizeResize records the latest accepted increase for the
+                  next regular pod.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  homeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  previous:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                  size:
+                    description: |-
+                      SizeClass is a preset for the pod's requests and limits (DESIGN-001 7.2). The
+                      numbers are template data in haynes-ops (D-04), not code.
+                    enum:
+                    - S
+                    - M
+                    - L
+                    maxLength: 1
+                    type: string
+                required:
+                - at
+                - caller
+                - homeUID
+                - previous
+                - size
+                type: object
+                x-kubernetes-validations:
+                - message: the next pod size may only increase
+                  rule: (self.previous == 'S' && self.size in ['M', 'L']) || (self.previous
+                    == 'M' && self.size == 'L')
               summon:
                 description: |-
                   Summon is the immutable snapshot copied from the CallerPolicy entry at
@@ -999,6 +1256,12 @@ spec:
                 && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher)
                 || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher)
                 && self.coordinatorInstructionPublisher == false)
+            - message: resources are immutable after create
+              rule: has(self.resources) == has(oldSelf.resources) && (!has(self.resources)
+                || self.resources == oldSelf.resources)
+            - message: resource choices require an ordinary private session
+              rule: '!has(self.resources) || (!has(self.caller) && !has(self.workspace)
+                && !has(self.projectCanary) && !has(self.privatePilot))'
           status:
             description: |-
               AgentSessionStatus is what the operator and agentd observed. Reconcile is
@@ -2208,6 +2471,640 @@ spec:
                   heartbeat with a usable Claude auth history snapshot.
                 format: date-time
                 type: string
+              codexRemoteStop:
+                description: |-
+                  CodexRemoteStop retains the current stop operation, including the original
+                  HOME binding after Complete.
+                properties:
+                  homeClaimName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  homeClaimUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  lastAttemptAt:
+                    format: date-time
+                    maxLength: 64
+                    type: string
+                  nodeName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  nodeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  operationID:
+                    maxLength: 36
+                    pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$
+                    type: string
+                  phase:
+                    description: CodexRemoteStopPhase is the durable phase of a refused-stop
+                      recovery.
+                    enum:
+                    - StopPending
+                    - RemovalCommitted
+                    - RecoveryRequired
+                    - RecoveryHold
+                    - Complete
+                    maxLength: 16
+                    type: string
+                  podRole:
+                    description: CodexRemoteStopPodRole identifies the original stop
+                      target.
+                    enum:
+                    - Executor
+                    - Hold
+                    maxLength: 8
+                    type: string
+                  podUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  receipt:
+                    description: |-
+                      CodexRemoteStopReceipt is the agent's report that it completed
+                      the stop for one operation, Session and pod.
+                    properties:
+                      operationID:
+                        maxLength: 36
+                        pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$
+                        type: string
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      sessionUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      version:
+                        enum:
+                        - 1
+                        type: integer
+                    required:
+                    - operationID
+                    - podUID
+                    - sessionUID
+                    - version
+                    type: object
+                  recoveryAck:
+                    description: |-
+                      CodexRemoteStopAck is a human exit assertion bound to one
+                      incident, operation and pod. The actor field does not confer authority.
+                    properties:
+                      actor:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      at:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      evidenceRef:
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      homeClaimUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      operationID:
+                        maxLength: 36
+                        pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$
+                        type: string
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      sessionUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      writerExit:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: writerExit must be true
+                          rule: self
+                    required:
+                    - actor
+                    - at
+                    - evidenceRef
+                    - homeClaimUID
+                    - nodeUID
+                    - operationID
+                    - podUID
+                    - sessionUID
+                    - writerExit
+                    type: object
+                  recoveryHoldAck:
+                    description: |-
+                      CodexRemoteStopAck is a human exit assertion bound to one
+                      incident, operation and pod. The actor field does not confer authority.
+                    properties:
+                      actor:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      at:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      evidenceRef:
+                        maxLength: 512
+                        minLength: 1
+                        type: string
+                      homeClaimUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      operationID:
+                        maxLength: 36
+                        pattern: ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$
+                        type: string
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      sessionUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      writerExit:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: writerExit must be true
+                          rule: self
+                    required:
+                    - actor
+                    - at
+                    - evidenceRef
+                    - homeClaimUID
+                    - nodeUID
+                    - operationID
+                    - podUID
+                    - sessionUID
+                    - writerExit
+                    type: object
+                  recoveryHoldNodeName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  recoveryHoldNodeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  recoveryHoldRemovalPending:
+                    description: |-
+                      RecoveryHoldRemovalPending orders ordinary deletion against writer
+                      admission for this exact, explicitly unadmitted hold. It does not
+                      establish writer exit or a rescue verdict.
+                    type: boolean
+                    x-kubernetes-validations:
+                    - message: a recovery hold removal decision must be true
+                      rule: self
+                  recoveryHoldRescueAttempted:
+                    type: boolean
+                  recoveryHoldTerminated:
+                    description: |-
+                      CodexRemoteStopTermination is the controller's bounded record
+                      of positive kubelet termination evidence for a bound pod.
+                    properties:
+                      allContainersTerminated:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: allContainersTerminated must be true
+                          rule: self
+                      leaseRenewedAt:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      leaseResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeReady:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: nodeReady must be true
+                          rule: self
+                      nodeResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      observedAt:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      podResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      version:
+                        enum:
+                        - 1
+                        type: integer
+                    required:
+                    - allContainersTerminated
+                    - leaseRenewedAt
+                    - leaseResourceVersion
+                    - nodeReady
+                    - nodeResourceVersion
+                    - nodeUID
+                    - observedAt
+                    - podResourceVersion
+                    - podUID
+                    - version
+                    type: object
+                  recoveryHoldUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  recoveryImageDigest:
+                    maxLength: 512
+                    minLength: 1
+                    pattern: ^(([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[a-fA-F0-9:]+\])(:[0-9]+)?/)?[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)*@sha256:[a-f0-9]{64}$
+                    type: string
+                  removalCommittedAt:
+                    format: date-time
+                    maxLength: 64
+                    type: string
+                  rescue:
+                    description: CodexRemoteStopRescue references a completed status.rescue.
+                    properties:
+                      generation:
+                        format: int64
+                        minimum: 1
+                        type: integer
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      result:
+                        enum:
+                        - Verified
+                        - CleanAndPushed
+                        - Failed
+                        maxLength: 14
+                        type: string
+                      stamp:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                    required:
+                    - generation
+                    - podUID
+                    - result
+                    - stamp
+                    type: object
+                  sessionUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  startedAt:
+                    format: date-time
+                    maxLength: 64
+                    type: string
+                  terminated:
+                    description: |-
+                      CodexRemoteStopTermination is the controller's bounded record
+                      of positive kubelet termination evidence for a bound pod.
+                    properties:
+                      allContainersTerminated:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: allContainersTerminated must be true
+                          rule: self
+                      leaseRenewedAt:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      leaseResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeReady:
+                        type: boolean
+                        x-kubernetes-validations:
+                        - message: nodeReady must be true
+                          rule: self
+                      nodeResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      nodeUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      observedAt:
+                        format: date-time
+                        maxLength: 64
+                        type: string
+                      podResourceVersion:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      podUID:
+                        maxLength: 128
+                        minLength: 1
+                        type: string
+                      version:
+                        enum:
+                        - 1
+                        type: integer
+                    required:
+                    - allContainersTerminated
+                    - leaseRenewedAt
+                    - leaseResourceVersion
+                    - nodeReady
+                    - nodeResourceVersion
+                    - nodeUID
+                    - observedAt
+                    - podResourceVersion
+                    - podUID
+                    - version
+                    type: object
+                  version:
+                    enum:
+                    - 1
+                    type: integer
+                required:
+                - homeClaimName
+                - homeClaimUID
+                - lastAttemptAt
+                - nodeName
+                - nodeUID
+                - operationID
+                - phase
+                - podRole
+                - podUID
+                - recoveryImageDigest
+                - sessionUID
+                - startedAt
+                - version
+                type: object
+                x-kubernetes-validations:
+                - message: Codex stop source binding is immutable
+                  rule: self.operationID != oldSelf.operationID || (self.sessionUID
+                    == oldSelf.sessionUID && self.podUID == oldSelf.podUID && self.podRole
+                    == oldSelf.podRole && self.homeClaimName == oldSelf.homeClaimName
+                    && self.homeClaimUID == oldSelf.homeClaimUID && self.nodeName
+                    == oldSelf.nodeName && self.nodeUID == oldSelf.nodeUID && self.recoveryImageDigest
+                    == oldSelf.recoveryImageDigest && self.startedAt == oldSelf.startedAt)
+                - message: a new Codex stop requires Complete, the same HOME and Session,
+                    and a different pod
+                  rule: self.operationID == oldSelf.operationID || (oldSelf.phase
+                    == 'Complete' && self.phase == 'StopPending' && self.sessionUID
+                    == oldSelf.sessionUID && self.homeClaimName == oldSelf.homeClaimName
+                    && self.homeClaimUID == oldSelf.homeClaimUID && self.podUID !=
+                    oldSelf.podUID)
+                - message: a new Codex stop cannot carry previous recovery evidence
+                  rule: self.operationID == oldSelf.operationID || !(has(self.terminated)
+                    || has(self.recoveryAck) || has(self.recoveryHoldUID) || has(self.recoveryHoldNodeName)
+                    || has(self.recoveryHoldNodeUID) || has(self.recoveryHoldRescueAttempted)
+                    || has(self.recoveryHoldAck) || has(self.recoveryHoldTerminated)
+                    || has(self.recoveryHoldRemovalPending))
+                - message: Codex stop lastAttemptAt cannot move backwards
+                  rule: self.operationID != oldSelf.operationID || self.lastAttemptAt
+                    >= oldSelf.lastAttemptAt
+                - message: completed Codex stop evidence is immutable
+                  rule: self.operationID != oldSelf.operationID || oldSelf.phase !=
+                    'Complete' || self == oldSelf
+                - message: committed Codex stop removal evidence cannot change
+                  rule: self.operationID != oldSelf.operationID || oldSelf.phase !=
+                    'RemovalCommitted' || self.phase == 'RecoveryRequired' || (self.phase
+                    in ['RemovalCommitted', 'Complete'] && self.receipt == oldSelf.receipt
+                    && self.rescue == oldSelf.rescue && self.removalCommittedAt ==
+                    oldSelf.removalCommittedAt)
+                - message: Codex stop RecoveryRequired may only stay in recovery or
+                    enter RecoveryHold
+                  rule: oldSelf.phase != 'RecoveryRequired' || self.phase in ['RecoveryRequired',
+                    'RecoveryHold']
+                - message: Codex stop RecoveryHold may only stay in recovery or commit
+                    removal
+                  rule: oldSelf.phase != 'RecoveryHold' || self.phase in ['RecoveryHold',
+                    'RecoveryRequired', 'RemovalCommitted']
+                - message: Codex stop Complete requires a prior removal decision
+                  rule: self.operationID != oldSelf.operationID || self.phase != 'Complete'
+                    || oldSelf.phase in ['RemovalCommitted', 'Complete']
+                - message: replacing a Codex recovery hold requires prior exit evidence
+                    or explicit non-admission
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldUID)
+                    || (has(self.recoveryHoldUID) && self.recoveryHoldUID == oldSelf.recoveryHoldUID)
+                    || (oldSelf.phase in ['RecoveryHold', 'RecoveryRequired'] && self.phase
+                    == 'RecoveryHold' && has(self.recoveryHoldRescueAttempted) &&
+                    !self.recoveryHoldRescueAttempted && ((has(oldSelf.recoveryHoldRescueAttempted)
+                    && !oldSelf.recoveryHoldRescueAttempted) || has(oldSelf.recoveryHoldAck)
+                    || has(oldSelf.recoveryHoldTerminated)))
+                - message: Codex recovery hold node binding is immutable for this
+                    pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldUID)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || ((!has(oldSelf.recoveryHoldNodeName) || (has(self.recoveryHoldNodeName)
+                    && self.recoveryHoldNodeName == oldSelf.recoveryHoldNodeName))
+                    && (!has(oldSelf.recoveryHoldNodeUID) || (has(self.recoveryHoldNodeUID)
+                    && self.recoveryHoldNodeUID == oldSelf.recoveryHoldNodeUID)))
+                - message: Codex recovery hold rescue admission cannot be undone for
+                    this pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldUID)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || !has(oldSelf.recoveryHoldRescueAttempted) || !oldSelf.recoveryHoldRescueAttempted
+                    || (has(self.recoveryHoldRescueAttempted) && self.recoveryHoldRescueAttempted)
+                - message: Codex recovery hold termination evidence must be retained
+                    for this pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldTerminated)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || (has(self.recoveryHoldTerminated) && self.recoveryHoldTerminated
+                    == oldSelf.recoveryHoldTerminated)
+                - message: Codex recovery hold acknowledgement must be retained for
+                    this pod
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryHoldAck)
+                    || !has(self.recoveryHoldUID) || self.recoveryHoldUID != oldSelf.recoveryHoldUID
+                    || (has(self.recoveryHoldAck) && self.recoveryHoldAck == oldSelf.recoveryHoldAck)
+                - message: original Codex stop termination evidence must be retained
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.terminated)
+                    || (has(self.terminated) && self.terminated == oldSelf.terminated)
+                - message: original Codex stop acknowledgement must be retained
+                  rule: self.operationID != oldSelf.operationID || !has(oldSelf.recoveryAck)
+                    || (has(self.recoveryAck) && self.recoveryAck == oldSelf.recoveryAck)
+                - message: Codex stop removal evidence requires a complete removal
+                    decision
+                  rule: 'self.phase in [''RemovalCommitted'', ''Complete''] ? (has(self.receipt)
+                    && has(self.rescue) && has(self.removalCommittedAt)) : (!has(self.receipt)
+                    && !has(self.rescue) && !has(self.removalCommittedAt))'
+                - message: Codex stop receipt must match the operation and its target
+                  rule: '!has(self.receipt) || (self.receipt.operationID == self.operationID
+                    && self.receipt.sessionUID == self.sessionUID && (self.receipt.podUID
+                    == self.podUID || (has(self.recoveryHoldUID) && self.receipt.podUID
+                    == self.recoveryHoldUID)))'
+                - message: Codex stop rescue must match the receipt pod
+                  rule: '!has(self.rescue) || (has(self.receipt) && self.rescue.podUID
+                    == self.receipt.podUID)'
+                - message: Codex stop recovery requires a successful rescue in the
+                    recovery hold
+                  rule: '!(self.phase in [''RemovalCommitted'', ''Complete'']) ||
+                    !((has(self.terminated) || has(self.recoveryAck)) || has(self.recoveryHoldUID))
+                    || (has(self.receipt) && (has(self.recoveryHoldUID) && self.receipt.podUID
+                    == self.recoveryHoldUID) && has(self.rescue) && self.rescue.result
+                    in [''Verified'', ''CleanAndPushed''] && (has(self.terminated)
+                    || has(self.recoveryAck)) && has(self.recoveryHoldRescueAttempted)
+                    && self.recoveryHoldRescueAttempted)'
+                - message: Codex stop RecoveryHold requires source exit evidence and
+                    an explicit rescue admission decision
+                  rule: self.phase != 'RecoveryHold' || ((has(self.terminated) ||
+                    has(self.recoveryAck)) && has(self.recoveryHoldRescueAttempted))
+                - message: Codex stop recovery hold must differ from the original
+                    pod
+                  rule: '!has(self.recoveryHoldUID) || self.recoveryHoldUID != self.podUID'
+                - message: Codex stop recovery hold rescue requires the hold pod and
+                    node bindings
+                  rule: '!has(self.recoveryHoldRescueAttempted) || !self.recoveryHoldRescueAttempted
+                    || (has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID)
+                    && has(self.recoveryHoldNodeName))'
+                - message: ordinary Codex recovery hold removal requires an exact
+                    hold with explicit non-admission
+                  rule: '!has(self.recoveryHoldRemovalPending) || (self.phase == ''RecoveryHold''
+                    && has(self.recoveryHoldUID) && has(self.recoveryHoldNodeUID)
+                    && has(self.recoveryHoldNodeName) && has(self.recoveryHoldRescueAttempted)
+                    && !self.recoveryHoldRescueAttempted && !has(self.recoveryHoldTerminated)
+                    && !has(self.recoveryHoldAck))'
+                - message: Codex recovery hold removal must stay recorded for the
+                    bound pod
+                  rule: '!has(oldSelf.recoveryHoldRemovalPending) || self.operationID
+                    != oldSelf.operationID || !has(self.recoveryHoldUID) || self.recoveryHoldUID
+                    != oldSelf.recoveryHoldUID || has(self.recoveryHoldRemovalPending)'
+                - message: Codex recovery hold removal requires a previously bound
+                    pod
+                  rule: '!has(self.recoveryHoldRemovalPending) || (has(oldSelf.recoveryHoldUID)
+                    && self.recoveryHoldUID == oldSelf.recoveryHoldUID)'
+                - message: Codex stop termination evidence must match the original
+                    pod and node
+                  rule: '!has(self.terminated) || (self.terminated.podUID == self.podUID
+                    && self.terminated.nodeUID == self.nodeUID)'
+                - message: Codex stop hold termination evidence must match the recovery
+                    hold pod and node
+                  rule: '!has(self.recoveryHoldTerminated) || (has(self.recoveryHoldUID)
+                    && has(self.recoveryHoldNodeUID) && self.recoveryHoldTerminated.podUID
+                    == self.recoveryHoldUID && self.recoveryHoldTerminated.nodeUID
+                    == self.recoveryHoldNodeUID)'
+                - message: Codex stop acknowledgement must match the original pod
+                    and node
+                  rule: '!has(self.recoveryAck) || (self.recoveryAck.podUID == self.podUID
+                    && self.recoveryAck.nodeUID == self.nodeUID)'
+                - message: Codex stop hold acknowledgement must match the recovery
+                    hold pod and node
+                  rule: '!has(self.recoveryHoldAck) || (has(self.recoveryHoldUID)
+                    && has(self.recoveryHoldNodeUID) && self.recoveryHoldAck.podUID
+                    == self.recoveryHoldUID && self.recoveryHoldAck.nodeUID == self.recoveryHoldNodeUID)'
+                - message: Codex stop acknowledgement must match the operation, Session
+                    and HOME
+                  rule: '!has(self.recoveryAck) || (self.recoveryAck.operationID ==
+                    self.operationID && self.recoveryAck.sessionUID == self.sessionUID
+                    && self.recoveryAck.homeClaimUID == self.homeClaimUID)'
+                - message: Codex stop hold acknowledgement must match the operation,
+                    Session and HOME
+                  rule: '!has(self.recoveryHoldAck) || (self.recoveryHoldAck.operationID
+                    == self.operationID && self.recoveryHoldAck.sessionUID == self.sessionUID
+                    && self.recoveryHoldAck.homeClaimUID == self.homeClaimUID)'
+              codexRemoteStopCapability:
+                description: |-
+                  CodexRemoteStopCapability binds the confirmed recovery protocol and
+                  pullable image digest to a pod and its original HOME.
+                properties:
+                  agentVersion:
+                    maxLength: 64
+                    minLength: 1
+                    pattern: ^[!-~]+$
+                    type: string
+                  containerRestartCount:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  homeClaimName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  homeClaimUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  imageDigest:
+                    maxLength: 512
+                    minLength: 1
+                    pattern: ^(([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*|\[[a-fA-F0-9:]+\])(:[0-9]+)?/)?[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*(/[a-z0-9]+(([._]|__|-+)[a-z0-9]+)*)*@sha256:[a-f0-9]{64}$
+                    type: string
+                  imageID:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  nodeName:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  nodeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  podUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  sessionUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  verifiedAt:
+                    format: date-time
+                    maxLength: 64
+                    type: string
+                  version:
+                    enum:
+                    - 1
+                    type: integer
+                required:
+                - agentVersion
+                - containerRestartCount
+                - homeClaimName
+                - homeClaimUID
+                - imageDigest
+                - imageID
+                - nodeName
+                - nodeUID
+                - podUID
+                - sessionUID
+                - verifiedAt
+                - version
+                type: object
+                x-kubernetes-validations:
+                - message: Codex stop capability is immutable for this pod
+                  rule: self.podUID != oldSelf.podUID || self == oldSelf
+                - message: Codex stop capability replacement must keep the same Session
+                    and HOME
+                  rule: self.sessionUID == oldSelf.sessionUID && self.homeClaimName
+                    == oldSelf.homeClaimName && self.homeClaimUID == oldSelf.homeClaimUID
               conditions:
                 description: Conditions are the standard conditions.
                 items:
@@ -2791,6 +3688,7 @@ spec:
                 - Suspended
                 - Archived
                 - Failed
+                maxLength: 9
                 type: string
               podName:
                 description: PodName is the session's pod. It equals the session's
@@ -3657,6 +4555,7 @@ spec:
                     description: |-
                       PodUID is the pod the rescue ran in. A suspend deletes that pod, and no
                       other, on this record.
+                    maxLength: 128
                     type: string
                   preservationKind:
                     description: PreservationKind records the distinct shared preparation
@@ -3739,6 +4638,7 @@ spec:
                     description: |-
                       Stamp is the rescue's stamp (UTC YYYYMMDD-HHMM); At is when the operator
                       recorded it.
+                    maxLength: 128
                     type: string
                   superseded:
                     description: |-
@@ -4800,6 +5700,18 @@ spec:
                 && size(self.coordinatorInstructions) >= size(oldSelf.coordinatorInstructions)
                 && oldSelf.coordinatorInstructions.all(old, self.coordinatorInstructions.exists(cur,
                 cur.key == old.key)))'
+            - message: a consistent committed Codex stop removal cannot return to
+                recovery
+              rule: '!has(oldSelf.codexRemoteStop) || !has(self.codexRemoteStop) ||
+                oldSelf.codexRemoteStop.phase != ''RemovalCommitted'' || self.codexRemoteStop.phase
+                != ''RecoveryRequired'' || !has(oldSelf.rescue) || !has(oldSelf.rescue.at)
+                || !has(oldSelf.rescue.podUID) || !has(oldSelf.rescue.generation)
+                || !has(oldSelf.rescue.stamp) || !has(oldSelf.rescue.result) || (has(oldSelf.rescue.superseded)
+                && oldSelf.rescue.superseded) || oldSelf.rescue.podUID != oldSelf.codexRemoteStop.rescue.podUID
+                || oldSelf.rescue.generation != oldSelf.codexRemoteStop.rescue.generation
+                || oldSelf.rescue.stamp != oldSelf.codexRemoteStop.rescue.stamp ||
+                oldSelf.rescue.result != oldSelf.codexRemoteStop.rescue.result ||
+                oldSelf.rescue.at != oldSelf.codexRemoteStop.removalCommittedAt'
         required:
         - spec
         type: object
@@ -4835,6 +5747,100 @@ spec:
           rule: '!has(oldSelf.status) || !has(oldSelf.status.agent) || !has(oldSelf.status.agent.start)
             || (has(self.status) && has(self.status.agent) && has(self.status.agent.start)
             && self.status.agent.start == oldSelf.status.agent.start)'
+        - message: the first Codex stop record must be StopPending
+          rule: '!has(self.status) || !has(self.status.codexRemoteStop) || (has(oldSelf.status)
+            && has(oldSelf.status.codexRemoteStop)) || self.status.codexRemoteStop.phase
+            == ''StopPending'''
+        - message: Codex stop evidence cannot be removed
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent
+            != ''codex'' || oldSelf.spec.mode != ''remote'' || has(oldSelf.spec.workspace)
+            || !has(self.status) || has(self.status.codexRemoteStop)'
+        - message: Codex stop capability cannot be removed
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
+            || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
+            || has(oldSelf.spec.workspace) || !has(self.status) || has(self.status.codexRemoteStopCapability)'
+        - message: Codex stop evidence cannot be erased with status
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStop) || oldSelf.spec.agent
+            != ''codex'' || oldSelf.spec.mode != ''remote'' || has(oldSelf.spec.workspace)
+            || has(self.status)'
+        - message: Codex stop capability cannot be erased with status
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.codexRemoteStopCapability)
+            || oldSelf.spec.agent != ''codex'' || oldSelf.spec.mode != ''remote''
+            || has(oldSelf.spec.workspace) || has(self.status)'
+        - message: a recorded size resize cannot be cleared or moved to a different
+            HOME
+          rule: '!has(oldSelf.spec.sizeResize) || (has(self.spec.sizeResize) && self.spec.sizeResize.homeUID
+            == oldSelf.spec.sizeResize.homeUID)'
+        - message: the HOME identity recorded by a HOME resize cannot change
+          rule: '!has(oldSelf.spec.homeResize) || (has(self.spec.homeResize) && self.spec.homeResize.claimUID
+            == oldSelf.spec.homeResize.claimUID)'
+        - message: size and HOME resize records must refer to the same HOME
+          rule: '!has(self.spec.sizeResize) || !has(self.spec.homeResize) || self.spec.sizeResize.homeUID
+            == self.spec.homeResize.claimUID'
+        - message: the next pod size may only increase on a suspended session with
+            no pod
+          rule: '!has(self.spec.sizeResize) || (has(oldSelf.spec.sizeResize) && self.spec.sizeResize
+            == oldSelf.spec.sizeResize) || (has(oldSelf.status) && has(oldSelf.status.phase)
+            && oldSelf.status.phase == ''Suspended'' && has(self.status) && has(self.status.phase)
+            && self.status.phase == ''Suspended'' && !has(oldSelf.status.podName)
+            && !has(self.status.podName) && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt)
+            && has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == ''Suspended''
+            && has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot) && self.spec.sizeResize.previous == (has(oldSelf.spec.sizeResize)
+            ? oldSelf.spec.sizeResize.size : (has(oldSelf.spec.size) ? oldSelf.spec.size
+            : ''M'')))'
+        - message: a pending HOME resize requires a suspended session with no pod
+          rule: '!has(self.spec.homeResize) || self.spec.homeResize.state != ''Pending''
+            || (has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && has(self.status) && has(self.status.phase) && self.status.phase ==
+            ''Suspended'' && !has(self.status.podName) && !has(self.status.archivedAt)
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot))'
+        - message: a pending HOME resize request cannot be replaced
+          rule: '!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state !=
+            ''Pending'' || (has(self.spec.homeResize) && self.spec.homeResize.claimUID
+            == oldSelf.spec.homeResize.claimUID && self.spec.homeResize.previous ==
+            oldSelf.spec.homeResize.previous && self.spec.homeResize.storage == oldSelf.spec.homeResize.storage
+            && self.spec.homeResize.caller == oldSelf.spec.homeResize.caller && self.spec.homeResize.at
+            == oldSelf.spec.homeResize.at)'
+        - message: resize records require an existing session
+          rule: (!has(self.spec.sizeResize) && !has(self.spec.homeResize)) || has(self.status)
+        - message: a HOME resize starts Pending before its result is recorded
+          rule: '!has(self.spec.homeResize) || self.spec.homeResize.state == ''Pending''
+            || (has(oldSelf.spec.homeResize) && (oldSelf.spec.homeResize.state ==
+            ''Pending'' || self.spec.homeResize == oldSelf.spec.homeResize))'
+        - message: resource resize records require an existing session
+          optionalOldSelf: true
+          rule: '!has(self.spec.resourceResize) || oldSelf.hasValue()'
+        - message: a resource resize cannot be cleared
+          rule: '!has(oldSelf.spec.resourceResize) || has(self.spec.resourceResize)'
+        - message: resource and size resize records must refer to the same HOME
+          rule: '!has(self.spec.resourceResize) || !has(self.spec.sizeResize) || self.spec.resourceResize.homeUID
+            == self.spec.sizeResize.homeUID'
+        - message: resource and accepted HOME resize records must refer to the same
+            HOME
+          rule: '!has(self.spec.resourceResize) || !has(self.spec.homeResize) || self.spec.homeResize.state
+            == ''Refused'' || self.spec.resourceResize.homeUID == self.spec.homeResize.claimUID'
+        - message: resources may only increase on a suspended session with no pod
+            or pending HOME resize
+          rule: '!has(self.spec.resourceResize) || (has(oldSelf.spec.resourceResize)
+            && self.spec.resourceResize == oldSelf.spec.resourceResize) || (has(oldSelf.status)
+            && has(oldSelf.status.phase) && oldSelf.status.phase == ''Suspended''
+            && has(self.status) && has(self.status.phase) && self.status.phase ==
+            ''Suspended'' && !has(oldSelf.status.podName) && !has(self.status.podName)
+            && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) &&
+            has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == ''Suspended''
+            && has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot) && (!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state
+            != ''Pending'') && (!has(self.spec.homeResize) || self.spec.homeResize.state
+            != ''Pending''))'
+        - message: the first resource resize must record every increase
+          rule: '!has(self.spec.resourceResize) || has(oldSelf.spec.resourceResize)
+            || (has(self.spec.resourceResize.previous.cpu) == has(self.spec.resourceResize.overrides.cpu)
+            && has(self.spec.resourceResize.previous.memory) == has(self.spec.resourceResize.overrides.memory)
+            && has(self.spec.resourceResize.previous.tmp) == has(self.spec.resourceResize.overrides.tmp))'
     served: true
     storage: true
     subresources:

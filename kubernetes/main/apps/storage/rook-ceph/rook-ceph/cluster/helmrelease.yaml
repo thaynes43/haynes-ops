@@ -109,6 +109,25 @@ spec:
               - op: replace
                 path: /spec/groups/6/rules/4/expr
                 value: predict_linear(node_filesystem_free_bytes{device=~"/.*", role!="nas"}[2d], 3600 * 24 * 5) * on(cluster, instance) group_left(nodename) node_uname_info < 0
+          # The 60s range matches the for-duration so one reading cannot fire alone.
+          # An exported 0 clears the condition on the next evaluation.
+          # Re-verify on a Rook chart bump: select prometheus-ceph-rules as JSON
+          # from the chart render before post-rendering, then run
+          #   jq '.spec.groups[12].rules[0] | {alert, expr}'
+          # Expect CephDaemonCrash and ceph_health_detail{name="RECENT_CRASH"} == 1.
+          - target:
+              kind: PrometheusRule
+              name: prometheus-ceph-rules
+            patch: |
+              - op: test
+                path: /spec/groups/12/rules/0/alert
+                value: CephDaemonCrash
+              - op: test
+                path: /spec/groups/12/rules/0/expr
+                value: ceph_health_detail{name="RECENT_CRASH"} == 1
+              - op: replace
+                path: /spec/groups/12/rules/0/expr
+                value: last_over_time(ceph_health_detail{name="RECENT_CRASH"}[60s]) == 1
   dependsOn:
     - name: rook-ceph-operator
       namespace: rook-ceph

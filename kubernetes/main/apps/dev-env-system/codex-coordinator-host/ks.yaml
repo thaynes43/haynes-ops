@@ -1,0 +1,43 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+# Tom's named workbench Codex coordinator host (OpenProject #858, DESIGN-067 section 4;
+# Tom approved "Launch now with recovery off" via Meatball, OP858 comment 12035,
+# 2026-12-13). One Codex remote host on the `workbench` profile, allowed by the operator's
+# --codex-workbench-hosts and kept out of host selection by --codex-host-hands-off
+# (../operator/app/helmrelease.yaml). Flux creates it once and never changes or deletes it,
+# exactly like ../coordinator-session:
+#   - the AgentSession carries `kustomize.toolkit.fluxcd.io/ssa: IfNotPresent` and
+#     `.../prune: disabled`; `prune: false` and `deletionPolicy: Orphan` here.
+# Recovery is OFF for this host: it is NOT in --codex-remote-stop-hosts, so it stops through
+# today's legacy path like every other Codex host. Until OP877's recovery is installed and the
+# host is named there, nobody deliberately suspends or restarts it (OP858 12033, 12035).
+#
+# To end the host, in this order: (1) suspend it through the supported lifecycle route and
+# check the rescue; (2) take this app out of git (remove `./codex-coordinator-host/ks.yaml`
+# from ../kustomization.yaml), or `flux suspend kustomization dev-env-codex-coordinator-host
+# -n dev-env-system`; (3) only then reap. While this app is applied, IfNotPresent would create
+# a new, empty session of the same name on the next reconcile after a reap. (4) Remove the
+# name from --codex-workbench-hosts after its pod has stopped, and keep the hands-off entry
+# while its HOME is retained.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-codex-coordinator-host
+  namespace: dev-env-system
+spec:
+  dependsOn:
+    - name: dev-env-crds
+    - name: dev-env-templates
+    - name: dev-env-operator
+  path: ./kubernetes/main/apps/dev-env-system/codex-coordinator-host/app
+  prune: false
+  deletionPolicy: Orphan
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: false
+  interval: 30m
+  retryInterval: 5m
+  timeout: 5m
+  # NO commonMetadata: it would add labels to the AgentSession.

@@ -33,8 +33,8 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
           helm pull oci://ghcr.io/bjw-s-labs/helm/app-template --version 5.3.0 --destination "$RUNNER_TEMP"
-          curl --fail --silent --show-error --location https://github.com/kyverno/kyverno/releases/download/v1.19.2/kyverno-cli_v1.19.2_linux_x86_64.tar.gz -o "$RUNNER_TEMP/kyverno.tar.gz"
-          echo "357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a  $RUNNER_TEMP/kyverno.tar.gz" | sha256sum --check
+          curl --fail --silent --show-error --location https://github.com/kyverno/kyverno/releases/download/v1.20.0/kyverno-cli_v1.20.0_linux_x86_64.tar.gz -o "$RUNNER_TEMP/kyverno.tar.gz"
+          echo "06b8f3ca7b5626473be8fb4d343ad54ab84e317142766f72420e7d44b80942e2  $RUNNER_TEMP/kyverno.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/kyverno.tar.gz" -C "$RUNNER_TEMP" kyverno
       - name: Verify script binding and actual admission decisions offline
         env:

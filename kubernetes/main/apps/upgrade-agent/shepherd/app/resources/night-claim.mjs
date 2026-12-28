@@ -280,6 +280,62 @@ export function updateClaim({ sig, pr, laneState, note = '', now, deps }) {
   return w.ok ? { ok: true, rv: w.rv } : { ok: false, why: `refused: ${w.detail}` };
 }
 
+// Re-read the coordination state before a revert write. A triage claim under an
+// older signature still owns the regression if it names one of the same targets.
+export function revertClaimRefusal(read, rec, claim, now) {
+  const entries = Object.values(read?.cm?.data || {}).map(parse);
+  const ids = targetIds(entries.flatMap(e => Array.isArray(e?.ids) ? e.ids : []), rec);
+  const other = claimStatus(read, '', { pr: rec.pr, mine: ids, now });
+  if (other.state !== 'free') return { holder: other.holder ?? null, why: other.why };
+  if (!claim) return null;
+  const current = claimStatus(read, claim.sig, { pr: rec.pr, mine: ids, now });
+  if (current.state === 'free' && claim.outcome === 'not-in-set') return null;
+  if (current.state === 'lane-ours' && ACTING.includes(current.entry.lane_state) && Number(current.entry.until) * 1000 > now &&
+    claim.outcome === 'claimed') return null;
+  return { holder: current.holder ?? claim.holder, why: current.why || 'the lane has no active claim on the regression' };
+}
+
+// An ordinary pilot needs a usable backend before it acquires any recovery debt.
+// Leave the existing owed-work claim semantics independent of this preflight.
+export function pilotClaimRefusal(read, rec, signature, now, run) {
+  if (!signature?.ok || signature.pods !== 'ok') return 'the rollback coordination signature is unreadable';
+  const data = read?.cm?.data ?? {};
+  if (!read || typeof data !== 'object' || Array.isArray(data) || Object.values(data).some(value => {
+    const e = parse(value);
+    return !e || typeof e !== 'object' || Array.isArray(e);
+  })) return 'the rollback claim backend is unreadable';
+  const conflict = revertClaimRefusal(read, rec, null, now);
+  if (conflict) return `the rollback claim is unavailable: ${conflict.why}`;
+  const mine = targetIds(signature.ids, rec);
+  if (signature.sig && mine.length) {
+    const current = claimStatus(read, signature.sig, { pr: rec.pr, mine, now });
+    if (current.state !== 'free') return 'the rollback signature already has a claim';
+  }
+  for (const args of [['create', 'configmaps'], ['update', `configmaps/${STATE.name}`]]) {
+    const permitted = run('kubectl', ['auth', 'can-i', ...args, '-n', STATE.namespace], { allowFail: true, timeoutMs: 10000 });
+    if (permitted?.trim() !== 'yes') return 'the lane cannot prove it can write the rollback claim';
+  }
+  return null;
+}
+
+export function syncRevertClaims(items, now, deps) {
+  const desired = new Map([...items.values()].flatMap(({ item }) => {
+    const rollback = item.rollback;
+    if (!rollback) return [];
+    const state = rollback.recovery === 'verified' ? 'reverted' : rollback.recovery === 'failed' ? 'revert-failed'
+      : ['reverting', 'reverted_unverified'].includes(item.state) ? 'reverting' : null;
+    return state ? [[String(rollback.pr), state]] : [];
+  }));
+  if (!desired.size) return [];
+  const read = deps.read();
+  if (!read) return [{ ok: false, why: 'the rollback claims could not be read' }];
+  return Object.entries(read.cm?.data || {}).flatMap(([sig, raw]) => {
+    const entry = parse(raw), laneState = desired.get(String(entry?.pr));
+    if (!laneState || entry.holder !== 'lane' || !ACTING.includes(entry.lane_state) || entry.lane_state === laneState) return [];
+    return [{ pr: entry.pr, lane_state: laneState, ...updateClaim({ sig, pr: entry.pr, laneState, now, deps }) }];
+  });
+}
+
 // The tick's wiring: the deps of claimStep over the real runner and spawn sites.
 export function liveDeps({ run, env, now, prom, work, clock = Date.now, startedAt = now, spawn = spawnSync, lib = process.env.COORD_LIB || DEFAULT_LIB }) {
   const budget = claimBudget({ work, clock, startedAt });

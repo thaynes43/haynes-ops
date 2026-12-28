@@ -167,19 +167,125 @@ const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn
   const kz = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/kustomization.yaml'), 'utf8');
   ok(/\n\s+- resources\/night-verify\.mjs\n/.test(kz), 'the scripts ConfigMap (upgrade-shepherd-scripts) carries night-verify.mjs');
   const night = strip(readFileSync(join(RES, 'run-night.mjs'), 'utf8'));
-  ok((night.match(/V\.verifyPhase\(/g) || []).length === 1 && night.indexOf('V.verifyPhase(') > night.indexOf('M.laneMergeStep(') && night.indexOf('V.verifyPhase(') < night.indexOf('H.historyPhase('), 'run-night.mjs: one verify phase, after the merge step and before the history');
-  // story 554: the verifier's records reach the claims step and the morning summary (both read
-  // only in practice), never the history
-  const recUses = night.split('\n').filter(l => /ver\.records/.test(l));
-  ok(/verifyEvents: ver\.events \|\| \[\]/.test(night) && recUses.length === 2 && /Object\.values\(ver\.records \|\| \{\}\)\.filter\(r => r\?\.verdict === 'failed'/.test(recUses[0]) && /const verifyItems = ver\.records \?\?/.test(recUses[1])
-    && !/historyPhase\(\{[^}]*ver\.records/.test(night), 'run-night.mjs: hands the history only the phase\'s events (never practice records); the records go only to the claims step and the morning summary (story 554)', recUses.join(' | ').slice(0, 300));
+  const ordinaryMerge = night.indexOf(': activity.merge({ mode: MODE');
+  ok((night.match(/V\.verifyPhase\(/g) || []).length === 1 && night.indexOf('V.verifyPhase(') < night.indexOf('rollback = revertPhase(')
+    && ordinaryMerge > night.indexOf('rollback = revertPhase(') && ordinaryMerge < night.indexOf('H.historyPhase('),
+  'run-night.mjs: one verify phase, then revert work, then ordinary selection, then history');
+  ok(/const planned = MODE === 'live' \? \[\.\.\.\(ver\.events \|\| \[\]\), \.\.\.revertEvents\] : \[\]/.test(night)
+    && /const verifyEvents = planned\.filter\(/.test(night) && /H\.historyPhase\(\{[^}]*verifyEvents,/.test(night)
+    && !/historyPhase\(\{[^}]*ver\.records/.test(night), 'run-night.mjs: sends only live verifier and revert events to history');
   ok(/await import\('\.\/night-verify\.mjs'\)/.test(night) && /catch \(e\) \{ ver = \{ summary: \{ error:/.test(night), 'run-night.mjs: loads the verifier inside a guarded step; a failure is recorded, not thrown');
-  ok(/if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ writeLaneState\(verifyManifest\([^;]*VERIFY_MANAGER\); \}\s*catch \(e\) \{ log\(/.test(night) && !/stateManifest\(\{[^)]*verify/.test(night), 'run-night.mjs (L3): the memory is written only under its own manager, never in the tick\'s apply or its error record');
+  ok(/if \(ver\.memory && !ver\.summary\.error\) \{\s*try \{ verifyOK = writeLaneState\(verifyManifest\([^;]*VERIFY_MANAGER\)\.ok; \}\s*catch \(e\) \{ verifyOK = false; log\(/.test(night)
+    && !/stateManifest\(\{[^)]*verify/.test(night), 'run-night.mjs (L3): the memory is written only under its own manager, never in the tick\'s apply or its error record');
   const hist = strip(readFileSync(join(RES, 'upgrade-history.mjs'), 'utf8'));
   ok(/s\.item\.attempts\.at\(-1\)\?\.actor\?\.kind !== 'lane'/.test(hist), 'upgrade-history.mjs: refuses a verifier event unless the lane made the item\'s current attempt');
 }
 
+// OP753: run the real verifier through the same apply, image, rollout and soak
+// checks with the old version expected and the revert squash as its revision.
+{
+  const pr = 4870, revertSha = '9'.repeat(40), cfg = { write_history_events: true };
+  const doc = V.docOf(views([pr]), { repo: REPO, rules, at: iso(T1), actor: { kind: 'lane', login: null } });
+  const candidate = V.candidatesOf(doc, { practice: false }).list[0];
+  const d = doc.items[candidate.id], from = d.from;
+  const base = { item_id: candidate.id, at: iso(T1 - 60000), actor: { kind: 'lane' }, recorded_by: 'lane',
+    attempt: candidate.attempt, carrier: { repo: REPO, pr }, reason: 'isolated recovery fixture' };
+  const recoveryDoc = planWith(doc, [
+    H.makeEvent({ ...base, type: 'verification-failed', from: 'merged_unverified', to: 'failed', class: 'wrong-image' }),
+    H.makeEvent({ ...base, type: 'revert-opened', from: 'failed', to: 'reverting', evidence: { revert_pr: 6000 } }),
+    H.makeEvent({ ...base, type: 'revert-merged', from: 'reverting', to: 'reverted_unverified',
+      evidence: { revert_pr: 6000, revert_commit: revertSha } }),
+  ], iso(T1)).doc;
+  const w = world();
+  const revision = `main@sha1:${revertSha}`;
+  w.source.status.artifact.revision = revision;
+  w.extraCommits = [{ sha: revertSha, at: base.at, subject: 'revert', pr: 6000,
+    files: fx.range.commits.find(c => c.pr === pr).files }];
+  for (const k of w.ks.items) { k.status.lastAppliedRevision = revision; k.status.lastAttemptedRevision = revision; }
+  const wrong = structuredClone(w);
+  for (const pod of podsIn(w, 'ai', 'piper-')) {
+    for (const c of [...(pod.spec.containers || []), ...(pod.status.containerStatuses || [])]) {
+      if (typeof c.image === 'string') c.image = c.image.replace(d.to, from);
+    }
+  }
+  const q = await twice(w, { prs: [pr], doc: recoveryDoc, cfg });
+  const recovered = q.b.rec(pr);
+  ok(q.a.events.length === 0 && factOf(q.a.rec(pr), 'stable').result === 'waiting' &&
+    q.b.events[0]?.type === 'recovery-verified' && q.b.events[0]?.evidence.revert_commit === revertSha &&
+    recovered.to === from && /2\.5\.2/.test(factOf(recovered, 'image').detail),
+  'OP753 recovery uses the revert revision, previous image and a fresh stable soak', JSON.stringify(recovered));
+  const wrongRecovery = (await twice(wrong, { prs: [pr], doc: recoveryDoc, cfg })).b;
+  ok(!wrongRecovery.events.some(e => e.type === 'recovery-verified') && factOf(wrongRecovery.rec(pr), 'image').result !== 'pass',
+    'OP753 recovery cannot pass while the newer image remains installed', wrongRecovery.rec(pr)?.why);
+}
+
 // ── 2. the real night of 2026-11-13 ──────────────────────────────────────────────
+// OP1236 uses a synthetic pinned image and a durable pilot witness on the
+// existing single-Deployment fixture. This does not nominate the recorded PR.
+{
+  const pr = 4869, cfg = { write_history_events: true };
+  const doc = V.docOf(views([pr]), { repo: REPO, rules, at: iso(T1), actor: { kind: 'lane', login: null } });
+  const c = V.candidatesOf(doc, { practice: false }).list[0];
+  const w = world(), ns = 'media', name = 'seerr', uid = 'fixture-deployment';
+  const leafInventory = ksOf(w, 'media/seerr').status.inventory;
+  leafInventory.entries = leafInventory.entries.filter(e => /_(ConfigMap|HelmRelease)$/.test(e.id));
+  const pod = podsIn(w, ns, `${name}-`)[0];
+  const { repo } = V.parseImage(pod.spec.containers[0].image);
+  const from = { tag: c.from, digest: `sha256:${'b'.repeat(64)}` }, to = { tag: c.to, digest: `sha256:${'a'.repeat(64)}` };
+  pod.spec.containers[0].image = `${repo}:${to.tag}@${to.digest}`;
+  pod.status.containerStatuses[0].imageID = `${repo}@${to.digest}`;
+  const deployment = w.controllers.deployments.items.find(o => o.metadata.namespace === ns && o.metadata.name === name);
+  deployment.metadata.uid = uid;
+  const head = '3'.repeat(40), at = c.merged_at;
+  doc.items[c.id].pilot = { pr, head, ks: `${ns}/${name}`, workload: { ns, name, uid }, image: { repo, from, to },
+    app: { name, key: `internal_${name}`, sample_at: Date.parse(at) - 30e3 } };
+  doc.meta.pilot = { pr, head, item: c.id, file: views([pr])[0].files[0].path, at, deadline: iso(Date.parse(at) + 420e3), state: 'merged', sha: c.merge_commit };
+  const options = { prs: [pr], doc, cfg };
+  const first = await tick(w, options);
+  const pass = await tick(w, { ...options, now: T2, prev: first.memory });
+  ok(first.events.length === 0 && factOf(first.rec(pr), 'app-check').result === 'unreadable' &&
+    factOf(first.rec(pr), 'stable').result === 'waiting', 'pilot requires both a post-rollout app sample and a separate stable observation', first.rec(pr)?.why);
+  ok(pass.rec(pr)?.verdict === 'verified' && pass.events.some(e => e.type === 'verified') &&
+    ['source', 'applied', 'pilot-image', 'rollout', 'stable', 'app-check'].every(f => factOf(pass.rec(pr), f).result === 'pass'),
+  'pilot verifies only with exact source/apply/image, stable rollout and the same passing app check', pass.rec(pr)?.why);
+  for (const [description, mutate, expected] of [
+    ['missing endpoint mapping', a => { ksOf(a, 'media/seerr').status.inventory.entries = ksOf(a, 'media/seerr').status.inventory.entries.filter(e => !e.id.includes('gatus-ep')); }, 'app-check'],
+    ['unreadable app answer', a => { a.gatusUnreadable = true; }, 'app-check'],
+    ['ambiguous app answer', a => { a.gatusDual = true; }, 'app-check'],
+    ['changed app identity', a => { a.gatusWrongName = 'unrelated'; }, 'app-check'],
+    ['sample at the rollout observation', a => { a.gatusAgeMs = T2 - T1; }, 'app-check'],
+    ['wrong running digest', a => { podsIn(a, ns, `${name}-`)[0].status.containerStatuses[0].imageID = `${repo}@${from.digest}`; }, 'pilot-image'],
+    ['another Deployment UID', a => { a.controllers.deployments.items.find(o => o.metadata.name === name).metadata.uid = 'different'; }, 'pilot'],
+  ]) {
+    const bad = structuredClone(w); mutate(bad);
+    const r = await tick(bad, { ...options, now: T2, prev: first.memory });
+    ok(!r.events.some(e => e.type === 'verified') && factOf(r.rec(pr), expected).result !== 'pass', `the pilot cannot verify with ${description}`, r.rec(pr)?.why);
+  }
+  const isolated = structuredClone(w);
+  isolated.extraCommits = [{ sha: '4'.repeat(40), at: iso(T1 + 1000), subject: 'another change to this scope', pr: 9001,
+    files: views([pr])[0].files.map(f => f.path) }];
+  const mixed = await tick(isolated, { ...options, now: T2, prev: first.memory });
+  ok(mixed.rec(pr)?.verdict === 'cannot-tell' && mixed.rec(pr)?.other_changes.changes.some(e => e.pr === 9001) &&
+    !mixed.events.some(e => e.type === 'verified'), 'the pilot keeps the rollback isolation boundary even with every health fact green', mixed.rec(pr)?.why);
+  const changedRollout = structuredClone(w);
+  podsIn(changedRollout, ns, `${name}-`)[0].metadata.uid = 'replacement-pod';
+  const repl = await tick(changedRollout, { ...options, now: T3, prev: pass.memory });
+  ok(factOf(repl.rec(pr), 'app-check').result !== 'pass' && factOf(repl.rec(pr), 'stable').result === 'waiting' &&
+    !repl.events.some(e => e.type === 'verified'), 'a replacement replica requires another soak and a sample after the new rollout observation', repl.rec(pr)?.why);
+  const unready = structuredClone(w);
+  const unhealthyPod = podsIn(unready, ns, `${name}-`)[0];
+  unhealthyPod.status.conditions.find(c => c.type === 'Ready').status = 'False';
+  unhealthyPod.status.containerStatuses[0].ready = false;
+  unready.controllers.deployments.items.find(o => o.metadata.name === name).status.readyReplicas = 0;
+  const degraded = await tick(unready, { ...options, now: T2, prev: first.memory });
+  ok(factOf(degraded.rec(pr), 'stable').class === 'not-ready' && degraded.events.some(e => e.type === 'verification-failed'),
+    'a previously Ready pilot replica losing readiness is a regression, even though the current rollout no longer passes', degraded.rec(pr)?.why);
+  const failed = structuredClone(w); failed.gatusFailed = true;
+  const down = await tick(failed, { ...options, now: T2, prev: first.memory });
+  ok(down.events.some(e => e.type === 'verification-failed') && down.rec(pr)?.attribution === 'own-regression',
+    'a fresh failed pilot check after a passing baseline produces the existing durable rollback debt', down.rec(pr)?.why);
+}
+
 const real = await twice(world());
 {
   const { a, b } = real;
