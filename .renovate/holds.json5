@@ -431,6 +431,50 @@
       matchPackageNames: ['ghcr.io/music-assistant/server'],
       automerge: false,
     },
+    {
+      description: [
+        'HELD Kubernetes Go modules (the k8s.io monorepo) 0.38 and newer in the two Kyverno test modules. 0.37.x patches stay allowed.',
+        'Reason: scripts/tests/dev-env-archive-guard and scripts/tests/kyverno-policies/update compile github.com/kyverno/kyverno v1.20.0, the version the cluster runs. It pins k8s.io 0.37.1, and so does Kyverno main (2026-12-28). With 0.38.0 the build fails: apiextensions-apiserver 0.37.1 passes structured-merge-diff v6 types where v7 is expected, and the kyverno/sdk that 1.20.0 pins fails on "undefined: otelhttp.Transport" (runs 51262276486 and 51262276475).',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/5311 (0.38.0).',
+        'Resume: MANUAL — when the deployed Kyverno release pins k8s.io 0.38 in its go.mod, move kyverno and k8s.io in one PR and delete this rule.',
+        'Recorded: 2026-12-28 by claude (OP733). Same shape as the 0.37 hold of 2026-11-10 (OP513), lifted 2026-12-15 with Kyverno 1.20.0. Scope: these two go.mod files.',
+      ],
+      matchManagers: ['gomod'],
+      matchDatasources: ['go'],
+      matchPackageNames: [
+        'k8s.io/api',
+        'k8s.io/apimachinery',
+        'k8s.io/apiserver',
+        'k8s.io/apiextensions-apiserver',
+        'k8s.io/cli-runtime',
+        'k8s.io/client-go',
+        'k8s.io/component-base',
+        'k8s.io/kubectl',
+        'k8s.io/pod-security-admission',
+      ],
+      matchFileNames: [
+        'scripts/tests/dev-env-archive-guard/go.mod',
+        'scripts/tests/kyverno-policies/update/go.mod',
+      ],
+      allowedVersions: '<0.38.0',
+    },
+    {
+      description: [
+        'HELD github.com/kyverno/pod-security-admission in the two Kyverno test modules: Renovate opens no PR for it.',
+        'Reason: it is only a replace directive, copied from the go.mod of the Kyverno release the cluster runs, so that the tests evaluate the same Pod Security code. Kyverno v1.20.0 and Kyverno main (2026-12-28) both use 46f20778634f. A newer digest passes the tests but checks code that no Kyverno release ships.',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/5314 (40bb0fb).',
+        'Resume: MANUAL — copy the replace line from kyverno@<deployed version>/go.mod in the PR that moves github.com/kyverno/kyverno.',
+        'Recorded: 2026-12-28 by claude (OP733). Scope: these two go.mod files.',
+      ],
+      matchManagers: ['gomod'],
+      matchDatasources: ['go'],
+      matchPackageNames: ['github.com/kyverno/pod-security-admission'],
+      matchFileNames: [
+        'scripts/tests/dev-env-archive-guard/go.mod',
+        'scripts/tests/kyverno-policies/update/go.mod',
+      ],
+      enabled: false,
+    },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding
     //   protection (Host/Origin validation on every route, 403 for non-loopback Host).
