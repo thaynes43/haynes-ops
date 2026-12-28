@@ -16,3 +16,4 @@ resources:
   - ./cigar-mcp-hop/ks.yaml
   - ./appdaemon/ks.yaml
   - ./panel-gateway/ks.yaml
+  - ./boardkeeper/ks.yaml

@@ -1,0 +1,99 @@
+# WoW Forever tools (thaynes43/wow-sandbox ADR-002, OP1376): the confidential
+# OAuth2/OpenID provider and the application for https://wowforever.haynesnetwork.com.
+#
+# WHO GETS IN: anyone who can log in to Authentik, Plex login included (Tom,
+# 2026-12-22). There is no list to keep. Authentik has no public sign-up, and a Plex
+# login works only for people on the servers in 30-hnet-sources.yaml. To shut one
+# person out, deactivate their Authentik account: the site asks again every five
+# minutes and then ends their sessions.
+#
+# So the application has NO policy bindings, on purpose. The app itself admits only a
+# `groups` claim that contains `wowforever` (AUTH_ALLOWED_GROUP), and the scope mapping
+# below adds that value for everyone who signs in through THIS provider. It is not an
+# Authentik group. To narrow access later, change the mapping's expression and add a
+# binding.
+#
+# REFRESH TOKENS, unlike the other OIDC apps here: the app asks Authentik every five
+# minutes whether a signed-in person may still use it, using a refresh token.
+# That needs the refresh_token grant and the offline_access scope. With
+# refresh_token_threshold set, Authentik keeps the same refresh token until 15 days
+# are left on it instead of replacing it at every check, so a lost reply cannot
+# sign a member out.
+version: 1
+metadata:
+  name: wowforever-oidc
+  labels:
+    blueprints.goauthentik.io/description: 'WoW Forever tools OIDC: confidential provider (sub=user_uuid, refresh tokens) and application for https://wowforever.haynesnetwork.com, open to every Authentik account.'
+context:
+  wowforever_oidc_client_secret: !File /run/secrets/wowforever-oidc/client-secret
+entries:
+  # Merged with the managed profile mapping, which has the same scope: Authentik
+  # joins the two `groups` lists.
+  - model: authentik_providers_oauth2.scopemapping
+    id: wowforever-access
+    state: present
+    identifiers:
+      name: wowforever access
+    attrs:
+      name: wowforever access
+      scope_name: profile
+      description: Access to WoW Forever tools
+      expression: |
+        return {"groups": ["wowforever"]}
+  - model: authentik_providers_oauth2.oauth2provider
+    id: wowforever-provider
+    state: present
+    identifiers:
+      name: wowforever
+    attrs:
+      client_type: confidential
+      client_id: wowforever
+      # Through !Context, not a direct !File: importer logs could print the value
+      # (see 99-studio-oidc.yaml).
+      client_secret: !Context wowforever_oidc_client_secret
+      grant_types:
+        - authorization_code
+        - refresh_token
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      redirect_uris:
+        - matching_mode: strict
+          url: https://wowforever.haynesnetwork.com/api/auth/callback/authentik
+          redirect_uri_type: authorization
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-profile]]
+        - !KeyOf wowforever-access
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-email]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, jwt-signing-key-rsa-longterm]]
+      # An immutable id, never an email or username (90-cigar-journal-oidc.yaml).
+      sub_mode: user_uuid
+      issuer_mode: per_provider
+      include_claims_in_id_token: true
+      access_code_validity: minutes=1
+      access_token_validity: minutes=5
+      refresh_token_validity: days=30
+      refresh_token_threshold: days=15
+  - model: authentik_core.application
+    id: wowforever-application
+    state: present
+    identifiers:
+      slug: wowforever
+    attrs:
+      name: WoW Forever tools
+      provider: !KeyOf wowforever-provider
+      meta_launch_url: https://wowforever.haynesnetwork.com
+      meta_description: Auction prices and tools for World of Warcraft Forever
+      open_in_new_tab: true
+      policy_engine_mode: any
+  # The first version of this file limited access to a group. Both are removed.
+  - model: authentik_policies.policybinding
+    state: absent
+    identifiers:
+      target: !KeyOf wowforever-application
+      order: 0
+  - model: authentik_core.group
+    state: absent
+    identifiers:
+      name: wowforever
