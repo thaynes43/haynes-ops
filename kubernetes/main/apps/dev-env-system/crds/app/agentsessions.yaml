@@ -4,8 +4,16 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main 65e280bb445cbd808d6cc96a7f7537809d64d987 (PR #1347).
+# Source: dev-env main e0dfaa21c458680440da03e7fcd8c4a1ada5267b (PR #1360).
 # Generated document below this header is byte-identical to that source.
+# Generated document SHA-256 73284c3d52af2bc9702ffbb33e16533f7eddaccba82866cc0fe0a852bef04d6a.
+# OP1478 and OP1479 (DESIGN-075, ADR-037) changes since the previous copy, additive:
+# - spec.resources, optional and immutable: CPU, memory, /tmp and HOME chosen at create.
+# - spec.resourceResize, optional and grow-only: the same choice for a suspended session.
+# Install this CRD before the operator pin that writes them. Keep it on an operator
+# rollback: the records on existing sessions must survive.
+#
+# The previous copy was from dev-env main 65e280bb445cbd808d6cc96a7f7537809d64d987 (PR #1347).
 # Generated document SHA-256 035a89eeb71f527510e1e7f8c843dfa799723a79b91ecb77d6a5698da98007ff.
 # OP1474 (DESIGN-074, ADR-036) change since the previous copy, additive:
 # - spec.sizeResize and spec.homeResize, two optional records of a grow-only
@@ -649,6 +657,145 @@ spec:
                 - message: immutable after create; only operatingMode and lifecycle
                     may change
                   rule: self == oldSelf
+              resourceResize:
+                description: ResourceResize holds cumulative grow-only CPU, memory
+                  and /tmp raises.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  caller:
+                    maxLength: 512
+                    minLength: 1
+                    type: string
+                  homeUID:
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  overrides:
+                    description: SessionComputeResources stores raises in canonical
+                      whole millicores or bytes.
+                    minProperties: 1
+                    properties:
+                      cpu:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cpu must be positive whole millicores up to 8 CPU
+                          rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                      memory:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: memory must be positive whole bytes up to 24Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('24Gi'))
+                      tmp:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: tmp must be positive whole bytes up to 64Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('64Gi'))
+                    type: object
+                  previous:
+                    description: SessionComputeResources stores raises in canonical
+                      whole millicores or bytes.
+                    minProperties: 1
+                    properties:
+                      cpu:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: cpu must be positive whole millicores up to 8 CPU
+                          rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                      memory:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: memory must be positive whole bytes up to 24Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('24Gi'))
+                      tmp:
+                        maxLength: 32
+                        type: string
+                        x-kubernetes-validations:
+                        - message: tmp must be positive whole bytes up to 64Gi
+                          rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$')
+                            && !quantity(self).isGreaterThan(quantity('64Gi'))
+                    type: object
+                required:
+                - at
+                - caller
+                - homeUID
+                - overrides
+                - previous
+                type: object
+                x-kubernetes-validations:
+                - message: recorded cpu must be an increase
+                  rule: '!has(self.previous.cpu) || (has(self.overrides.cpu) && quantity(self.overrides.cpu).isGreaterThan(quantity(self.previous.cpu)))'
+                - message: recorded memory must be an increase
+                  rule: '!has(self.previous.memory) || (has(self.overrides.memory)
+                    && quantity(self.overrides.memory).isGreaterThan(quantity(self.previous.memory)))'
+                - message: recorded tmp must be an increase
+                  rule: '!has(self.previous.tmp) || (has(self.overrides.tmp) && quantity(self.overrides.tmp).isGreaterThan(quantity(self.previous.tmp)))'
+                - message: a resource resize cannot move to a different HOME
+                  rule: self.homeUID == oldSelf.homeUID
+                - message: a resource resize must retain or increase cpu and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.cpu) ? (has(self.overrides.cpu)
+                    && (!has(oldSelf.overrides.cpu) || !quantity(oldSelf.overrides.cpu).isGreaterThan(quantity(self.previous.cpu))))
+                    : (has(self.overrides.cpu) == has(oldSelf.overrides.cpu) && (!has(self.overrides.cpu)
+                    || self.overrides.cpu == oldSelf.overrides.cpu)))'
+                - message: a resource resize must retain or increase memory and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.memory) ? (has(self.overrides.memory)
+                    && (!has(oldSelf.overrides.memory) || !quantity(oldSelf.overrides.memory).isGreaterThan(quantity(self.previous.memory))))
+                    : (has(self.overrides.memory) == has(oldSelf.overrides.memory)
+                    && (!has(self.overrides.memory) || self.overrides.memory == oldSelf.overrides.memory)))'
+                - message: a resource resize must retain or increase tmp and record
+                    each increase
+                  rule: 'self == oldSelf || (has(self.previous.tmp) ? (has(self.overrides.tmp)
+                    && (!has(oldSelf.overrides.tmp) || !quantity(oldSelf.overrides.tmp).isGreaterThan(quantity(self.previous.tmp))))
+                    : (has(self.overrides.tmp) == has(oldSelf.overrides.tmp) && (!has(self.overrides.tmp)
+                    || self.overrides.tmp == oldSelf.overrides.tmp)))'
+              resources:
+                description: Resources holds the accepted resource choices for the
+                  session.
+                minProperties: 1
+                properties:
+                  cpu:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: cpu must be positive whole millicores up to 8 CPU
+                      rule: self.matches('^[1-9][0-9]*m?$') && !quantity(self).isGreaterThan(quantity('8'))
+                  home:
+                    description: |-
+                      Quantities with a binary suffix saturate at MaxInt64 when oversized.
+                      Every exact binary-suffixed value is an even integer below MaxInt64.
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: home must be positive whole bytes in the storage range
+                      rule: 'self.matches(''^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$'')
+                        && (self.endsWith(''i'') ? quantity(self).isLessThan(quantity(''9223372036854775807''))
+                        : !quantity(self).isGreaterThan(quantity(''9223372036854775807'')))'
+                  memory:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: memory must be positive whole bytes up to 24Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('24Gi'))
+                  tmp:
+                    maxLength: 32
+                    type: string
+                    x-kubernetes-validations:
+                    - message: tmp must be positive whole bytes up to 64Gi
+                      rule: self.matches('^[1-9][0-9]*([kMGTPE]|[KMGTPE]i)?$') &&
+                        !quantity(self).isGreaterThan(quantity('64Gi'))
+                type: object
               restore:
                 description: |-
                   Restore is a rescue on the shared volume, <session>/<stamp> (D-67). On
@@ -1109,6 +1256,12 @@ spec:
                 && self.coordinatorInstructionPublisher == oldSelf.coordinatorInstructionPublisher)
                 || (!has(oldSelf.coordinatorInstructionPublisher) && has(self.coordinatorInstructionPublisher)
                 && self.coordinatorInstructionPublisher == false)
+            - message: resources are immutable after create
+              rule: has(self.resources) == has(oldSelf.resources) && (!has(self.resources)
+                || self.resources == oldSelf.resources)
+            - message: resource choices require an ordinary private session
+              rule: '!has(self.resources) || (!has(self.caller) && !has(self.workspace)
+                && !has(self.projectCanary) && !has(self.privatePilot))'
           status:
             description: |-
               AgentSessionStatus is what the operator and agentd observed. Reconcile is
@@ -5657,6 +5810,37 @@ spec:
           rule: '!has(self.spec.homeResize) || self.spec.homeResize.state == ''Pending''
             || (has(oldSelf.spec.homeResize) && (oldSelf.spec.homeResize.state ==
             ''Pending'' || self.spec.homeResize == oldSelf.spec.homeResize))'
+        - message: resource resize records require an existing session
+          optionalOldSelf: true
+          rule: '!has(self.spec.resourceResize) || oldSelf.hasValue()'
+        - message: a resource resize cannot be cleared
+          rule: '!has(oldSelf.spec.resourceResize) || has(self.spec.resourceResize)'
+        - message: resource and size resize records must refer to the same HOME
+          rule: '!has(self.spec.resourceResize) || !has(self.spec.sizeResize) || self.spec.resourceResize.homeUID
+            == self.spec.sizeResize.homeUID'
+        - message: resource and accepted HOME resize records must refer to the same
+            HOME
+          rule: '!has(self.spec.resourceResize) || !has(self.spec.homeResize) || self.spec.homeResize.state
+            == ''Refused'' || self.spec.resourceResize.homeUID == self.spec.homeResize.claimUID'
+        - message: resources may only increase on a suspended session with no pod
+            or pending HOME resize
+          rule: '!has(self.spec.resourceResize) || (has(oldSelf.spec.resourceResize)
+            && self.spec.resourceResize == oldSelf.spec.resourceResize) || (has(oldSelf.status)
+            && has(oldSelf.status.phase) && oldSelf.status.phase == ''Suspended''
+            && has(self.status) && has(self.status.phase) && self.status.phase ==
+            ''Suspended'' && !has(oldSelf.status.podName) && !has(self.status.podName)
+            && !has(oldSelf.status.archivedAt) && !has(self.status.archivedAt) &&
+            has(oldSelf.spec.operatingMode) && oldSelf.spec.operatingMode == ''Suspended''
+            && has(self.spec.operatingMode) && self.spec.operatingMode == ''Suspended''
+            && !has(self.spec.caller) && !has(self.spec.workspace) && !has(self.spec.projectCanary)
+            && !has(self.spec.privatePilot) && (!has(oldSelf.spec.homeResize) || oldSelf.spec.homeResize.state
+            != ''Pending'') && (!has(self.spec.homeResize) || self.spec.homeResize.state
+            != ''Pending''))'
+        - message: the first resource resize must record every increase
+          rule: '!has(self.spec.resourceResize) || has(oldSelf.spec.resourceResize)
+            || (has(self.spec.resourceResize.previous.cpu) == has(self.spec.resourceResize.overrides.cpu)
+            && has(self.spec.resourceResize.previous.memory) == has(self.spec.resourceResize.overrides.memory)
+            && has(self.spec.resourceResize.previous.tmp) == has(self.spec.resourceResize.overrides.tmp))'
     served: true
     storage: true
     subresources:

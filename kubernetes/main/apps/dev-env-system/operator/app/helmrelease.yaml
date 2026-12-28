@@ -671,7 +671,7 @@ spec:
               # release (#1328) stays inactive.
               # Rollback target for the operator alone: sha-bc83f45@sha256:55b5647e7742e96022a79545c32d5e5be54d2c9391ef4d58d491a8fee300dac6
               # (2.116.1), with all current args.
-              # Current pin: dev-env main 65e280bb (dev-env#1347, OP1474; publish.yml run 51632262001 signed and
+              # Previous pin: dev-env main 65e280bb (dev-env#1347, OP1474; publish.yml run 51632262001 signed and
               # verified this digest; digest re-checked on ghcr by tag). It adds POST /v1/sessions/<name>/resize,
               # a grow-only S to M to L change for a suspended session that its next pod uses. HOME growth is off:
               # no maximum is set. The only operator change since 2.117.0. No flag, template, agent image, keeper,
@@ -679,7 +679,15 @@ spec:
               # Rollback target for the operator alone: sha-b0bcebd@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e
               # (2.117.0), with all current args. Keep the CRD. Keep a resized session suspended meanwhile: that
               # image ignores the resize record and would build its pod at the old size.
-              tag: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546
+              # Current pin: dev-env main e0dfaa21 (dev-env#1350 and #1360, OP1478 and OP1479; publish.yml run
+              # 51678443183 signed and verified this digest; digest re-checked on ghcr by tag). It adds exact CPU,
+              # memory, /tmp and HOME choices at create, and a grow-only raise of the same for a suspended session.
+              # All of them are refused while the templates set no `resourceCeilings`. No flag, keeper, broker or
+              # portal change. It needs the AgentSession CRD copy of haynes-ops#5493, which is installed.
+              # Rollback target for the operator alone: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546,
+              # with all current args. First remove `resourceCeilings` from the templates: that image refuses the
+              # whole file while the key is there. Keep the CRD, and keep a session with exact values suspended.
+              tag: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
@@ -740,24 +748,23 @@ spec:
               # session. Launch stays off.
               - '--portal-conversation-usage=true'
               - '--session-namespace=dev-agents'
-              # Measured-usage pilot (Tom, 2026-10-28; dev-env#576 mechanism, docs/portal-session-runtime.md
-              # "Pilot agent image for one session"): measured conversation usage needs agentd from
-              # dev-env#584 and #588, and the templates image is still 2.45.0. These two flags put
-              # the sessions that dev-env-1027-111645 creates with idempotency key usage-pilot-1 on
-              # the signed 2.52.0 agent image (publish-agent 40616532878, sign and verify passed).
+              # Login-change trial (OP1487; dev-env#576 mechanism, docs/portal-session-runtime.md
+              # "Pilot agent image for one session"). These two flags put the one session that
+              # dev-env-1224-195714 creates with idempotency key op1487-login-trial-1 on the signed
+              # 2.119.1 agent image (publish-agent 51698032461, sign and verify passed). 2.119.1 adds
+              # the wake after a renewed Claude login (dev-env#1363) and the hold between tool steps
+              # while the login changes (dev-env#1365). The templates image stays 2.119.0.
               # The operator selects only a Claude remote or local session on repo dev-env with no
-              # workspace, project canary or private pilot. It matches every such session while
-              # these lines stay: using the key for one session only is the operating rule, not a
-              # limit. They are read only when a pod is built, so no existing pod is recreated,
-              # restarted or drained: the earlier pilot dev-env-1027-185745 (key live-ide-pilot-1,
-              # on 2.47.0) keeps its running pod, and on a future recreation it gets the templates
-              # image, because its key no longer matches. Existing 2.45 sessions report no
-              # conversation usage and show as not measured.
-              # This is code version only: profile, Secrets, egress and grants are the parent's, and
-              # it authorizes no portal send or history (see the two portal target flags below);
-              # launch stays off. Remove both lines when the pilot ends.
-              - '--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.52.0@sha256:87e8ab9346c2f656c0dfe19eb3d09ae89e220a341dd86e30e9ef0d43230204f9'
-              - '--pilot-agent-session=dev-env-1027-111645/usage-pilot-1'
+              # workspace, project canary or private pilot. Using the key for one session only is the
+              # operating rule, not a limit. The flags are read only when a pod is built, so no
+              # existing pod is recreated, restarted or drained.
+              # They replace the measured-usage pilot of 2026-10-28 (key usage-pilot-1, 2.52.0): its
+              # one session, dev-env-1028-031951, is Archived, and gets the templates image if it is
+              # ever restored.
+              # This is code version only: profile, Secrets, egress and grants are the parent's.
+              # Remove both lines when the trial ends.
+              - '--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a'
+              - '--pilot-agent-session=dev-env-1224-195714/op1487-login-trial-1'
               # 2026-10-29, Tom chose target dev-env-1028-031951 (AskUserQuestion,
               # OpenProject #244); the 2026-10-27 approval for dev-env-1027-185745 is not reused.
               # Tom ruled that send and history follow the existing Authentik group that admits

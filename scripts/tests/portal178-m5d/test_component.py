@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main 65e280bb (dev-env#1347, OP1474), signed and verified by publish run 51632262001
+# dev-env main e0dfaa21 (dev-env#1360, OP1479), signed and verified by publish run 51678443183
 APPROVED_OPERATOR_IMAGE = (
-    "sha-65e280b"
-    "@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546"
+    "sha-e0dfaa2"
+    "@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
@@ -1267,12 +1267,12 @@ class ComponentRenderTest(unittest.TestCase):
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-sessions")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-grace")], [])
         self.assertEqual([a for a in operator["args"] if a.startswith("--task-cleanup-min-shared-free")], [])
-        # The measured-usage pilot (2026-10-28): one new key and the signed 2.52.0 agent image,
-        # each flag once. The parent is the coordinator session; launch stays off.
+        # The login-change trial (OP1487): one new key and the signed 2.119.1 agent image, each flag
+        # once. The parent is the coordinator session; launch stays off.
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-image")], [
-            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.52.0@sha256:87e8ab9346c2f656c0dfe19eb3d09ae89e220a341dd86e30e9ef0d43230204f9"])
+            "--pilot-agent-image=ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--pilot-agent-session")], [
-            "--pilot-agent-session=dev-env-1027-111645/usage-pilot-1"])
+            "--pilot-agent-session=dev-env-1224-195714/op1487-login-trial-1"])
         self.assertEqual([a for a in operator["args"] if a.startswith("--portal-launch")], [])
         self.assertNotEqual(spec, pending_spec)
         for doc in by_kind(self.docs, "ExternalSecret"):
