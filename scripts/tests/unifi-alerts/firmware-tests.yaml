@@ -1,0 +1,37 @@
+# promtool tests for UniFiDeviceFirmwareOld, in hours because it looks back 90 days.
+# Run them with run.py in this directory. Day 90 is hour 2160.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1h
+
+tests:
+  - name: old firmware needs both 90 days on one version and a newer one on offer
+    interval: 1h
+    input_series:
+      # Offered from day 85.
+      - series: 'unpoller_device_info{name="Old",type="usw",site_name="Default",version="1",pod="a"}'
+        values: 1x2300
+      - series: 'unpoller_device_upgradable{name="Old",type="usw",site_name="Default",pod="a"}'
+        values: 0x2039 1x260
+      # Same age, nothing offered.
+      - series: 'unpoller_device_info{name="Current",type="usw",site_name="Default",version="1",pod="a"}'
+        values: 1x2300
+      - series: 'unpoller_device_upgradable{name="Current",type="usw",site_name="Default",pod="a"}'
+        values: 0x2300
+      # Offered from day 60, but updated on day 50.
+      - series: 'unpoller_device_info{name="Updated",type="uap",site_name="Default",version="1",pod="a"}'
+        values: 1x1199 stale
+      - series: 'unpoller_device_info{name="Updated",type="uap",site_name="Default",version="2",pod="a"}'
+        values: _x1200 1x1100
+      - series: 'unpoller_device_upgradable{name="Updated",type="uap",site_name="Default",pod="a"}'
+        values: 0x1439 1x860
+    alert_rule_test:
+      # The alert waits 6 hours after day 90.
+      - { alertname: UniFiDeviceFirmwareOld, eval_time: 2165h, exp_alerts: [] }
+      - alertname: UniFiDeviceFirmwareOld
+        eval_time: 2166h
+        exp_alerts: &old
+          - exp_labels: { name: Old, type: usw, site_name: Default, version: "1", severity: warning, scope: host }
+            exp_annotations:
+              summary: UniFi Old (usw) has run firmware 1 for over 90 days and a newer one is offered.
+      - { alertname: UniFiDeviceFirmwareOld, eval_time: 2300h, exp_alerts: *old }

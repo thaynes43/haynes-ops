@@ -45,6 +45,9 @@ spec:
         # diagnosis on unfixable host RAID/disk faults — owner ruling 2026-07-10).
         NodeRAIDDegraded: true
         NodeRAIDDiskFailure: true
+        # Recreated in prometheusrule.yaml: the stock rule fires for as long as the failed
+        # Job object exists, even after its CronJob has succeeded again (OP894).
+        KubeJobFailed: true
     alertmanager:
       ingress:
         enabled: true

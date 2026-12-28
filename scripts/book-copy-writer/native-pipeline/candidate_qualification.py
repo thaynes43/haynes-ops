@@ -11,6 +11,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -134,15 +135,35 @@ def assert_immutable_frozen_ref(image_ref):
             'wrong immutable frozen image %s; required %s; no candidate or mutable-tag fallback' % (image_ref, FROZEN_IMAGE))
 
 
-def assert_pulled_frozen(image_ref, repo_digests, image_id):
+def frozen_config_digest(image_ref, manifest_bytes):
+    """Config digest named by the frozen manifest, proven by the manifest's own hash."""
+    assert_immutable_frozen_ref(image_ref)
+    registry_digest = image_ref.split('@', 1)[1]
+    if 'sha256:' + hashlib.sha256(manifest_bytes).hexdigest() != registry_digest:
+        raise QualificationRefused('manifest bytes do not hash to the frozen registry digest')
+    config = json.loads(manifest_bytes).get('config')
+    digest = config.get('digest') if isinstance(config, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch('sha256:[0-9a-f]{64}', digest):
+        raise QualificationRefused('frozen manifest names no sha256 image config')
+    return digest
+
+
+def assert_pulled_frozen(image_ref, repo_digests, image_id, manifest_bytes):
+    """Return the config digest of the pulled frozen image.
+
+    `docker image inspect` reports the config digest as .Id under the classic
+    image store and the manifest digest under the containerd store, which hosted
+    runners have used since Docker 29. Both are fixed by the frozen reference, so
+    .Id must be one of the two, and only the config digest is recorded.
+    """
     assert_immutable_frozen_ref(image_ref)
     if not isinstance(repo_digests, list) or image_ref not in repo_digests:
         raise FrozenRuntimeDependency(
             'pulled artifact did not report immutable digest %s (repo digests %s); no candidate fallback' % (image_ref, repo_digests))
-    if not isinstance(image_id, str) or len(image_id) != 71 or not image_id.startswith('sha256:'):
-        raise FrozenRuntimeDependency('pulled frozen image %s has no distinct local image id' % image_ref)
-    if image_id == image_ref.split('@', 1)[1]:
-        raise QualificationRefused('local image id collapsed into the frozen registry digest')
+    config_digest = frozen_config_digest(image_ref, manifest_bytes)
+    if image_id not in (config_digest, image_ref.split('@', 1)[1]):
+        raise QualificationRefused('local image id %r is neither the frozen config nor the frozen manifest' % (image_id,))
+    return config_digest
 
 
 def resolve_frozen_paths(environ=None, candidate_present=None):
@@ -629,6 +650,7 @@ def main(argv=None):
     pulled.add_argument('--ref', required=True)
     pulled.add_argument('--repo-digests', required=True)
     pulled.add_argument('--image-id', required=True)
+    pulled.add_argument('--manifest', required=True, type=Path)
     identity = sub.add_parser('check-identity')
     identity.add_argument('--local-image-id', required=True)
     identity.add_argument('--archive-sha256', required=True)
@@ -638,7 +660,8 @@ def main(argv=None):
     if args.cmd == 'check-ref':
         assert_immutable_frozen_ref(args.ref)
     elif args.cmd == 'check-pulled':
-        assert_pulled_frozen(args.ref, json.loads(args.repo_digests), args.image_id)
+        print(assert_pulled_frozen(
+            args.ref, json.loads(args.repo_digests), args.image_id, args.manifest.read_bytes()))
     elif args.cmd == 'check-identity':
         assert_distinct_candidate_identity(args.local_image_id, args.archive_sha256, None, None)
     elif args.cmd == 'check-copy-sources':
