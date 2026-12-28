@@ -99,14 +99,31 @@ def behavior():
         [ws(S, PEAK), limit(S, const(8 * GI))],
         [check("2m30s", MEM), check("3m", MEM, hi), check("4m", MEM, hi),
          check("10m", MEM, hi), check("37m", MEM, hi), check("40m", MEM)]))
-    # The readings of dev-env-1228-211116 on 2026-12-28, 0m = 21:24:00Z. The kernel killed
-    # it at 6m10s. With the earlier 1 minute wait this fired at 4m.
+    # The 15s readings of dev-env-1228-211116 on 2026-12-28, 0m = 21:24:00Z, up to the last
+    # one before the kill at 6m10s. This replays the threshold only: here an evaluation
+    # falls on the first high sample; live it came 13s later. With "for: 1m" the same
+    # readings first fire at 4m.
     tests.append(group(
-        "memory: the kill of 2026-12-28 is warned of at the first sample above 85%",
-        [ws(S, f"{1.67 * GI}x10 {2.82 * GI} {3.58 * GI} {3.98 * GI}x20"),
+        "memory: the readings before the kill of 2026-12-28 fire at the first one above 85%",
+        [ws(S, f"{1.67 * GI}x10 {2.82 * GI} {3.58 * GI} {3.98 * GI}x11 stale"),
          limit(S, const(4 * GI))],
         [check("2m30s", MEM), check("3m", MEM, (S, "89.5%")),
-         check("3m30s", MEM, (S, "99.5%"))]))
+         check("3m30s", MEM, (S, "99.5%")), check("6m", MEM, (S, "99.5%"))]))
+    # The next two fire only because the rule has no "for": the join holds under a minute.
+    # A real peak at 3m, the pod ends at 3m30s, and a resume starts a new pod at 5m.
+    tests.append(group(
+        "memory: a peak just before a pod ends fires, and still shows after a resume",
+        [ws(S, f"{4 * GI}x11 {0.9 * 8 * GI}x1 stale"), limit(S, f"{8 * GI}x13 stale"),
+         ws(S, f"_x20 {1 * GI}x200", cid="c2", uid=U2),
+         limit(S, f"_x20 {8 * GI}x200", uid=U2)],
+        [check("2m30s", MEM), check("3m", MEM, hi), check("10m", MEM, hi),
+         check("32m", MEM, hi), check("34m", MEM)]))
+    # Raised in place from 8Gi to 24Gi; memory is at 12Gi while the old limit still shows.
+    tests.append(group(
+        "memory: a jump right after a raise in place gives the known false warning",
+        [ws(S, f"{4 * GI}x11 {12 * GI}x220"), limit(S, f"{8 * GI}x13 {24 * GI}x220")],
+        [check("2m30s", MEM), check("3m", MEM, (S, "150%")), check("10m", MEM, (S, "150%")),
+         check("34m", MEM)]))
     tests.append(group(
         "memory: 80% held for 20m stays silent",
         [ws(S, const(0.8 * 8 * GI)), limit(S, const(8 * GI))],
