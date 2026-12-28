@@ -463,6 +463,173 @@ def flux_distinct(replay, checks):
                      incident_key(first) in replay.state and incident_key(second) not in replay.state)
 
 
+# Case 10: the 2026-12-25 ImageGenQueueStuck incident (UTC). The first claim's
+# first_seen is 10:40:03 (its log line reads 10:40:04); every later cycle runs
+# at the same offset, exactly ten minutes apart.
+XMAS = datetime(2026, 12, 25, tzinfo=timezone.utc)
+IMAGEGEN_FP = "00000000000000a1"
+IMAGEGEN_A = XMAS.replace(hour=10, minute=39, second=42)     # promoted to critical
+IMAGEGEN_B = XMAS.replace(hour=11, minute=24, second=53)     # re-raised critical
+IMAGEGEN_WARN = XMAS.replace(hour=12, minute=43, second=51)  # de-escalated to warning
+IMAGEGEN_C = XMAS.replace(hour=12, minute=49, second=51)     # the real new failure
+IMAGEGEN_FIRST = XMAS.replace(hour=10, minute=40, second=3)
+IMAGEGEN_COOL_END = IMAGEGEN_FIRST + timedelta(hours=6)      # 16:40:03
+
+
+def imagegen_alert(starts):
+    # Assumed labels. The real AppDaemon label set was not captured; the alert
+    # names no pod, container or controller of the failing workload.
+    return {
+        "fingerprint": IMAGEGEN_FP, "startsAt": utc(starts),
+        "labels": {"alertname": "ImageGenQueueStuck", "severity": "critical",
+                   "namespace": "ai", "service": "image-generation"},
+        "annotations": {"summary": "The image generation queue is stuck."},
+        "status": {"state": "active"},
+    }
+
+
+def imagegen_firing(now):
+    # The warning interval 12:43:51-12:49:51 contains no cycle (asserted by
+    # the case), so no fixture serves the warning label set.
+    if now < IMAGEGEN_B:
+        return [imagegen_alert(IMAGEGEN_A)]
+    if now < IMAGEGEN_WARN:
+        return [imagegen_alert(IMAGEGEN_B)]
+    assert now >= IMAGEGEN_C, "cycle inside the warning interval"
+    return [imagegen_alert(IMAGEGEN_C)]
+
+
+def imagegen_new_failure(replay, checks):
+    name = "ImageGenQueueStuck"
+    a, b, c = (imagegen_alert(s) for s in (IMAGEGEN_A, IMAGEGEN_B, IMAGEGEN_C))
+    ka, kb, kc = (incident_key(x) for x in (a, b, c))
+    times = [IMAGEGEN_FIRST + n * STEP for n in range(38)]          # 10:40:03..16:50:03
+    a_cycles = [t for t in times if t < IMAGEGEN_B]                 # 10:40..11:20
+    b_cycles = [t for t in times if IMAGEGEN_B <= t < IMAGEGEN_WARN]  # 11:30..12:40
+    c_cycles = [t for t in times if t >= IMAGEGEN_C]                # 12:50..16:50
+    c_cooling = [t for t in c_cycles if t < IMAGEGEN_COOL_END]      # 12:50..16:30
+    at = {(t.hour, t.minute): t for t in times}
+    assert not any(IMAGEGEN_WARN <= t < IMAGEGEN_C for t in times)
+
+    def run(r, now, action="investigate"):
+        before = r.counts
+        log = r.cycle(now, imagegen_firing(now), action=action)
+        after = r.counts
+        return log, (after["diagnosis"] - before["diagnosis"], after["page"] - before["page"])
+
+    def cooling(log, key):
+        return f"incident {key} ({name}@ai) inside the 6h cooldown" in log and "handled=0" in log
+
+    def handled(log, key):
+        return f"incident {key} ({name}) already handled" in log and "handled=0" in log
+
+    def owners(state):
+        return [k for k, v in (state or {}).items() if "owner" in v or "next_check" in v]
+
+    logs, deltas, states, snapshots = {}, {}, {}, {}
+    for now in times:
+        if now in (at[(12, 50)], IMAGEGEN_COOL_END):
+            snapshots[now] = (replay.state_path.read_text(), replay.orders_path.read_text())
+        logs[now], deltas[now] = run(replay, now)
+        states[now] = replay.state
+    diagnoses = [(e["now"], e["startsAt"]) for e in replay.events if e["kind"] == "diagnosis"]
+    counts = replay.counts
+
+    def fork(directory, snapshot):
+        other = Replay(Path(directory), replay.script.read_bytes())
+        other.state_path.write_text(snapshot[0])
+        other.orders_path.write_text(snapshot[1])
+        return other
+
+    with tempfile.TemporaryDirectory(prefix="responder-replay-") as d1, \
+            tempfile.TemporaryDirectory(prefix="responder-replay-") as d2:
+        # Boundary: the 16:40 run one second earlier than its constant offset.
+        edge = fork(d1, snapshots[IMAGEGEN_COOL_END])
+        edge_runs = [run(edge, t) for t in (IMAGEGEN_COOL_END - timedelta(seconds=1), at[(16, 50)])]
+        edge_diagnoses = [(e["now"], e["startsAt"]) for e in edge.events if e["kind"] == "diagnosis"]
+        # (c) Every diagnosis from 12:50:03 returns urgent. The run stops at the
+        # first cycle after the cooldown: a later cycle would reach the stale
+        # order watchdog, which this replay does not fake.
+        urgent = fork(d2, snapshots[at[(12, 50)]])
+        urgent_runs = [run(urgent, t, action="urgent") for t in c_cycles if t <= IMAGEGEN_COOL_END]
+        urgent_counts, urgent_orders = urgent.counts, urgent.orders
+        forks_used_fake = all(r.counts["kubectl"] >= r.cycles for r in (edge, urgent))
+
+    checks.check("38 polls, 10:40:03 through 16:50:03; no cycle inside the warning interval",
+                 counts["poll"] == 38 and len(c_cycles) == 25 and len(c_cooling) == 23)
+    checks.check("10:40:03 claims firing A: one diagnosis and one follow-up page",
+                 deltas[IMAGEGEN_FIRST] == (1, 1) and diagnoses[:1] == [(int(IMAGEGEN_FIRST.timestamp()), utc(IMAGEGEN_A))])
+    checks.check("A skipped as already handled 10:50:03 through 11:20:03",
+                 all(handled(logs[t], ka) and deltas[t] == (0, 0) for t in a_cycles[1:]))
+    checks.check("no order in the investigate timeline", counts["order"] == 0 and replay.orders == {})
+    checks.check("boundary and urgent forks used the fake kubectl on every cycle", forks_used_fake)
+    if checks.candidate:
+        rkey, receipt = receipt_for(states[IMAGEGEN_FIRST], a)
+        t1130, t1230 = at[(11, 30)], at[(12, 30)]
+        attached = dict(receipt, incident=kb, next_check=epoch(t1130 + RECHECK))
+        spent = dict(attached, reread_attempted="1", reread_at=epoch(t1230))
+        checks.check("10:40:03 receipt: owner alert-responder, next check 11:40:03",
+                     receipt == {**claim(name, IMAGEGEN_FIRST), "schema": "haynes.responder-investigate/v1",
+                                 "owner": "alert-responder", "initial_incident": ka, "incident": ka,
+                                 "next_check": epoch(IMAGEGEN_FIRST + RECHECK), "reread_attempted": "0"})
+        checks.check("11:30:03 attaches refire B and moves the unspent re-read to 12:30:03",
+                     rkey is not None and cooling(logs[t1130], kb) and deltas[t1130] == (0, 0)
+                     and states[t1130].get(kb) == dict(claim(name, t1130), investigate_receipt=rkey)
+                     and states[t1130].get(rkey) == attached)
+        checks.check("(a) no re-read at 11:40:03: B skipped as already handled 11:40:03 through 12:20:03",
+                     all(handled(logs[t], kb) and deltas[t] == (0, 0) for t in b_cycles if t1130 < t < t1230))
+        checks.check("(a) 12:30:03 re-reads B once; investigate again sends no page and spends the attempt",
+                     f"unit {name} (reread n=1" in logs[t1230] and deltas[t1230] == (1, 0)
+                     and diagnoses[1:] == [(int(t1230.timestamp()), utc(IMAGEGEN_B))]
+                     and f"PAGE-SUPPRESSED ({name}): persistence re-read still says ACTION=investigate" in logs[t1230]
+                     and rkey is not None and states[t1230].get(rkey) == spent)
+        checks.check("12:40:03 skips B as already handled", handled(logs[at[(12, 40)]], kb))
+        checks.check("12:50:03 attaches C to the spent receipt; its next check 12:30:03 is already past",
+                     rkey is not None and cooling(logs[at[(12, 50)]], kc)
+                     and states[at[(12, 50)]].get(kc) == dict(claim(name, at[(12, 50)]), investigate_receipt=rkey)
+                     and states[at[(12, 50)]].get(rkey) == dict(spent, incident=kc))
+        checks.check("(b) C gets no diagnosis or page at all 25 cycles 12:50:03 through 16:50:03, also after the cooldown",
+                     all(deltas[t] == (0, 0) for t in c_cycles)
+                     and all(handled(logs[t], kc) for t in c_cycles[1:]))
+        checks.check("two diagnoses and one page in the whole run; no state write after 12:50:03",
+                     (counts["diagnosis"], counts["page"]) == (2, 1) and replay.state == states[at[(12, 50)]])
+        checks.check("boundary: a 16:40:02 run changes nothing; no diagnosis at 16:40:02 or 16:50:03",
+                     all(handled(log, kc) and delta == (0, 0) for log, delta in edge_runs) and edge_diagnoses == [])
+        checks.check("(c) urgent verdicts from 12:50:03: still no diagnosis, page or order through 16:40:03",
+                     len(urgent_runs) == 24 and (urgent_counts["diagnosis"], urgent_counts["page"],
+                                                 urgent_counts["order"]) == (0, 0, 0) and urgent_orders == {})
+    else:
+        pre_end = states[IMAGEGEN_COOL_END - STEP]
+        t1640, t1650 = IMAGEGEN_COOL_END, at[(16, 50)]
+        initial = {ka: claim(name, IMAGEGEN_FIRST), "cool.ImageGenQueueStuck.ai": claim(name, IMAGEGEN_FIRST),
+                   "pages.2026-12-25-10": {"count": "1", "first_seen": epoch(IMAGEGEN_FIRST)}}
+        checks.check("10:40:03 state: incident claim, namespace cooldown and page counter only",
+                     states[IMAGEGEN_FIRST] == initial)
+        checks.check("B skipped on the cooldown at all 8 cycles 11:30:03 through 12:40:03",
+                     len(b_cycles) == 8 and all(cooling(logs[t], kb) and deltas[t] == (0, 0) for t in b_cycles))
+        checks.check("C skipped on the cooldown at all 23 cycles 12:50:03 through 16:30:03",
+                     all(cooling(logs[t], kc) and deltas[t] == (0, 0) for t in c_cooling))
+        checks.check("one diagnosis and one page before 16:40:03",
+                     tuple(map(sum, zip(*(deltas[t] for t in times if t < t1640)))) == (1, 1))
+        checks.check("no owner or next-check record; B and C unclaimed through 16:30:03",
+                     pre_end == initial and kb not in pre_end and kc not in pre_end and owners(pre_end) == [])
+        checks.check("16:40:03 (first_seen + 6 h, strict test) diagnoses C once and pages",
+                     f"unit {name} (single n=1" in logs[t1640] and deltas[t1640] == (1, 1)
+                     and diagnoses[1:] == [(int(t1640.timestamp()), utc(IMAGEGEN_C))])
+        checks.check("16:50:03 skips C as already handled; C claimed, cooldown restarted, still no owner",
+                     handled(logs[t1650], kc) and deltas[t1650] == (0, 0)
+                     and replay.state.get(kc) == claim(name, t1640)
+                     and replay.state.get("cool.ImageGenQueueStuck.ai") == claim(name, t1640)
+                     and owners(replay.state) == [] and (counts["diagnosis"], counts["page"]) == (2, 2))
+        checks.check("boundary: with the 16:40 run at 16:40:02, C still cools and is first diagnosed at 16:50:03",
+                     cooling(edge_runs[0][0], kc) and edge_runs[0][1] == (0, 0) and edge_runs[1][1] == (1, 1)
+                     and edge_diagnoses == [(int(t1650.timestamp()), utc(IMAGEGEN_C))])
+        checks.check("(c) urgent verdicts: 16:40:03 hands C off as one order instead of paging",
+                     len(urgent_runs) == 24 and all(delta == (0, 0) for _, delta in urgent_runs[:-1])
+                     and (urgent_counts["diagnosis"], urgent_counts["page"], urgent_counts["order"]) == (1, 0, 1)
+                     and len(urgent_orders) == 1)
+
+
 CASES = {
     "1-unresolved": unresolved,
     "2-refire": refire,
@@ -472,6 +639,7 @@ CASES = {
     "6-claim-failure": claim_failure,
     "7-legacy-cooldown": legacy,
     "9-flux-distinct": flux_distinct,
+    "10-imagegen-new-failure": imagegen_new_failure,
 }
 
 
@@ -491,7 +659,7 @@ def main():
     cases = dict(CASES)
     if args.expect == "candidate":
         cases["8-urgent-reread"] = urgent_reread
-    for name, case in sorted(cases.items()):
+    for name, case in sorted(cases.items(), key=lambda item: int(item[0].split("-", 1)[0])):
         checks = Checks(name, args.expect)
         try:
             with tempfile.TemporaryDirectory(prefix="responder-replay-") as directory:

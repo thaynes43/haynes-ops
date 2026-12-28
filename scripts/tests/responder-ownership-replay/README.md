@@ -48,7 +48,8 @@ KUBERNETES_* variables deliberately set in the parent environment. No
 network service is needed.
 
 The clock starts on December 14, 2026 at 08:20Z and advances in ten-minute
-steps without sleeping for the persistence replay. The script's default
+steps without sleeping for the persistence replay. Case 10 uses its own
+clock, described below. The script's default
 six-hour cooldown, three-incident storm threshold, one-unit-per-run
 limit and page cap are used, matching the checked-in HelmRelease.
 Remediation is enabled and the fake work-order ConfigMap starts empty.
@@ -59,9 +60,14 @@ the initial poll and the post-diagnosis firing check.
 ## Results
 
 The first, baseline-only commit passed 47 checks with 0 failures. The
-final expanded replay passed 53 checks with 0 failures on main, and
-66 checks with 0 failures on the candidate. With candidate expectations,
-main passed 43 checks and failed 23, as expected.
+expanded replay with cases 1 to 9 passed 53 checks with 0 failures on
+main, and 66 checks with 0 failures on the candidate. With candidate
+expectations, main passed 43 checks and failed 23, as expected.
+
+With case 10 added (OP1541), the replay passes 68 checks with 0
+failures on main and 82 checks with 0 failures on the candidate. With
+candidate expectations, main passes 49 checks and fails 33, as
+expected; cases 1 to 9 keep their earlier counts.
 
 Page counts below cover **responder follow-ups**. Alertmanager's own
 notifications are outside the replay.
@@ -77,7 +83,8 @@ notifications are outside the replay.
 | 7. Legacy cooldown | Existing namespace cooldown suppresses a refire until its six-hour boundary. | Same compatibility window for pre-change state. | 3/0 | 3/0 | 3/0 |
 | 8. Urgent re-read | No re-read during cooldown. | The scripted urgent verdict on the re-read takes the existing remediation handoff branch, for one fake order and one initial page. | — | 3/0 | 1/2 |
 | 9. Distinct Flux objects | Two synthetic Kustomizations with the same name, different exported namespaces and a common exporter namespace share a cooldown. Only the first is claimed. | Both object namespaces receive separate receipts, diagnoses and pages. | 3/0 | 3/0 | 1/2 |
-| **Total** | | | **53/0** | **66/0** | **43/23** |
+| 10. ImageGen new failure (2026-12-25) | One diagnosis and page at 10:40:03. The 12:49:51 firing is skipped on the namespace cooldown at all 23 cycles from 12:50:03 to 16:30:03, with no owner or next-check record. The 16:40:03 cycle, exactly six hours after the cooldown began, diagnoses and pages it. | The 11:24:53 refire moves the re-read from 11:40:03 to 12:30:03, where it is spent on that refire, with no page. The 12:49:51 firing attaches to the spent receipt and gets no diagnosis, page or order at any of 25 cycles to 16:50:03, also after the cooldown ends. An urgent verdict changes nothing. | 15/0 | 16/0 | 6/10 |
+| **Total** | | | **68/0** | **82/0** | **49/33** |
 
 Case 1 holds fingerprint and start time constant for 31 invocations from
 08:20Z through 13:20Z, inclusive. The synthetic cumulative Exportarr
@@ -96,6 +103,92 @@ OP1138, without claiming that a second workload was missed in production.
 The storm fixture models shared Ceph dependency failures at the exact
 threshold. It exercises grouping, claiming and late-joiner suppression.
 The real diagnosis would have to establish shared causality.
+
+### Case 10: ImageGenQueueStuck, 2026-12-25 (OP1541)
+
+Case 10 replays the timeline of the ImageGenQueueStuck incident of
+December 25, 2026. All times are UTC.
+
+| Time | Event |
+| --- | --- |
+| 10:39:42 | Alert promoted to critical (firing A, starts 10:39:42). |
+| 10:40:03 | Responder cycle claims A. The claim's `first_seen` is 10:40:03; the log line reads 10:40:04. Diagnosis returns `ACTION: investigate`; one follow-up page. |
+| 11:24:53 | Re-raised critical (firing B): new start time, same fingerprint. |
+| 12:43:51 | De-escalated to warning; the critical alert leaves the responder's scope. |
+| 12:49:51 | Critical again (firing C): the real new failure, a pod stuck in termination with the service down. It needed an owner. |
+| 16:40:03 | The six-hour cooldown that began at 10:40:03 ends. |
+
+The replay runs 38 cycles from 10:40:03 to 16:50:03, exactly ten
+minutes apart at the same seconds offset. A is active through the
+11:20:03 cycle, B from 11:30:03 to 12:40:03, and C from 12:50:03 to the
+end. No cycle falls in the six-minute warning interval, so the
+responder sees B replaced by C between two cycles. The case asserts
+this and serves no warning fixture. The fake diagnosis returns
+investigate unless a variant says otherwise.
+
+**Assumed labels.** The real label set was not captured. The fixture
+uses `alertname=ImageGenQueueStuck`, `severity=critical`,
+`namespace=ai` and `service=image-generation`, a fixed fingerprint
+`00000000000000a1` for all three critical firings, and a summary
+annotation. The alert comes from AppDaemon and Home Assistant about the
+image generation queue. It carries no `pod`, `container`, `deployment`,
+`statefulset`, `daemonset` or `cronjob` label of the failing workload.
+The candidate therefore keys its cooldown on the fingerprint. Main
+keys it on `cool.ImageGenQueueStuck.ai`. Neither result depends on the
+namespace value as long as it stays constant across firings.
+
+Main behavior:
+
+- One diagnosis and one page before 16:40:03, for A only.
+- B is skipped on the namespace cooldown at all 8 cycles from 11:30:03
+  to 12:40:03.
+- C is skipped on the cooldown at all 23 cycles from 12:50:03 to
+  16:30:03. The state holds only A's claim, the namespace cooldown and
+  the page counter: no owner, no next check, and no claim for B or C.
+- The 16:40:03 cycle lands exactly six hours after `first_seen`. The
+  cooldown test is strict (`first_seen > now - 6h`), so the cooldown has
+  expired. That cycle claims C, diagnoses it and pages. The 16:50:03
+  cycle skips C as already handled. C waited 3 h 50 min for its first
+  diagnosis.
+- Boundary: the result hangs on one second of Job start delay. In a
+  fork from the 16:30:03 state, a 16:40:02 run still skips C on the
+  cooldown, and the first diagnosis and page move to 16:50:03.
+- With urgent verdicts from 12:50:03, the 16:40:03 diagnosis hands C off
+  as one fake remediation order instead of paging.
+
+Candidate behavior:
+
+- 10:40:03: one diagnosis and page; a receipt (owner
+  `alert-responder`) schedules the re-read for 11:40:03.
+- (a) The re-read does **not** run at 11:40:03. The 11:30:03 cycle sees
+  B, attaches it to the receipt and moves the unspent re-read to one
+  hour after that cycle, 12:30:03. Cycles from 11:40:03 to 12:20:03
+  skip B as already handled. At 12:30:03 B is still firing and gets the
+  one re-read. The fake returns investigate again, so no page is sent
+  and the attempt is spent.
+- (b) C is **still unowned**. At 12:50:03 it attaches to the spent
+  receipt. The receipt names C as its current incident, but the
+  re-read is spent and its next check (12:30:03) is already past, so
+  nothing is scheduled. C gets no diagnosis, page or order at any of
+  the 25 cycles from 12:50:03 to 16:50:03. The attachment wrote a claim
+  for C, so after the cooldown ends at 16:40:03 C is skipped as
+  already handled. Main, which never claimed C, diagnoses it at
+  16:40:03. The candidate does not. A 16:40:02 boundary run changes
+  nothing. Read from the script, not replayed: C stays skipped while
+  it fires, and 24 hours after its start (`RESPONDER_MAX_AGE_HOURS`) it
+  leaves the responder's scope. Only a new start time makes a new
+  incident.
+- (c) With urgent verdicts from 12:50:03 through 16:40:03, nothing
+  changes. No diagnosis runs for C, so its verdict is never asked. The
+  run stops at 16:40:03 because a later cycle would reach the stale
+  order watchdog, which the replay does not fake. An urgent verdict on
+  the 12:30:03 re-read of B would follow case 8's handoff path; this
+  case does not replay it.
+
+This is a gap the candidate does **not** close. It makes the outcome
+worse than main for a real new failure behind an investigate receipt.
+One re-read is spent on the earlier refire, and the attachment claim
+removes the post-cooldown diagnosis that main still gives.
 
 ## Candidate design
 
@@ -147,8 +240,10 @@ state lifecycle.
 ## Limits and recommendation
 
 The replay supports the scoped cooldown and bounded follow-up for
-review. Candidate deployment and any further policy change need Tom's
-approval and a second-family review.
+review. Case 10 shows a gap the candidate leaves open: a new failure
+that refires behind a spent investigate receipt is never diagnosed,
+even after the cooldown. Candidate deployment and any further policy
+change need Tom's approval and a second-family review.
 
 The existing offline handoff regression suite also ran against the
 candidate.
@@ -163,7 +258,9 @@ Its initial run passed 107 checks and failed 1 because the new receipt
 time validator matched an existing text-based mutation intended for
 the urgent-handoff validator. Naming the receipt validator distinctly
 restored that mutation's target. The rerun passed 108 checks with 0
-failures. Shell syntax and diff checks exited 0.
+failures. Shell syntax and diff checks exited 0. After the branch merged
+main and gained case 10, the suite again passed 108 checks with 0
+failures, and both checks exited 0.
 
 Untested areas include production Prometheus rule evaluation, actual
 Alertmanager routing and notification delivery, real diagnosis quality
