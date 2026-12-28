@@ -95,10 +95,18 @@ def behavior():
     tests = []
     hi = (S, "90%")
     tests.append(group(
-        "memory: one 15s peak above 85% fires for 1m, names the session, keeps firing 30m",
+        "memory: one 15s peak above 85% fires at once, names the session, keeps firing 30m",
         [ws(S, PEAK), limit(S, const(8 * GI))],
-        [check("2m30s", MEM), check("3m30s", MEM), check("4m", MEM, hi),
+        [check("2m30s", MEM), check("3m", MEM, hi), check("4m", MEM, hi),
          check("10m", MEM, hi), check("37m", MEM, hi), check("40m", MEM)]))
+    # The readings of dev-env-1228-211116 on 2026-12-28, 0m = 21:24:00Z. The kernel killed
+    # it at 6m10s. With the earlier 1 minute wait this fired at 4m.
+    tests.append(group(
+        "memory: the kill of 2026-12-28 is warned of at the first sample above 85%",
+        [ws(S, f"{1.67 * GI}x10 {2.82 * GI} {3.58 * GI} {3.98 * GI}x20"),
+         limit(S, const(4 * GI))],
+        [check("2m30s", MEM), check("3m", MEM, (S, "89.5%")),
+         check("3m30s", MEM, (S, "99.5%"))]))
     tests.append(group(
         "memory: 80% held for 20m stays silent",
         [ws(S, const(0.8 * 8 * GI)), limit(S, const(8 * GI))],

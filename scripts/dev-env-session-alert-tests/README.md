@@ -27,8 +27,8 @@ then `promtool test rules` on two files that `fixtures.py` writes:
   check also pins the percentage the warning would show;
 - three groups on the real rules that pin the rendered summary and description.
 
-With `--mutations` it also breaks each warning on purpose, 17 ways: thresholds moved,
-`<` to `<=`, the 5 minute peak cut to 30 seconds, `max by (pod, uid)` dropped from the
+With `--mutations` it also breaks each warning on purpose, 18 ways: thresholds moved,
+`<` to `<=`, the 5 minute peak cut to 30 seconds, a 1 minute wait on the memory rule, `max by (pod, uid)` dropped from the
 limit side or changed to `min by` there and to `sum by` on the working-set side, the
 limit selector without `container`, `namespace` or `resource`, the join without `uid`,
 the `home-` claim filters widened, `min by` changed to `max by` or `sum by`, and
@@ -50,8 +50,9 @@ same result.
 
 ## Matrix
 
-Memory: a single 15s peak at 90% fires after its 1 minute hold and names the session,
-then keeps firing for 30 minutes; 80% and exactly 85% stay silent; a limit raised in
+Memory: a single 15s peak at 90% fires at the next evaluation and names the session,
+then keeps firing for 30 minutes; the readings of the kill on 2026-12-28 fire at the
+first sample above 85%; 80% and exactly 85% stay silent; a limit raised in
 place from 8Gi to 24Gi clears the alert once `keep_firing_for` runs out; a container
 restart with a new container id gives one alert at 90%, and a restart at 50% stays
 silent. A pod replaced under the same name by a smaller one (the rescue hold pod, 8Gi
@@ -71,8 +72,10 @@ and 11%) gives one alert, on the lower value; two sessions give two alerts.
 
 ## What the tests cannot show
 
-A kill between two 15s cAdvisor samples, or in the 60 to 90 seconds between the first
-sample above 85% and the warning, comes before it. The tests use the label sets seen live on
+A kill between two 15s cAdvisor samples, or before the next rule evaluation (every
+30s), comes before the warning. After a raise in place, kube-state-metrics can report
+the old limit for up to 60s more; memory that jumps above it in that time gives a false
+warning. The tests use the label sets seen live on
 2026-12-28; a change to those labels upstream is not covered. The pod uid comes from
 cAdvisor's cgroup id (`/kubepods/burstable/pod<uid>/<container>`); an id in another shape
 matches no limit and the memory warning stays silent.
