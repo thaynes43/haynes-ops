@@ -32,9 +32,10 @@ mutate() {
   grep -E '^ *(name|alertname|rule): ' "${tmp}/mutation.log" | sort -u | cut -c1-160 | sed 's/^ */    /' || true
 }
 mutate "memory threshold 0.85 -> 0.95" DevEnvSessionMemoryHigh "> 0.85" "> 0.95"
-mutate "memory peak window 5m -> current value" DevEnvSessionMemoryHigh "\[5m\]" "[30s]"
+mutate "memory peak window 5m -> 30s" DevEnvSessionMemoryHigh "\[5m\]" "[30s]"
 mutate "memory limit side without max by (pod)" DevEnvSessionMemoryHigh 'max by \(pod\) \(\s+kube_pod_container_resource_limits' '(kube_pod_container_resource_limits'
 mutate "HOME space threshold 0.15 -> 0.10" DevEnvSessionHomeSpaceLow "< 0.15" "< 0.10"
+mutate "HOME space min by session -> max by session" DevEnvSessionHomeSpaceLow "min by" "max by"
 mutate "HOME claim filter home-.+ -> .+" DevEnvSessionHomeSpaceLow 'persistentvolumeclaim=~"home-.\+"' 'persistentvolumeclaim=~".+"'
 mutate "HOME inodes threshold 0.10 -> 0.05" DevEnvSessionHomeInodesLow "< 0.10" "< 0.05"
 mutate "HOME inodes min by session -> sum by session" DevEnvSessionHomeInodesLow "min by" "sum by"

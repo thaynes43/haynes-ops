@@ -27,7 +27,7 @@ then `promtool test rules` on two files that `fixtures.py` writes:
 
 With `--mutations` it also breaks each warning on purpose (a threshold moved, the 5
 minute peak cut to 30 seconds, `max by (pod)` dropped from the limit side, the `home-`
-claim filter widened, `min by` changed to `sum by`). It requires the matrix to fail
+claim filter widened, `min by` changed to `max by` or `sum by`). It requires the matrix to fail
 each time, names the groups that caught it, and finally reruns the restored rules.
 
 ## Timing
@@ -48,11 +48,11 @@ give two alerts; a missing limit gives no alert.
 HOME: 14% free bytes fires at 15 minutes, not before; 16% stays silent; a drop at 10
 minutes fires at 25 minutes and keeps firing 30 minutes after recovery; 9% free inodes
 fires and 11% does not; `dev-env-shared` and NaN inodes never fire; a `home-` claim in
-another namespace never fires; a claim reported by two nodes gives one alert; two
-sessions give two alerts.
+another namespace never fires; a claim reported by two nodes at 14% and 16% (inodes 9%
+and 11%) gives one alert, on the lower value; two sessions give two alerts.
 
 ## What the tests cannot show
 
-A kill between two 15s cAdvisor samples, or less than a minute after the first sample
-above 85%, comes before the warning. The tests use the label sets seen live on
+A kill between two 15s cAdvisor samples, or in the 60 to 90 seconds between the first
+sample above 85% and the warning, comes before it. The tests use the label sets seen live on
 2026-12-28; a change to those labels upstream is not covered.

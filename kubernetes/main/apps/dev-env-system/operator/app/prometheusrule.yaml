@@ -52,7 +52,8 @@
 # container_spec_memory_limit_bytes is not collected here. A 5 minute peak, not the
 # current value: in the data of 2026-12-23 most peaks above 85% lasted under a minute.
 # max by pod joins the old and new container series across a container restart.
-# A kill between two 15s samples, or within a minute of the first high one, comes first.
+# A kill between two 15s samples, or in the 60 to 90 seconds between the first high
+# sample and the warning, comes first.
 #
 # DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow (OP1480): a claim
 # home-<session> has under 15% of its bytes, or under 10% of its inodes, free for 15
@@ -204,7 +205,7 @@ spec:
               This warning pages nobody and shows only in Alertmanager and Grafana. An
               automated responder reports it and changes nothing: it never suspends,
               resizes or restarts a session. A sudden runaway can still be killed before
-              this fires.
+              this fires. The warning stays up to 30 minutes after a fix.
         - alert: DevEnvSessionHomeSpaceLow
           expr: |
             min by (session) (
@@ -227,13 +228,11 @@ spec:
             description: >-
               Session {{ $labels.session }} should clear its own caches (Go build
               cache, npm cache, browser downloads) and push its work. HOME growth is not
-              enabled yet. Never delete another session's files. The cluster's
-              KubePersistentVolumeFillingUp warning also needs a forecast of full within
-              4 days, and its critical form starts under 3%.
+              enabled yet. Never delete another session's files.
               This warning pages nobody and shows only in Alertmanager and Grafana. An
               automated responder reports it and changes nothing: it never suspends,
-              resizes or restarts a session. A sudden runaway can still be killed before
-              this fires.
+              resizes or restarts a session. A sudden burst of writes can still fill HOME
+              before this fires. The warning stays up to 30 minutes after a fix.
         - alert: DevEnvSessionHomeInodesLow
           expr: |
             min by (session) (
@@ -257,10 +256,8 @@ spec:
               Many small files fill the inodes, often caches. Session
               {{ $labels.session }} should clear its own caches (Go build cache, npm
               cache, browser downloads) and push its work. HOME growth is not enabled
-              yet. Never delete another session's files. The cluster's
-              KubePersistentVolumeInodesFillingUp warning also needs a forecast of full
-              within 4 days, and its critical form starts under 3%.
+              yet. Never delete another session's files.
               This warning pages nobody and shows only in Alertmanager and Grafana. An
               automated responder reports it and changes nothing: it never suspends,
-              resizes or restarts a session. A sudden runaway can still be killed before
-              this fires.
+              resizes or restarts a session. A sudden burst of writes can still fill HOME
+              before this fires. The warning stays up to 30 minutes after a fix.

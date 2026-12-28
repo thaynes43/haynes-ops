@@ -171,9 +171,9 @@ def behavior():
          *home("inodes", f"home-{S}", 5, namespace="dev-tools")],
         [check("20m", SPACE), check("20m", INODES)]))
     tests.append(group(
-        "space and inodes: a claim reported by two nodes gives one alert",
-        [*home("space", f"home-{S}", 14), *home("space", f"home-{S}", 14, node="talosw03"),
-         *home("inodes", f"home-{S}", 9), *home("inodes", f"home-{S}", 9, node="talosw03")],
+        "space and inodes: a claim reported by two nodes gives one alert on the lower value",
+        [*home("space", f"home-{S}", 14), *home("space", f"home-{S}", 16, node="talosw03"),
+         *home("inodes", f"home-{S}", 9), *home("inodes", f"home-{S}", 11, node="talosw03")],
         [check("16m", SPACE, S), check("16m", INODES, S)]))
     tests.append(group(
         "space and inodes: two sessions low give two alerts each",
@@ -183,10 +183,13 @@ def behavior():
     return dict(rule_files=["rules-noann.yaml"], evaluation_interval="30s", tests=tests)
 
 
-COMMON = (
+PAGES = (
     "This warning pages nobody and shows only in Alertmanager and Grafana. An automated "
     "responder reports it and changes nothing: it never suspends, resizes or restarts a "
-    "session. A sudden runaway can still be killed before this fires.")
+    "session.")
+AFTER = "The warning stays up to 30 minutes after a fix."
+MEM_TAIL = f"{PAGES} A sudden runaway can still be killed before this fires. {AFTER}"
+HOME_TAIL = f"{PAGES} A sudden burst of writes can still fill HOME before this fires. {AFTER}"
 HOME_CARE = (
     "should clear its own caches (Go build cache, npm cache, browser downloads) and push "
     "its work. HOME growth is not enabled yet. Never delete another session's files.")
@@ -203,20 +206,16 @@ def annotations():
             f"then `agent-run resume {S}`. This needs agent-run 2.118.0 or later. Only Tom, "
             f"a trusted client, a workbench session or the session's own parent may do it. "
             f"The conversation and HOME are kept. If the session is already at the maximum, "
-            f"only less parallel work helps. {COMMON}"))
+            f"only less parallel work helps. {MEM_TAIL}"))
     space = dict(
         summary=f"dev-env session {S} has 14% of its HOME space free.",
         description=(
-            f"Session {S} {HOME_CARE} The cluster's KubePersistentVolumeFillingUp warning "
-            f"also needs a forecast of full within 4 days, and its critical form starts "
-            f"under 3%. {COMMON}"))
+            f"Session {S} {HOME_CARE} {HOME_TAIL}"))
     inodes = dict(
         summary=f"dev-env session {S} has 9% of its HOME inodes free.",
         description=(
             f"Many small files fill the inodes, often caches. Session {S} {HOME_CARE} "
-            f"The cluster's KubePersistentVolumeInodesFillingUp warning also needs a "
-            f"forecast of full within 4 days, and its critical form starts under 3%. "
-            f"{COMMON}"))
+            f"{HOME_TAIL}"))
     tests = [
         group("rendered memory text", [ws(S, PEAK), limit(S, const(8 * GI))],
               [check("5m", MEM, S, annotations=mem)]),
