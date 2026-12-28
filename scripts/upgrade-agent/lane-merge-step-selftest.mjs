@@ -1121,5 +1121,113 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   rmSync(tmp, { recursive: true, force: true });
 }
 
+// ── 7. OP1544: the pilot shadow against the live pilot rules (stub reads) ──────────────
+// pilotShadow (run-night.mjs) asks, read-only, of every open lane-A PR what the live pilot
+// would answer with that PR pinned at its own head. These cases pin its answers to the rule
+// functions it shares with the live preflight (pilotRecordRefusal first), that a failure
+// stays inside it, that it makes no write call and that its reads and output are bounded.
+// The full leaf, Gatus and dry-run tick cases are in lane-night-dryrun-selftest.mjs.
+{
+  const N = await import(join(RES, 'run-night.mjs'));
+  const LEAF = 'kubernetes/main/apps/fixture/leaf';
+  const good = (pr = 61001, o = {}) => ({ pr, head: String(pr % 10).repeat(40), lane: 'LANE-A', class: 'cluster-change', reason: 'fixture', cluster_effect: 'immediate',
+    commit_count: 1, targets: [LEAF], files: [`${LEAF}/app/helmrelease.yaml`], cluster_wide: [], via_components: [], own_images: [], backup: { stateful: false },
+    gates: { blockers: [] }, packages: [{ name: 'ghcr.io/fixture/leaf', from: '1.2.3', to: '1.2.4' }], package: 'ghcr.io/fixture/leaf', ...o });
+  const calls = [];
+  const readOnly = (cmd, argv) => {
+    calls.push({ cmd, argv });
+    if (!L.isReadOnlyCommand(cmd, argv)) throw new Error(`refused non-read command: ${cmd} ${argv.slice(0, 3).join(' ')}`);
+    return null;
+  };
+  const V0 = { verifyConfig: () => ({ ok: true, gatus_sample_max_age_seconds: 300 }), pilotImageChange: () => null };
+  const shadowOf = (lanes, o = {}) => N.pilotShadow({ lanes, scopes: new Map(), initial: {}, nsFacts: () => ({}), snapshot: null, V: V0, H: null, C: null, rules, run: readOnly,
+    clock: () => NOW, token: { can_merge: false, names: [] }, write: false, liveClasses: [], verifier: null, factsByPr: new Map(), holdRules: [], getJson: async () => null, ...o });
+  const first = async (rec, o) => (await shadowOf([rec], o)).prs[0];
+
+  // every refusal of the shared record rule is the PR's first blocker, word for word
+  const shapes = [
+    ['another lane', { lane: 'LANE-B-AGENT', class: 'rule-agent', reason: 'ceph-csi' }],
+    ['two commits', { commit_count: 2 }],
+    ['another class', { class: 'delayed-cluster-change' }],
+    ['no immediate effect', { cluster_effect: 'none' }],
+    ['two targets', { targets: [LEAF, 'kubernetes/main/apps/fixture/other'] }],
+    ['a target that is not a leaf path', { targets: ['kubernetes/shared/components/arc'], files: ['kubernetes/shared/components/arc/app/helmrelease.yaml'] }],
+    ['a cluster-wide part', { cluster_wide: ['csi'] }],
+    ['a shared component', { via_components: ['app-template -> fixture/leaf'] }],
+    ['an own image', { own_images: ['ghcr.io/thaynes43/x'] }],
+    ['two files', { files: [`${LEAF}/app/helmrelease.yaml`, `${LEAF}/app/kustomization.yaml`] }],
+    ['a file that is not the HelmRelease', { files: [`${LEAF}/app/cronjob.yaml`] }],
+    ['durable state', { backup: { stateful: true } }],
+  ];
+  for (const [name, change] of shapes) {
+    const rec = good(61001, change);
+    const want = N.pilotRecordRefusal(rec, { pr: rec.pr, head: rec.head });
+    const got = await first(rec);
+    ok(want && got.qualifies === false && got.first_blocker === want && got.pr === 61001 && got.head === rec.head, `OP1544 shadow: ${name} is refused with the live rule's own words`, JSON.stringify({ want, got }));
+  }
+  const nightRead = c => c.cmd === 'kubectl' && c.argv[1] === 'cronjobs' && c.argv.includes('metadata.name=upgrade-shepherd-upgrade-night');
+  ok(calls.length === shapes.length && calls.every(nightRead), 'OP1544 shadow: a PR refused by the record rule costs no read; the one read per shadow is the night CronJob (a lane check)', JSON.stringify(calls.filter(c => !nightRead(c))));
+
+  // the PR's own gates, its exact-head checks, the hold list, then the runtime evidence
+  const gated = await first(good(61002, { gates: { blockers: ['settle gate: F1 main has a change Flux has not applied', 'outside the merge window (01:00-05:45 America/New_York, now 07:00)'] } }));
+  ok(gated.first_blocker === 'settle gate: F1 main has a change Flux has not applied' && gated.blockers === 3, 'OP1544 shadow: the PR\'s gate blockers count, in the live order', JSON.stringify(gated));
+  const win = await shadowOf([good(61003, { gates: { blockers: ['outside the merge window (01:00-05:45 America/New_York, now 07:00)'] } })]);
+  ok(win.lane.tick.includes('outside the merge window (01:00-05:45 America/New_York, now 07:00)') && !/merge window/.test(win.prs[0].first_blocker || ''), 'OP1544 shadow: the merge window is the lane\'s blocker, not the PR\'s', JSON.stringify(win));
+  ok(/failed, missing or stale checks/.test(gated.first_blocker === null ? '' : (await first(good(61004))).first_blocker), 'OP1544 shadow: a PR whose exact head has no proved checks is refused (strictCheckRefusal)');
+  const facts = new Map([[61005, { checks: L.expectedChecks([`${LEAF}/app/helmrelease.yaml`], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: '2026-11-11T15:00:00Z', completed_at: '2026-11-11T15:10:00Z' })) }]]);
+  const img = await first(good(61005), { factsByPr: facts });
+  ok(img.first_blocker === 'the exact head must edit only one third-party tag and digest pin with a known previous digest' && calls.some(c => c.argv.includes(`repos/${M.REPO}/commits/${'5'.repeat(40)}`)),
+    'OP1544 shadow: with green checks it reads the exact head commit and refuses a change that is not one pin', JSON.stringify({ img, calls: calls.map(c => c.argv.join(' ')) }));
+  const noHolds = await first(good(61005), { factsByPr: facts, holdRules: null });
+  ok(noHolds.first_blocker === 'unreadable: .renovate/holds.json5', 'OP1544 shadow: unreadable holds refuse (fail closed)', JSON.stringify(noHolds));
+  const pin = { repo: 'ghcr.io/fixture/leaf', from: { tag: '1.2.3', digest: `sha256:${'2'.repeat(64)}` }, to: { tag: '1.2.4', digest: `sha256:${'3'.repeat(64)}` } };
+  const leaf = await first(good(61005), { factsByPr: facts, V: { ...V0, pilotImageChange: () => pin } });
+  ok(leaf.first_blocker === 'unreadable: leaf Flux, workload or storage lists' && leaf.qualifies === false, 'OP1544 shadow: a pin edit goes on to pilotLeaf, which refuses unreadable leaf lists', JSON.stringify(leaf));
+
+  // a failure stays in its PR; the next PR is still answered; the whole never rejects
+  const boom = { ...V0, pilotImageChange: rec => { if (rec.pr === 61005) throw new Error(`boom with ghs_${'a'.repeat(30)} inside`); return null; } };
+  const both = await shadowOf([good(61005), good(61006)], { factsByPr: new Map([...facts, [61006, facts.get(61005)]]), V: boom });
+  ok(/^the shadow check failed: /.test(both.prs[0].first_blocker) && !/ghs_/.test(both.prs[0].first_blocker) && both.prs[1].first_blocker === 'the exact head must edit only one third-party tag and digest pin with a known previous digest',
+    'OP1544 shadow: a check that throws is that PR\'s blocker (no token in it), and the next PR is still checked', JSON.stringify(both.prs));
+  let rejected = false, whole = null;
+  try { whole = await N.safePilotShadow({ lanes: [good()], V: null, rules, run: readOnly, clock: () => NOW, liveClasses: [] }); } catch { rejected = true; }
+  ok(!rejected && whole?.prs === null && /^the pilot shadow did not finish: /.test(whole.lane?.error || ''), 'OP1544 shadow: a failure of the whole is recorded, never raised (safePilotShadow)', JSON.stringify(whole));
+
+  // no write call: every command it ran was a read, and it was handed no write function
+  ok(calls.length > 0 && calls.every(c => L.isReadOnlyCommand(c.cmd, c.argv)), 'OP1544 shadow: every command the shadow ran is a read', JSON.stringify([...new Set(calls.map(c => c.argv.slice(0, 2).join(' ')))]));
+  const src = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
+  const body = src.slice(src.indexOf('export async function pilotShadow('), src.indexOf('export async function safePilotShadow('));
+  ok(body.length > 500 && !/writeLaneState|ghWrite|callMerge|laneMergeStep|activity\.merge|reservePilot|writeLock|applyHistory|writePrRecords|runRetry|claimStep|pilotClaimRefusal\(|spawn|fetch\(|\.write\(/.test(body),
+    'OP1544 shadow (static): its source calls no write, merge, lock, history, claim, spawn or fetch function', body.length);
+  const assess = src.slice(src.indexOf('async function assessPilot('), src.indexOf('// ── OP1544: the pilot shadow'));
+  const adds = [...assess.matchAll(/\badd\(([A-Za-z.]+)\(/g)].map(m => m[1]);
+  ok(JSON.stringify(adds) === JSON.stringify(['strictCheckRefusal', 'pilotControllerRefusal', 'H.pilotHistoryRefusal', 'pilotRecoveryRefusal', 'recoverable']) &&
+    ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotRecoveryRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
+    /pilotClaimRefusal/.test(body) && src.includes('const reason = pilotRecordRefusal(candidate, PILOT);'),
+  'OP1544 shadow (static): the live preflight\'s rule calls are the known set, and the shadow calls each of them (the claim is listed as not checked)', JSON.stringify(adds));
+  ok(/const shadow = MODE === 'dryrun' \? await safePilotShadow\(/.test(src) && (src.match(/safePilotShadow\(/g) || []).length === 2 &&
+    src.indexOf('await safePilotShadow(') > src.indexOf('const step = rollback?.step') && src.indexOf('await safePilotShadow(') < src.indexOf('const summary = {\n    mode: MODE'),
+  'OP1544 shadow (static): the tick runs it in dry-run only, once, after the merge step and before the summary');
+
+  // bounds: PRs, runtime checks per tick, the time budget, the length of a blocker
+  const many = await shadowOf(Array.from({ length: 7 }, (_, i) => good(61010 + i, { lane: 'LANE-B-OWNER' })), { limits: { ...N.SHADOW_LIMITS, max_prs: 5 } });
+  ok(many.prs.length === 5 && many.lane.omitted === 2, 'OP1544 shadow: at most max_prs entries; the rest are counted as omitted', JSON.stringify(many.lane));
+  const four = [61005, 61006, 61007].map(n => good(n));
+  const fx4 = new Map(four.map(r => [r.pr, facts.get(61005)]));
+  const capped = await shadowOf(four, { factsByPr: fx4, limits: { ...N.SHADOW_LIMITS, max_deep: 1 } });
+  ok(capped.lane.deep_checked === 1 && JSON.stringify(capped.lane.capped) === '[61006,61007]' && /at most 1 PRs get the runtime check/.test(capped.prs[2].first_blocker), 'OP1544 shadow: at most max_deep PRs get the read-making runtime check per tick', JSON.stringify(capped.lane));
+  calls.length = 0;
+  const late = await shadowOf(four, { factsByPr: fx4, spent: () => 1e9 });
+  ok(late.prs.every(p => p.first_blocker === 'not checked: the shadow time budget is used this tick') && late.lane.deep_checked === 0 && calls.length === 0 && /night CronJob/.test(late.lane.tick.join()),
+    'OP1544 shadow: with the time budget used it reads nothing more and says so', JSON.stringify(late));
+  const long = await first(good(61020, { gates: { blockers: ['x'.repeat(5000)] } }));
+  ok(long.first_blocker.length === 200, 'OP1544 shadow: a blocker is cut to 200 characters');
+  const lanes = await shadowOf([good()], { stop: 'paused (data.pause on upgrade-lane-state)' });
+  ok(lanes.lane.tick[0] === 'paused (data.pause on upgrade-lane-state)' && lanes.lane.activation.some(a => /explicit UPGRADE_NIGHT_PILOT_PR/.test(a)) && lanes.lane.activation.some(a => /stateless-leaf class alone/.test(a)) &&
+    lanes.lane.activation.some(a => /rollback is unavailable/.test(a)) && /pilotClaimRefusal/.test(lanes.lane.not_checked.join()), 'OP1544 shadow: the lane conditions are listed once: a stop, and what activation must set', JSON.stringify(lanes.lane));
+  const set = await shadowOf([good()], { liveClasses: [M.PILOT_CLASS] });
+  ok(!set.lane.activation.some(a => /class alone/.test(a)), 'OP1544 shadow: with the stateless-leaf class alone set, the class is not listed', JSON.stringify(set.lane.activation));
+}
+
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

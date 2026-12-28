@@ -668,5 +668,36 @@ section('12. real morning tick, isolated runner and dashboard (OP1230)');
     rmSync(dir, { recursive: true, force: true });
   }
 }
+section('OP1544. the pilot shadow in the morning facts (dry-run)');
+{
+  const H1 = '1'.repeat(40), H2 = '2'.repeat(40);
+  const a = compose({ pilotShadow: { prs: [{ pr: 5449, head: H1, qualifies: true, first_blocker: null }, { pr: 5326, head: H2, qualifies: false, first_blocker: 'the pinned change does not name one private leaf HelmRelease path' }], error: null } });
+  const f = a.morning.facts.pilot_shadow;
+  ok(Array.isArray(f) && f.length === 2 && f.find(x => x.pr === 5449)?.qualifies === true && f.find(x => x.pr === 5449).qualified_at === new Date(LAST).toISOString() && f.find(x => x.pr === 5449).qualified_head === H1 &&
+    f.find(x => x.pr === 5326)?.first_blocker === 'the pinned change does not name one private leaf HelmRelease path' && f.find(x => x.pr === 5326).qualified_at === null && !('pilot_shadow_error' in a.morning.facts),
+  'each lane-A PR has the shadow\'s answer; a qualifying one carries when and at which head', JSON.stringify(f));
+  const plain = compose();
+  ok(a.morning.text === plain.morning.text && !('pilot_shadow' in plain.morning.facts) && JSON.stringify(a.delivery) === JSON.stringify(plain.delivery), 'the shadow changes the facts only: the text and the delivery copy are the same; no shadow given, no key');
+  const later = LAST + 15 * 60e3;
+  const b = S.composeMorning({ now: later, mode: 'dryrun', rules, prevText: JSON.stringify(a.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [],
+    pilotShadow: { prs: [{ pr: 5449, head: H2, qualifies: false, first_blocker: 'settle gate: F2 the target has not applied the source revision' }, { pr: 5530, head: H1, qualifies: false, first_blocker: 'x' }], error: null } });
+  const g = b.morning.facts.pilot_shadow, u = g.find(x => x.pr === 5449);
+  ok(u?.qualifies === false && u.qualified_at === new Date(LAST).toISOString() && u.qualified_head === H1 && u.head === H2 && u.ticks === 2 && g.find(x => x.pr === 5326)?.ticks === 1 && g.length === 3,
+    'a later tick of the same night keeps when a PR last qualified, adds new PRs and keeps PRs that left', JSON.stringify(g));
+  ok(g[0].at === new Date(later).toISOString() && g.at(-1).pr === 5326, 'the most recently seen come first');
+  const next = S.composeMorning({ now: LAST + 24 * 3600e3, mode: 'dryrun', rules, prevText: JSON.stringify(b.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [],
+    pilotShadow: { prs: [], error: null } });
+  ok(next.morning.facts.night !== b.morning.facts.night && JSON.stringify(next.morning.facts.pilot_shadow) === '[]', 'a new night starts empty');
+  const err = compose({ pilotShadow: { prs: null, error: 'the pilot shadow did not finish: boom' } });
+  ok(JSON.stringify(err.morning.facts.pilot_shadow) === '[]' && err.morning.facts.pilot_shadow_error === 'the pilot shadow did not finish: boom' && err.ok, 'a shadow that did not finish is recorded, and the summary is still composed', JSON.stringify(err.morning.facts.pilot_shadow_error));
+  const flood = compose({ pilotShadow: { prs: Array.from({ length: 90 }, (_, i) => ({ pr: 6000 + i, head: 'zz', qualifies: false, first_blocker: `ghs_${'a'.repeat(30)}\u202e ${'w'.repeat(900)}` })), error: null } });
+  const ff = flood.morning.facts.pilot_shadow;
+  ok(ff.length === S.SHADOW_FACTS_MAX && ff.every(x => x.head === null && [...x.first_blocker].length <= 2 * rules.night.summary.max_reason_chars && !/ghs_|\u202e/.test(x.first_blocker)) && Buffer.byteLength(JSON.stringify(ff)) < 16 * 1024,
+    'at most 40 entries, each blocker cleaned and cut, a malformed head dropped: under 16 KiB', String(Buffer.byteLength(JSON.stringify(ff))));
+  ok(compose({ pilotShadow: { prs: [{ pr: -1 }, { pr: 'x' }, null], error: null } }).morning.facts.pilot_shadow.length === 0, 'entries without a PR number are dropped');
+  const rn = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
+  ok(/\.\.\.\(MODE === 'dryrun' \? \{ pilotShadow: \{ prs: summary\.pilot_shadow, error: summary\.pilot_shadow_lane\?\.error \?\? null \} \} : \{\}\)/.test(rn), 'the tick passes the shadow to the morning summary in dry-run only');
+}
+
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

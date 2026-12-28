@@ -690,6 +690,42 @@ The outcome of the call:
   pass.
   The existing owed rollback path runs first and retains its own pause and safety gates.
 
+### The pilot shadow in dry-run (OP1544)
+
+A dry-run tick asks of every open lane-A PR what the live pilot would answer if that PR
+were pinned at its own head. It calls the same rule functions as the live preflight, in
+the same order: the record rule (`pilotRecordRefusal`), the PR's gates, the exact-head
+checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), the Gatus
+witness and the revert destination. It keeps no copy of a rule. Live mode does not run it.
+
+- `summary.pilot_shadow` is a list of `{pr, head, qualifies, first_blocker, blockers}`, at
+  most 50 entries, each blocker cut to 200 characters.
+- `summary.pilot_shadow_lane` lists what belongs to the lane, once: `tick` (the merge
+  window, the night CronJob, the history slot, a pause or rollback stop), `activation`
+  (what an activation PR sets: live mode with an explicit `UPGRADE_NIGHT_PILOT_PR` and
+  `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone, verdict and claim writes),
+  `not_checked` (the rollback claim, which live checks last), `deep_checked`, `capped`,
+  `omitted` and `error`.
+- `summary.would_merge` in dry-run is the live rule: the first PR in the tick's order that
+  qualifies, when no `tick` condition holds. `summary.would_merge_broad` and
+  `summary.why_none_broad` keep the broad class comparison dry-run made before. That one
+  still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
+- The morning facts carry `pilot_shadow` for the night: each PR's last answer, and when and
+  at which head it last qualified (at most 40 entries). The text does not change.
+
+It only reads. Every command goes through the tick's read-only runner. It is handed no
+write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
+source, one Prometheus query and the revert destination), and the whole shadow has a
+30-second budget. It runs after the merge step, so it cannot age that step's gates or hold
+the change lock. A failure in one PR is that PR's `first_blocker`
+(`the shadow check failed: …`). A failure of the whole goes to `pilot_shadow_lane.error`;
+the tick goes on.
+
+```bash
+kubectl -n upgrade-agent get cm upgrade-lane-state -o jsonpath='{.data.summary}' \
+  | jq '{would_merge, why_none, would_merge_broad, pilot_shadow, lane: .pilot_shadow_lane}'
+```
+
 ### Pause and suspend in live mode
 
 See [Kill switch](#kill-switch) for the runtime pause, CronJob suspension and
@@ -2568,7 +2604,9 @@ kubectl -n upgrade-agent logs job/<latest upgrade-shepherd-upgrade-night job>
 ```
 
 `summary.would_merge` is the PR the lane would have merged on that tick. `why_none` says
-why there was no such PR. Each record follows schema `haynes.upgrade-lane/v1`.
+why there was no such PR. In dry-run both follow the live rule (the
+[pilot shadow](#the-pilot-shadow-in-dry-run-op1544)); `would_merge_broad` and
+`why_none_broad` hold the broad class comparison. Each record follows schema `haynes.upgrade-lane/v1`.
 `preapproval` and `schedule` are empty: piece 1 reads no approval (saga 547, comment
 6922). `last_attempt` is set on the merge step's PR only.
 
@@ -2579,7 +2617,8 @@ merge step:
 |---|---|
 | `summary.token_permissions` | `names` (for example `checks:read`, `contents:write`, `pull_requests:write`), `can_merge`, `why` |
 | `summary.live_classes` | the allowlist this tick read (git ships `[]`) |
-| `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result continues to appear in `summary.would_merge` and `summary.merge_step`. |
+| `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result appears in `summary.would_merge_broad` and `summary.merge_step` (OP1544). |
+| `summary.pilot_shadow`, `summary.pilot_shadow_lane` | dry-run only: the live pilot's answer for every lane-A PR, and the lane's own conditions (OP1544) |
 | `summary.change_lock` | `outcome` (`taken-and-released`, `not-taken`, `held after merge …`), `before.state` (`absent`, `free`, `expired`, `held`, `unreadable`), `holder`, `taken_at`, `expires_at`, `released_at`, `took_over_from` and `took_over_phase` (an expired lease taken over), `why` |
 | `summary.merge_step` | `pr`, `head`, `class`, `chosen`, `mode`, `verdict` (`not-run`, `refused`, `would-merge`, `merged`, `merge-failed`, `merge-unknown`), `pr_refusals`, `lane_refusals`, `pr_ready`, `merge_call`, `facts` (`mergeable`, `merge_state`, `mergeable_reads` (story 773), `reference_time`, `main_newer`, `behind_main`) |
 | `summary.owed_work` | the post-merge hook; `built: false` |
@@ -2805,7 +2844,7 @@ regression claim still governs the autonomous handoff.
 ```bash
 node scripts/upgrade-agent/lane-classify-selftest.mjs      # lanes, drift (workflows and shared components), own images, the 27 reviewed PRs, R7/R8/R10
 node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick, the evidence line (OP1544)
-node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate
+node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate, the pilot shadow's rules (OP1544)
 bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd standing aside for a lane change in progress (story 551)
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)

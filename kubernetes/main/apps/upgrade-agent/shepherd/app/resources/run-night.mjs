@@ -98,7 +98,10 @@
 // haynes.upgrade-night-tick/v1), built from the summary alone, scrubbed and capped, so each
 // tick of a night stays in the log, not only the last one in the state.
 // summary.github_writes_by_kind splits summary.github_writes into records, retries, mirrors
-// (story 593's terminal record edits, which now have a log line too) and rollback.
+// (story 593's terminal record edits, which now have a log line too) and rollback. In dry-run,
+// pilotShadow() asks of every lane-A PR, read-only, what the live pilot would answer with that
+// PR pinned (summary.pilot_shadow); dry-run's would_merge reports that rule, and the broad class
+// comparison moves to would_merge_broad. Live mode runs no shadow and decides as before.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -555,7 +558,8 @@ function leafInventory(k, h, ns, V, readChartSource) {
   return { chartSource: { uid: m.uid, generation: m.generation, revision } };
 }
 
-const readPilotChartSource = ns => kget([`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`]);
+const pilotChartSourceArgs = ns => [`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`];
+const readPilotChartSource = ns => kget(pilotChartSourceArgs(ns));
 const transientVolumes = new Set(['name', 'emptyDir', 'configMap', 'secret', 'downwardAPI', 'projected']);
 const ephemeralOnly = spec => Array.isArray(spec?.containers) && spec.containers.length > 0 &&
   (spec.volumes || []).every(v => Object.keys(v).length === 2 && Object.keys(v).every(k => transientVolumes.has(k)));
@@ -735,6 +739,99 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
     },
   };
   return { blockers, leaf, app, guard };
+}
+
+// ── OP1544: the pilot shadow (dry-run only) ──────────────────────────────────
+// Which open lane-A PRs the live pilot would accept, read-only. It calls the rule
+// functions of assessPilot in its order, each PR pinned to its own head:
+// pilotRecordRefusal, the PR's gates, strictCheckRefusal, the image pin and its hold,
+// pilotLeaf, the Gatus witness and the revert destination. It keeps no copy of a rule.
+// What belongs to the lane, not the PR, is listed once: `tick` (the merge window, the night
+// CronJob, the history slot, a pause or rollback stop) and `activation` (what an activation
+// PR sets: live mode, an explicit pin, the class allowlist, verdict and claim writes). The
+// rollback claim (night-claim.mjs pilotClaimRefusal, which runs the coordination library)
+// is not checked here; `not_checked` says so. Every read goes through the run it is handed
+// (the tick's read-only runner), each capped by the shadow's time budget; it is handed no
+// write function. A failure in one PR becomes that PR's blocker. The tick catches a failure
+// of the whole and records it; it never fails or holds the tick.
+export const SHADOW_LIMITS = Object.freeze({ max_prs: 50, max_deep: 5, budget_ms: 30e3, chars: 200 });
+const SHADOW_OUT_OF_TIME = 'not checked: the shadow time budget is used this tick';
+const windowGate = b => typeof b === 'string' && b.startsWith('outside the merge window (');
+export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V, H, C, rules, run, clock, token, write, liveClasses, verifier, factsByPr,
+  holdRules, stop = null, getJson = httpGetJson, prom = PROM, repo = REPO, limits = SHADOW_LIMITS, spent = (t0 => () => performance.now() - t0)(performance.now()) }) {
+  const cut = t => (t == null ? null : String(t).slice(0, limits.chars));
+  const now = clock();
+  const left = () => limits.budget_ms - spent();
+  const timed = (cmd, argv, o = {}) => {
+    if (left() <= 0) throw new Error(SHADOW_OUT_OF_TIME);
+    return run(cmd, argv, { ...o, timeoutMs: Math.max(1000, Math.min(o.timeoutMs ?? 15e3, left())) });
+  };
+  const lane = { tick: [], activation: [], not_checked: ['the rollback claim (night-claim.mjs pilotClaimRefusal): live checks it last'], deep_checked: 0, capped: [], omitted: 0, error: null };
+  const tickWhy = why => { if (why && !lane.tick.includes(cut(why))) lane.tick.push(cut(why)); };
+  if (stop) tickWhy(stop);
+  if (lanes.length) {
+    try { tickWhy(pilotControllerRefusal(timed, rules)); } catch (e) { tickWhy(`unreadable: the night CronJob (${scrubEvidence(M.publicDetail(e?.message), 120)})`); }
+    tickWhy(H ? H.pilotHistoryRefusal(snapshot, now, rules) : 'ordinary upgrade held: durable history is unreadable or incomplete');
+  }
+  lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR and UPGRADE_NIGHT_PILOT_HEAD are required');
+  if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) lane.activation.push('live selection requires the stateless-leaf class alone');
+  const recovery = pilotRecoveryRefusal({ rules, V, C, token, write, verifier });
+  if (recovery) lane.activation.push(recovery);
+  const cfg = V.verifyConfig(rules);
+  let gatus = null;
+  const prs = [];
+  for (const rec of lanes.slice(0, limits.max_prs)) {
+    const entry = { pr: rec?.pr ?? null, head: rec?.head ?? null, qualifies: false, first_blocker: null, blockers: 0 };
+    const blockers = [];
+    const add = why => { if (why) blockers.push(why); };
+    try {
+      const shape = pilotRecordRefusal(rec, { pr: rec.pr, head: rec.head });
+      if (shape) add(shape);
+      else {
+        if (!Array.isArray(rec.gates?.blockers)) add('unreadable: the gates of this PR');
+        for (const b of rec.gates?.blockers || []) if (windowGate(b)) tickWhy(b); else add(b);
+        add(strictCheckRefusal(rec, factsByPr?.get(rec.pr), now, rules));
+        if (!holdRules) add('unreadable: .renovate/holds.json5');
+        if (lane.deep_checked >= limits.max_deep) { add(`not checked: at most ${limits.max_deep} PRs get the runtime check per tick`); lane.capped.push(rec.pr); }
+        else if (left() <= 0) add(SHADOW_OUT_OF_TIME);
+        else {
+          lane.deep_checked++;
+          const image = V.pilotImageChange(rec, L.githubJson(repo, `commits/${rec.head}`, timed), rules);
+          if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
+          const pinHold = image && holdRules && imagePinHold(rec, image, holdRules);
+          if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
+          const scope = scopes?.get(rec.pr);
+          const leaf = image ? pilotLeaf(rec, scope, initial, nsFacts, rules, V, image, ns => M.readKubeList(timed, pilotChartSourceArgs(ns))) : null;
+          add(leaf?.why);
+          if (leaf && !leaf.why) {
+            if (!cfg.ok) add('the verifier configuration (night.verify) is invalid');
+            else {
+              if (!gatus) {
+                if (left() <= 0) throw new Error(SHADOW_OUT_OF_TIME);
+                const at = clock();
+                gatus = { at, answer: await getJson(V.gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds)) };
+              }
+              add(V.pilotAppWitness(scope, initial.ks, gatus.answer, gatus.at, cfg.gatus_sample_max_age_seconds).why);
+            }
+          }
+          if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
+        }
+      }
+    } catch (e) {
+      add(e?.message === SHADOW_OUT_OF_TIME ? SHADOW_OUT_OF_TIME : `the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`);
+    }
+    entry.qualifies = blockers.length === 0;
+    entry.first_blocker = cut(blockers[0] ?? null);
+    entry.blockers = blockers.length;
+    prs.push(entry);
+  }
+  lane.omitted = Math.max(0, lanes.length - limits.max_prs);
+  lane.capped = lane.capped.slice(0, 20);
+  return { prs, lane };
+}
+// What the tick calls: never rejects. A failure of the whole shadow is its answer.
+export async function safePilotShadow(args) {
+  try { return await pilotShadow(args); } catch (e) { return { prs: null, lane: { error: `the pilot shadow did not finish: ${scrubEvidence(M.publicDetail(e?.message), 150)}` } }; }
 }
 
 // ── OP1544: one evidence line per tick ───────────────────────────────────────
@@ -1309,6 +1406,11 @@ async function tick() {
     : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
       pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
   const verdict = step.verdict;
+  // OP1544: in dry-run, which lane-A PRs the live pilot rule would accept (read-only, bounded;
+  // summary.pilot_shadow). It runs after the merge step, so it cannot age the step's gates or
+  // hold the lock. Live mode does not run it. Its failure is recorded, never raised.
+  const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes, scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts, snapshot, V, H, C, rules, run, clock, token,
+    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, factsByPr, holdRules, stop: noSelection ?? null }) : null;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
@@ -1328,6 +1430,21 @@ async function tick() {
     would_merge: pick ? { pr: pick.pr, head: pick.head, class: pick.class, reason: MODE === 'live' ? `LIVE: merge step ${verdict.verdict}` : 'DRY-RUN: nothing was merged' } : null,
     why_none: pick ? null : noSelection ?? (MODE === 'live' ? pilot.blockers[0] : lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
   };
+  // OP1544: a dry run's would_merge is the live rule (the pilot shadow); the broad class
+  // comparison it reported before moves to would_merge_broad and why_none_broad, and still
+  // picks the PR the dry-run merge step rehearses (summary.merge_step).
+  if (MODE === 'dryrun') {
+    const qualifying = new Set((shadow?.prs || []).filter(x => x.qualifies).map(x => x.pr));
+    const livePick = !noSelection && !rollback?.stop && shadow?.prs && !shadow.lane.tick.length ? lanes.filter(r => qualifying.has(r.pr)).sort(order)[0] ?? null : null;
+    summary.would_merge_broad = summary.would_merge;
+    summary.why_none_broad = summary.why_none;
+    summary.would_merge = livePick ? { pr: livePick.pr, head: livePick.head, class: livePick.class, live_class: M.PILOT_CLASS,
+      reason: 'DRY-RUN: the live rule would accept it once pinned and switched on; nothing was merged' } : null;
+    summary.why_none = livePick ? null : noSelection ?? (shadow?.lane?.error ? 'the pilot shadow did not finish (see pilot_shadow_lane.error)'
+      : shadow?.lane?.tick?.[0] ?? (lanes.length ? 'no lane-A PR passes the live pilot rule (see pilot_shadow)' : 'no lane-A candidate'));
+    summary.pilot_shadow = shadow?.prs ?? null;
+    summary.pilot_shadow_lane = shadow?.lane ?? null;
+  }
   for (const r of records) { r.updated = summary.at; r.preapproval = {}; r.schedule = {}; r.last_attempt = {}; }
   if (subjectRec) subjectRec.last_attempt = { at: summary.at, mode: MODE, chosen: subject.chosen, verdict: verdict.verdict, pr_refusals: verdict.pr_refusals || [], lane_refusals: verdict.lane_refusals || [], merge_call: verdict.merge_call || null };
 
@@ -1497,7 +1614,8 @@ async function tick() {
       const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
-        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval });
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval,
+        ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
   summary.morning = morning.ok ? { night: morning.morning.night, ticks_completed: morning.morning.ticks_completed, finished: morning.morning.finished, bytes: morning.morning.bytes, lines_cut: morning.morning.lines_cut } : { error: morning.why };
@@ -1521,7 +1639,12 @@ async function tick() {
   process.stdout.write(`settle gate: ${settleFacts ? lanes.filter(r => r.cluster_effect === 'immediate').map(r => `#${r.pr} ${r.gates.settle.settled ? 'settled' : `NOT settled (${r.gates.settle.blockers.length} blocker${r.gates.settle.blockers.length === 1 ? '' : 's'})`}`).join(', ') : 'not read'}\n`);
   process.stdout.write(`change lock: ${lk.outcome}\n`);
   process.stdout.write(`merge step: ${stepLine}\n`);
-  process.stdout.write(`would merge this tick: ${pick ? `#${pick.pr} (${pick.class})` : `none (${summary.why_none})`}\n`);
+  if (MODE === 'dryrun') {
+    const sw = summary.would_merge, sb = summary.would_merge_broad;
+    process.stdout.write(`would merge this tick (live rule): ${sw ? `#${sw.pr} (${sw.class})` : `none (${summary.why_none})`}; broad class comparison: ${sb ? `#${sb.pr} (${sb.class})` : `none (${summary.why_none_broad})`}\n`);
+    const ps = summary.pilot_shadow;
+    log(`upgrade-night dryrun: pilot shadow: ${!ps ? `NOT RUN: ${summary.pilot_shadow_lane?.error ?? 'unknown'}` : `${ps.length} lane-A PR(s); qualifying ${ps.filter(x => x.qualifies).map(x => `#${x.pr}`).join(', ') || 'none'}${ps.filter(x => !x.qualifies).slice(0, 5).map(x => `; #${x.pr} ${x.first_blocker}`).join('')}; lane: ${summary.pilot_shadow_lane?.tick?.[0] ?? 'open'}`}`);
+  } else process.stdout.write(`would merge this tick: ${pick ? `#${pick.pr} (${pick.class})` : `none (${summary.why_none})`}\n`);
   // story 549: what the PR-write phase did (summary.pr_records, summary.retry)
   const pr = summary.pr_records, list = a => (a || []).map(x => `#${x.pr ?? x}`).join(', ');
   const recLine = pr.written
