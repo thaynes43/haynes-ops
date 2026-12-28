@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Unit tests of the upgrade exporter, on two recorded ConfigMaps.
+
+    python3 scripts/tests/upgrade-exporter/test_exporter.py
+
+fixtures/ is cut from the live ConfigMaps of 2026-12-28: 8 waiting updates and 11 merges.
+The expected numbers were counted by hand from the events. No cluster access.
+"""
+
+from collections import Counter
+from contextlib import redirect_stdout
+import http.server
+import io
+import json
+from pathlib import Path
+import sys
+import threading
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2] / "kubernetes/main/apps/observability/upgrade-exporter/app/resources"))
+sys.dont_write_bytecode = True
+import exporter as X  # noqa: E402
+
+NOW = X.stamp("2026-12-28T12:00:00Z")
+LAST_RUN = X.stamp("2026-12-28T10:45:06.050Z")
+
+
+def recorded(name):
+    return json.loads((HERE / "fixtures" / f"{name}.json").read_text())["data"]
+
+
+def samples(ledger=None, state=None, now=NOW):
+    """What /metrics says for these ConfigMaps: {(name, label values): value}."""
+    def source(name, parse, data):
+        def read(_):
+            if isinstance(data, Exception):
+                raise data
+            return data
+        return X.Source(name, parse, read).get()
+    with redirect_stdout(io.StringIO()):
+        parsed = (source(X.LEDGER, X.parse_ledger, recorded(X.LEDGER) if ledger is None else ledger),
+                  source(X.LANE_STATE, X.parse_lane_state, recorded(X.LANE_STATE) if state is None else state))
+    return {(name, *labels.values()): value for name, labels, value in X.metrics(*parsed, now)}
+
+
+def of(found, name):
+    return {key[1:]: value for key, value in found.items() if key[0] == name and value}
+
+
+def edited(name, key, change):
+    data = recorded(name)
+    value = json.loads(data[key])
+    change(value)
+    data[key] = json.dumps(value)
+    return data
+
+
+def with_events(*events, item="renovate-pr:new", about=None):
+    """The recorded ledger and one more item with these events."""
+    data = edited(X.LEDGER, "items", lambda items: items.update({item: {"name": "x", "type": "minor", "pr": 9001, **(about or {})}}))
+    base = {"item_id": item, "from": None, "recorded_by": "lane", "carrier": {"repo": "x/y", "pr": 9001}}
+    data["events"] += "".join(json.dumps({**base, **event}) + "\n" for event in events)
+    return data
+
+
+def event(kind, to, at, actor="lane", **more):
+    return {"type": kind, "to": to, "at": at, "actor": {"kind": actor}, **more}
+
+
+class Normal(unittest.TestCase):
+    def test_waiting_updates(self):
+        found = samples()
+        self.assertEqual(of(found, "upgrade_items"), {
+            ("A-night", "image-pin", "needed"): 1,      # PR 5324
+            ("A-night", "renovate-pr", "needed"): 1,    # PR 4984
+            ("A-night", "own-image", "blocked"): 1,     # PR 5030
+            ("B-agent", "own-image", "needed"): 1,      # PR 5338
+            ("B-owner", "renovate-pr", "needed"): 2,    # PRs 4758 and 5527
+            ("B-owner", "own-image", "held"): 1,        # PR 4943
+            ("excluded", "renovate-pr", "needed"): 1,   # PR 5339
+        })
+
+    def test_age_counts_from_the_first_version_of_the_pull_request(self):
+        found = of(samples(), "upgrade_item_age_days")
+        self.assertEqual(found["B-owner", "renovate-pr", "needed"], 41.25)  # PR 4758, 2026-11-17 06:00
+        self.assertEqual(found["B-owner", "own-image", "held"], 40.25)      # PR 4943, 2026-11-18 06:00
+        self.assertNotIn(("B-agent", "image-pin", "needed"), found)         # an empty group has no age
+
+    def test_ages_and_sizes_count_the_same_updates(self):
+        found = samples()
+        ages = Counter()
+        for (age, _), value in of(found, "upgrade_items_by_age").items():
+            ages[age] += value
+        self.assertEqual(ages, {"over 4 weeks": 4, "1 to 4 weeks": 3, "under 1 week": 1})
+        self.assertEqual(sum(ages.values()), sum(of(found, "upgrade_items").values()))
+
+    def test_recent_merges(self):
+        found = of(samples(), "upgrade_attempts_recent")
+        self.assertEqual({key: value for key, value in found.items() if key[2] == "30d"}, {
+            ("auto", "verified", "30d"): 4, ("auto", "given_up", "30d"): 1, ("auto", "failed", "30d"): 1,
+            ("shepherd", "verified", "30d"): 2, ("hand", "verified", "30d"): 2, ("hand", "failed", "30d"): 1})
+        self.assertEqual({key: value for key, value in found.items() if key[2] == "7d"}, {
+            ("auto", "verified", "7d"): 4, ("auto", "given_up", "7d"): 1, ("shepherd", "verified", "7d"): 2})
+
+    def test_the_rest(self):
+        found = samples()
+        self.assertEqual(found["upgrade_lane_live",], 0)
+        self.assertEqual(found["upgrade_renovate_pending_approval",], 4)
+        for name in (X.LEDGER, X.LANE_STATE):
+            self.assertEqual(found["upgrade_source_readable", name], 1)
+            self.assertEqual(found["upgrade_source_data_timestamp_seconds", name], LAST_RUN)
+
+    def test_no_free_text_and_a_bounded_number_of_series(self):
+        parsed = X.parse_ledger(recorded(X.LEDGER)), X.parse_lane_state(recorded(X.LANE_STATE))
+        page = X.render(X.metrics(*parsed, NOW))
+        for about in json.loads(recorded(X.LEDGER)["items"]).values():
+            self.assertNotIn(f'"{about["name"]}"', page)
+            self.assertNotIn(str(about["pr"]), page)
+        self.assertLess(page.count("\n"), 200)
+
+
+class Unreadable(unittest.TestCase):
+    """A value that cannot be read is left out. It is never 0."""
+
+    def no_ledger(self, data):
+        found = samples(ledger=data)
+        self.assertEqual(found["upgrade_source_readable", X.LEDGER], 0)
+        self.assertEqual({key[0] for key in found}, {"upgrade_source_readable", "upgrade_source_data_timestamp_seconds",
+                                                     "upgrade_lane_live", "upgrade_renovate_pending_approval"})
+        self.assertNotIn(("upgrade_source_data_timestamp_seconds", X.LEDGER), found)
+
+    def no_state(self, data):
+        found = samples(state=data)
+        self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 0)
+        self.assertEqual(sum(of(found, "upgrade_items").values()), 8)
+        for name in ("upgrade_attempts_recent", "upgrade_lane_live", "upgrade_renovate_pending_approval"):
+            self.assertNotIn(name, {key[0] for key in found})
+        self.assertNotIn(("upgrade_source_data_timestamp_seconds", X.LANE_STATE), found)
+
+    def test_missing_or_refused(self):
+        for code in (403, 404, 500):
+            self.no_ledger(urllib.error.HTTPError("", code, "no", {}, None))
+            self.no_state(urllib.error.HTTPError("", code, "no", {}, None))
+        self.no_ledger(TimeoutError())
+
+    def test_missing_key(self):
+        for key in ("events", "items", "meta"):
+            self.no_ledger({name: value for name, value in recorded(X.LEDGER).items() if name != key})
+        for key in ("mode", "summary", "verify", "updated"):
+            self.no_state({name: value for name, value in recorded(X.LANE_STATE).items() if name != key})
+
+    def test_empty_ledger(self):
+        self.no_ledger({**recorded(X.LEDGER), "events": ""})
+
+    def test_cut_off_or_not_json(self):
+        data = recorded(X.LEDGER)
+        self.no_ledger({**data, "events": data["events"][:-40]})
+        self.no_ledger({**data, "items": "{"})
+        self.no_state({**recorded(X.LANE_STATE), "verify": "null"})
+
+    def test_changed_format(self):
+        self.no_ledger(edited(X.LEDGER, "meta", lambda meta: meta.update(schema="haynes.upgrade-ledger/v2")))
+        self.no_state(edited(X.LANE_STATE, "verify", lambda verify: verify.update(schema="haynes.upgrade-verify/v2")))
+        data = recorded(X.LEDGER)
+        self.no_ledger({**data, "events": data["events"].replace('"to":', '"state":')})
+
+    def test_unknown_mode(self):
+        self.no_state({**recorded(X.LANE_STATE), "mode": "paused"})
+
+    def test_an_item_that_no_event_mentions(self):
+        self.no_ledger(with_events())
+
+    def test_no_morning_message_leaves_out_one_number(self):
+        data = recorded(X.LANE_STATE)
+        del data["morning"]
+        found = samples(state=data)
+        self.assertNotIn(("upgrade_renovate_pending_approval",), found)
+        self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 1)
+
+    def test_a_failed_read_drops_the_old_values_and_is_tried_again(self):
+        answers = [recorded(X.LEDGER), OSError("down"), recorded(X.LEDGER)]
+        reads = []
+        source = X.Source(X.LEDGER, X.parse_ledger, lambda name: reads.append(name) or self.answer(answers))
+        with redirect_stdout(io.StringIO()) as log, mock.patch.object(X.time, "monotonic") as clock:
+            clock.return_value = 1000
+            self.assertIsNotNone(source.get())
+            self.assertIsNotNone(source.get())
+            self.assertEqual(len(reads), 1)  # kept
+            clock.return_value += X.KEEP_SECONDS + 1
+            self.assertIsNone(source.get())
+            self.assertIsNotNone(source.get())
+        self.assertEqual(len(reads), 3)
+        self.assertEqual(log.getvalue(), "upgrade-ledger: OSError: down\nupgrade-ledger: readable\n")
+
+    @staticmethod
+    def answer(answers):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class Later(unittest.TestCase):
+    """What the ledger does not hold today, by .agents/reference/upgrade-records.md."""
+
+    def test_new_words_count_as_other(self):
+        ledger = with_events(event("observed", "frozen", "2026-12-28T09:00:00Z", lane="C-new"),
+                             item="robot-arm:1", about={"type": "sideways"})
+        found = samples(ledger=ledger)
+        self.assertEqual(found["upgrade_items", "other", "other", "other"], 1)
+        self.assertEqual(sum(of(found, "upgrade_items").values()), 9)
+
+    def test_a_merge_of_the_night_lane(self):
+        merged = [event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),
+                  event("merge-attempted", "in_progress", "2026-12-28T07:00:00Z", attempt=1),
+                  event("merged", "merged_unverified", "2026-12-28T07:01:00Z", attempt=1)]
+        found = samples(ledger=with_events(*merged))
+        self.assertEqual(found["upgrade_items", "A-night", "renovate-pr", "merged_unverified"], 1)
+        self.assertEqual(found["upgrade_attempts_recent", "A-night", "waiting", "7d"], 1)
+        for kind, to, result in (("verified", "done", "verified"), ("verification-failed", "failed", "failed"),
+                                 ("escalated", "escalated", "given_up")):
+            found = samples(ledger=with_events(*merged, event(kind, to, "2026-12-28T07:30:00Z", attempt=1)))
+            self.assertEqual(found["upgrade_attempts_recent", "A-night", result, "7d"], 1, kind)
+            self.assertEqual(found["upgrade_attempts_recent", "A-night", "waiting", "7d"], 0, kind)
+
+    def test_a_refused_merge_is_not_a_merge(self):
+        found = samples(ledger=with_events(
+            event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),
+            event("merge-attempted", "in_progress", "2026-12-28T07:00:00Z", attempt=1),
+            event("merge-refused", "blocked", "2026-12-28T07:01:00Z", attempt=1)))
+        self.assertEqual(found["upgrade_attempts_recent", "A-night", "not_merged", "7d"], 1)
+        self.assertEqual(found["upgrade_items", "A-night", "renovate-pr", "blocked"], 1)
+
+    def test_a_drill_is_not_counted(self):
+        found = samples(ledger=with_events(
+            event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),
+            event("merged", "closed", "2026-12-28T07:00:00Z", attempt=1, drill=True)))
+        self.assertEqual(of(found, "upgrade_attempts_recent"), of(samples(), "upgrade_attempts_recent"))
+
+    def test_a_merge_the_lane_is_still_checking(self):
+        merge = event("merged", "merged_unverified", "2026-12-28T08:00:00Z", actor="renovate", attempt=1)
+        found = samples(ledger=with_events(merge))
+        self.assertEqual(found["upgrade_attempts_recent", "auto", "unchecked", "7d"], 1)
+        state = edited(X.LANE_STATE, "verify", lambda verify: verify["items"].update({"renovate-pr:new": {}}))
+        found = samples(ledger=with_events(merge), state=state)
+        self.assertEqual(found["upgrade_attempts_recent", "auto", "waiting", "7d"], 1)
+        self.assertEqual(sum(of(found, "upgrade_items").values()), 8)  # merged by Renovate, so not waiting
+
+    def test_live_mode(self):
+        self.assertEqual(samples(state={**recorded(X.LANE_STATE), "mode": "live"})["upgrade_lane_live",], 1)
+
+    def test_after_rotation(self):
+        """The oldest events are gone. Their items keep a base, and a cut window is left out."""
+        def rotated(since):
+            data = recorded(X.LEDGER)
+            events = [json.loads(line) for line in data["events"].splitlines()]
+            gone = [entry for entry in events if entry["at"] < since]
+            items, meta = json.loads(data["items"]), json.loads(data["meta"])
+            for entry in gone:
+                base = items[entry["item_id"]].setdefault("base", {"seen": entry["at"]})
+                base.update(state=entry["to"], at=entry["at"], pr=entry["carrier"]["pr"])
+                if entry["type"] == "observed":
+                    base["lane"] = entry["lane"]
+            meta["rotation"] = {"at": since, "dropped": len(gone)}
+            return {"items": json.dumps(items), "meta": json.dumps(meta),
+                    "events": "".join(json.dumps(entry) + "\n" for entry in events if entry["at"] >= since)}
+        whole = samples()
+        for since, windows in (("2026-11-28T00:00:00Z", {"7d", "30d"}), ("2026-12-15T06:00:00Z", {"7d"}), ("2026-12-28T00:00:00Z", set())):
+            found = samples(ledger=rotated(since))
+            for name in ("upgrade_items", "upgrade_items_by_age", "upgrade_item_age_days"):
+                self.assertEqual(of(found, name), of(whole, name), (name, since))
+            self.assertEqual({key[3] for key in found if key[0] == "upgrade_attempts_recent"}, windows, since)
+
+
+class Age(unittest.TestCase):
+    """The age is that of the last good run, not of the last sign of life."""
+
+    def test_a_failed_run_does_not_count(self):
+        state = {**recorded(X.LANE_STATE), "error": "boom", "updated": "2026-12-28T11:59:00Z"}
+        self.assertEqual(samples(state=state)["upgrade_source_data_timestamp_seconds", X.LANE_STATE],
+                         X.stamp(json.loads(state["verify"])["at"]))
+
+    def test_a_ledger_the_lane_could_not_write(self):
+        newest = X.stamp("2026-12-28T06:00:00Z")
+        for write in ("failed", "conflict", "stuck", "not-attempted", "planned"):
+            state = edited(X.LANE_STATE, "summary", lambda summary: summary["history"].update(write=write))
+            found = samples(state=state)["upgrade_source_data_timestamp_seconds", X.LEDGER]
+            self.assertLess(found, LAST_RUN, write)
+            self.assertAlmostEqual(found, newest, delta=60)
+
+
+class OverHttp(unittest.TestCase):
+    def test_it_asks_for_two_configmaps_and_nothing_else(self):
+        asked = []
+
+        class Api(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked.append(self.path)
+                body = json.dumps({"data": recorded(self.path.rsplit("/", 1)[1])}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) for handler in (Api, X.Handler)]
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        api, page = (f"http://127.0.0.1:{server.server_port}" for server in servers)
+        with mock.patch.object(X, "KUBE_API", api), redirect_stdout(io.StringIO()):
+            self.assertEqual(urllib.request.urlopen(page + "/healthz").read(), b"ok\n")
+            self.assertEqual(asked, [])
+            text = urllib.request.urlopen(page + "/metrics").read().decode()
+        self.assertIn('upgrade_items{lane="B-owner",source="renovate-pr",state="needed"} 2\n', text)
+        self.assertEqual(sorted(asked), [f"/api/v1/namespaces/upgrade-agent/configmaps/{name}" for name in ("upgrade-lane-state", "upgrade-ledger")])
+
+
+if __name__ == "__main__":
+    unittest.main()

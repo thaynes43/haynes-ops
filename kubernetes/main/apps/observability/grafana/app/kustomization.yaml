@@ -121,3 +121,15 @@ configMapGenerator:
         grafana_dashboard: "true"
       annotations:
         grafana_folder: Frontend
+  # Updates (OP594): what waits, what was done, what failed and what nobody watches.
+  # The haynes-ops numbers come from upgrade-exporter. The folder may not have the
+  # dashboard's own name.
+  - name: grafana-dashboard-updates
+    files:
+      - dashboards/updates.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "true"
+      annotations:
+        grafana_folder: Home lab

@@ -1,0 +1,2201 @@
+{
+  "uid": "updates",
+  "title": "Updates",
+  "description": "Do updates in the home lab run by themselves? What waits, what was done, what failed and what nobody watches. Tap the i on a panel to see what it covers.",
+  "tags": [
+    "updates"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "timezone": "browser",
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "refresh": "5m",
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Merged automatically, last 30 days",
+      "description": "Covers: Renovate's pull requests in haynes-ops. The share that Renovate, the shepherd or the night lane merged. An agent session or a person merged the rest.\n\nNot covered: Talos and Kubernetes, UniFi, Home Assistant, Proxmox and other repositories.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Automatic"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=~\"auto|shepherd|A-night\"}) / sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\"})",
+          "refId": "A",
+          "legendFormat": "Automatic",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\"})",
+          "refId": "B",
+          "legendFormat": "Of all merges",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Night lane",
+      "description": "When the night lane last ran, and whether it may merge. It runs from 01:00 to 05:45 New York time, so by day up to 19 hours is normal. Over 25 hours is red: a whole night is missing.\n\nCovers: the age of every number here about haynes-ops.\n\nNot covered: UniFi, certificates and logins. Those are live.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last run, ago"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 90000
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mode"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "Practice",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "Live",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(time() - max(upgrade_source_data_timestamp_seconds{configmap=\"upgrade-lane-state\"}))",
+          "refId": "A",
+          "legendFormat": "Last run, ago",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(upgrade_lane_live)",
+          "refId": "B",
+          "legendFormat": "Mode",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "text",
+      "title": "",
+      "transparent": true,
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Numbers 1 to 4 cover haynes-ops only: apps and charts. Below them are UniFi firmware, certificates and logins. What nobody watches is at the end of the page. Tap the i on a panel to see what it covers."
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "1. Updates waiting",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Every open update, also the blocked ones and those on hold.\n\nNot covered: updates that Renovate has not opened yet (see What waits), Talos and Kubernetes, UniFi, Home Assistant, Proxmox and other repositories.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items)",
+          "refId": "A",
+          "legendFormat": "Waiting",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "2. Done in the last 7 days",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Checked and good: the night lane looked at the rollout after the merge and found it healthy.\n\nNot covered: updates made outside haynes-ops.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"7d\",result!=\"not_merged\"})",
+          "refId": "A",
+          "legendFormat": "Merged",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"7d\",result=\"verified\"})",
+          "refId": "B",
+          "legendFormat": "Checked and good",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "3. Failed in the last 30 days",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Merges after which the night lane found a problem that the update caused, or that were reverted. While the lane is in practice it only records this.\n\nNot covered: merges it could not judge (see Success rate), and updates outside haynes-ops.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "No data",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"failed\"})",
+          "refId": "A",
+          "legendFormat": "Failed",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "4. Success rate (practice), 30 days",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Of the merges that the night lane judged, the share that worked. It is practice: the lane judges merges that others made. Not judged: it could not tell, is still checking, or did not check. Those are not in the rate.\n\nNot covered: the lane's own merges, of which there are none while it is in practice, and updates outside haynes-ops.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Worked"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"verified\",lane!=\"A-night\"}) / sum(upgrade_attempts_recent{window=\"30d\",result=~\"verified|failed\",lane!=\"A-night\"})",
+          "refId": "A",
+          "legendFormat": "Worked",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=~\"verified|failed\",lane!=\"A-night\"})",
+          "refId": "B",
+          "legendFormat": "Judged",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=~\"given_up|waiting|unchecked\",lane!=\"A-night\"})",
+          "refId": "C",
+          "legendFormat": "Not judged",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "5. Out of date",
+      "description": "Covers: the share of UniFi devices with newer firmware on offer.\n\nNot covered: a share for haynes-ops. Nobody counts yet how many packages it has in total (OP595), so the number of waiting updates has nothing to be compared with.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "UniFi devices"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "haynes-ops"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "special",
+                    "options": {
+                      "match": "null+nan",
+                      "result": {
+                        "text": "Unknown",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(max by (name) (unpoller_device_upgradable)) / count(max by (name) (unpoller_device_upgradable))",
+          "refId": "A",
+          "legendFormat": "UniFi devices",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "vector(NaN)",
+          "refId": "B",
+          "legendFormat": "haynes-ops",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "6. Areas watched",
+      "description": "Covers: the areas in the list at the end of this page, and whether this page gets current data for each.\n\nNot covered: things nobody has put on that list.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 14,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0,
+          "unit": "suffix: of 8"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(label_replace(((count((upgrade_source_readable{configmap=\"upgrade-ledger\"} == 1 and on () (time() - max(upgrade_source_data_timestamp_seconds{configmap=\"upgrade-lane-state\"})) < 90000)) > bool 0) or vector(0)), \"area\", \"haynes-ops: apps and charts\", \"\", \"\")\nor label_replace(((count((unpoller_device_upgradable and on () max(unpoller_prometheus_cache_age_seconds) < 3600)) > bool 0) or vector(0)), \"area\", \"UniFi firmware\", \"\", \"\")\nor label_replace(((count(certmanager_certificate_expiration_timestamp_seconds) > bool 0) or vector(0)), \"area\", \"Certificates\", \"\", \"\")\nor label_replace(((count(credential_expiry_timestamp_seconds) > bool 0) or vector(0)), \"area\", \"Logins, keys and domains\", \"\", \"\")\nor label_replace(((count(appdaemon_health_custom_updates_pending) > bool 0) or vector(0)), \"area\", \"Home Assistant and its devices\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Talos and Kubernetes\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Proxmox hosts\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Other repositories\", \"\", \"\"))",
+          "refId": "A",
+          "legendFormat": "Watched",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "What waits",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "What they wait for",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Each waiting update once. \"Someone to start it\" is what the night lane never touches: its own files, workflows and dev-env.\n\nNot covered: updates that have no pull request yet.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 12,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "maxVizHeight": 24,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"needed\",lane=\"B-owner\"})",
+          "refId": "A",
+          "legendFormat": "Tom's decision",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"needed\",lane=\"B-agent\"})",
+          "refId": "B",
+          "legendFormat": "An agent to look first",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"needed\",lane=\"A-night\"})",
+          "refId": "C",
+          "legendFormat": "The night lane",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"needed\",lane=\"excluded\"})",
+          "refId": "D",
+          "legendFormat": "Someone to start it",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"blocked\"})",
+          "refId": "E",
+          "legendFormat": "A failing check to be fixed",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state=\"held\"})",
+          "refId": "F",
+          "legendFormat": "A hold set on purpose",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items{state!~\"needed|blocked|held\"}) + sum(upgrade_items{state=\"needed\",lane!~\"B-owner|B-agent|A-night|excluded\"})",
+          "refId": "G",
+          "legendFormat": "Not clear",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "How long they have waited",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Days since the night lane first saw the pull request.\n\nNot covered: time before 2026-11-14, when the record starts. An update may be older than shown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "maxVizHeight": 24,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{age=\"over 4 weeks\"})",
+          "refId": "A",
+          "legendFormat": "Over 4 weeks",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{age=\"1 to 4 weeks\"})",
+          "refId": "B",
+          "legendFormat": "1 to 4 weeks",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{age=\"under 1 week\"})",
+          "refId": "C",
+          "legendFormat": "Under 1 week",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "bargauge",
+      "title": "How big the step is",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Major versions are the ones most likely to break something. A digest is a new build of the same version.\n\nNot covered: whether an update fixes a security problem.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "maxVizHeight": 24,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{size=\"major\"})",
+          "refId": "A",
+          "legendFormat": "Major",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{size=~\"minor|patch\"})",
+          "refId": "B",
+          "legendFormat": "Minor or patch",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{size=~\"digest|other\"})",
+          "refId": "C",
+          "legendFormat": "Digest or other",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Oldest",
+      "description": "Covers: Renovate's pull requests in haynes-ops. The update that has waited longest.\n\nNot covered: time before 2026-11-14, when the record starts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0,
+          "unit": "suffix: days"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(upgrade_item_age_days)",
+          "refId": "A",
+          "legendFormat": "Days",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Not opened by Renovate yet",
+      "description": "Covers: updates that Renovate holds back until someone ticks them in its dashboard issue in haynes-ops. They are not in the numbers above.\n\nNot covered: updates that Renovate keeps for a later time of day (OP595).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(upgrade_renovate_pending_approval)",
+          "refId": "A",
+          "legendFormat": "Updates",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Waiting, day by day",
+      "description": "Covers: Renovate's pull requests in haynes-ops. Rising means that updates come in faster than they get done.\n\nNot covered: the time before this page went live.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data yet",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 7200000,
+            "axisSoftMax": 10,
+            "axisGridShow": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Over 4 weeks"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items)",
+          "refId": "A",
+          "legendFormat": "All waiting"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_items_by_age{age=\"over 4 weeks\"})",
+          "refId": "B",
+          "legendFormat": "Over 4 weeks"
+        }
+      ],
+      "interval": "1h"
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "What was done in the last 30 days",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 18,
+      "type": "bargauge",
+      "title": "Who merged",
+      "description": "Covers: Renovate's pull requests in haynes-ops. An agent session is a person's or an agent's hand run.\n\nNot covered: updates outside haynes-ops.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 46,
+        "w": 12,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "maxVizHeight": 24,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"auto\"})",
+          "refId": "A",
+          "legendFormat": "Renovate, by itself",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"shepherd\"})",
+          "refId": "B",
+          "legendFormat": "The shepherd",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"A-night\"})",
+          "refId": "C",
+          "legendFormat": "The night lane",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"hand\"})",
+          "refId": "D",
+          "legendFormat": "An agent session",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"person\"})",
+          "refId": "E",
+          "legendFormat": "A person",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result!=\"not_merged\",lane=\"unknown\"})",
+          "refId": "F",
+          "legendFormat": "Not known",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "bargauge",
+      "title": "What the check after the merge said",
+      "description": "Covers: Renovate's pull requests in haynes-ops. The night lane looks at the rollout on the nights after a merge. After two nights without an answer it stops: could not tell.\n\nNot covered: problems that show up later or that no check sees.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 46,
+        "w": 12,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#338ced"
+          },
+          "min": 0,
+          "decimals": 0,
+          "noValue": "No data",
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "valueMode": "text",
+        "showUnfilled": false,
+        "namePlacement": "top",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "maxVizHeight": 24,
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "text": {
+          "titleSize": 14,
+          "valueSize": 18
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"verified\"})",
+          "refId": "A",
+          "legendFormat": "Works",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"failed\"})",
+          "refId": "B",
+          "legendFormat": "Failed or reverted",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"given_up\"})",
+          "refId": "C",
+          "legendFormat": "Could not tell",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"waiting\"})",
+          "refId": "D",
+          "legendFormat": "Still checking",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(upgrade_attempts_recent{window=\"30d\",result=\"unchecked\"})",
+          "refId": "E",
+          "legendFormat": "Not checked",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Devices",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 21,
+      "type": "stat",
+      "title": "UniFi devices with newer firmware",
+      "description": "Covers: the access points, switches and other network devices in the UniFi controller. Firmware is installed by hand, so these wait for a person.\n\nNot covered: cameras and other UniFi Protect devices, and devices that are offline.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(max by (name) (unpoller_device_upgradable))",
+          "refId": "A",
+          "legendFormat": "With newer firmware",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(max by (name) (unpoller_device_upgradable))",
+          "refId": "B",
+          "legendFormat": "All devices",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Home Assistant updates waiting",
+      "description": "Covers, once it is live: every update that Home Assistant offers, also for its devices. The data comes with OP641.\n\nNot covered: devices that Home Assistant cannot update.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 58,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data yet",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "value",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 56
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(appdaemon_health_custom_updates_pending)",
+          "refId": "A",
+          "legendFormat": "Waiting",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "table",
+      "title": "UniFi firmware to install",
+      "description": "Covers: each device with newer firmware on offer, and on how many of the last 90 days it was.\n\nNot covered: how old the installed firmware is.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 24,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "None, or no data: see the number above",
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days waiting"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(sum_over_time(max by (name) (unpoller_device_upgradable)[90d:1d]) and on (name) unpoller_device_upgradable == 1)",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "name": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "name": "Device",
+              "Value": "Days waiting"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "row",
+      "title": "Certificates and logins",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 75,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 25,
+      "type": "stat",
+      "title": "Failed or running out",
+      "description": "Covers: the certificates of cert-manager, and the logins, keys and domains in the credential register. Two Claude logins last about a month, so they are often in the 21 days.\n\nNot covered: whether a login still works. No end date known: this page cannot warn about these in time.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 76,
+        "w": 24,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed certificates"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "End within 21 days"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "wideLayout": false,
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 34
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(max by (namespace, name) (certmanager_certificate_ready_status{condition=\"True\"}) == 0) or count(certmanager_certificate_ready_status{condition=\"True\"}) * 0",
+          "refId": "A",
+          "legendFormat": "Failed certificates",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(count(max by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds) - time() < 21 * 86400) or count(max by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds)) * 0) + (count(max by (credential) (credential_expiry_timestamp_seconds) - time() < 21 * 86400) or count(max by (credential) (credential_expiry_timestamp_seconds)) * 0)",
+          "refId": "B",
+          "legendFormat": "End within 21 days",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(credential_expiry_unknown) or count(credential_expiry_timestamp_seconds) * 0",
+          "refId": "C",
+          "legendFormat": "No end date known",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "type": "table",
+      "title": "What runs out next",
+      "description": "Covers: the ten nearest end dates of certificates, logins, keys and domains. Certificates renew by themselves about a month before.\n\nNot covered: the entries with no known end date.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 81,
+        "w": 24,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days left"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 7
+                    },
+                    {
+                      "color": "text",
+                      "value": 21
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort(bottomk(10, (label_join(max by (namespace, name) (certmanager_certificate_expiration_timestamp_seconds), \"what\", \"\", \"name\")\nor label_join(max by (credential) (credential_expiry_timestamp_seconds), \"what\", \"\", \"credential\")) - time())) / 86400",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "name": true,
+              "namespace": true,
+              "credential": true
+            },
+            "indexByName": {
+              "what": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "what": "Name",
+              "Value": "Days left"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "type": "row",
+      "title": "What nobody watches",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 93,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 28,
+      "type": "table",
+      "title": "Is anyone watching?",
+      "description": "Covers: whether this page gets current data for each area.\n\nNot covered: things nobody has put on this list, such as the firmware of the servers.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 94,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Watched"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "thresholds"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "orange",
+                      "value": null
+                    },
+                    {
+                      "color": "green",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "1": {
+                        "text": "Yes",
+                        "index": 0
+                      },
+                      "0": {
+                        "text": "No",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 90
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(((count((upgrade_source_readable{configmap=\"upgrade-ledger\"} == 1 and on () (time() - max(upgrade_source_data_timestamp_seconds{configmap=\"upgrade-lane-state\"})) < 90000)) > bool 0) or vector(0)), \"area\", \"haynes-ops: apps and charts\", \"\", \"\")\nor label_replace(((count((unpoller_device_upgradable and on () max(unpoller_prometheus_cache_age_seconds) < 3600)) > bool 0) or vector(0)), \"area\", \"UniFi firmware\", \"\", \"\")\nor label_replace(((count(certmanager_certificate_expiration_timestamp_seconds) > bool 0) or vector(0)), \"area\", \"Certificates\", \"\", \"\")\nor label_replace(((count(credential_expiry_timestamp_seconds) > bool 0) or vector(0)), \"area\", \"Logins, keys and domains\", \"\", \"\")\nor label_replace(((count(appdaemon_health_custom_updates_pending) > bool 0) or vector(0)), \"area\", \"Home Assistant and its devices\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Talos and Kubernetes\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Proxmox hosts\", \"\", \"\")\nor label_replace(vector(0), \"area\", \"Other repositories\", \"\", \"\")",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "area": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "area": "Area",
+              "Value": "Watched"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "type": "text",
+      "title": "",
+      "transparent": true,
+      "gridPos": {
+        "x": 0,
+        "y": 105,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Home Assistant follows with OP641, Talos and Kubernetes with OP581, Proxmox with OP671. For the other repositories an agent runs a report by hand (OP625)."
+      }
+    }
+  ]
+}
