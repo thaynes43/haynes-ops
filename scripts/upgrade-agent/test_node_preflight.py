@@ -125,6 +125,13 @@ def plex_event(fx: dict, app: str, session: int, what: str, second: int = 0) -> 
         {"stream": {"app": app}, "values": [[ns, f"x - INFO :: Tautulli ActivityHandler :: Session {session} {what}"]]})
 
 
+def plex_restarted(fx: dict, *sent: str) -> None:
+    """Two pods of plex in the traffic numbers, in this order."""
+    data = answer(fx, "plex-traffic")["data"]
+    data["result"] = [s for s in data["result"] if s["metric"]["pod"].startswith("plexops-")] + [
+        {"metric": {"pod": f"plex-6d6c9d6568-{n}aaaa"}, "value": [0, v]} for n, v in enumerate(sent)]
+
+
 def v1_busy(fx: dict) -> None:
     answer(fx, "v1-cpu")["data"]["result"][0]["value"][1] = "0.4"
 
@@ -263,6 +270,8 @@ RED = {
          "open streams on plexops: 1"),
         ("traffic that Tautulli did not log", lambda f: answer(f, "plex-traffic")["data"]["result"][0].update(
             value=[0, "900000"]), "sends 900 kB/s"),
+        ("the old pod of a restarted Plex was busy", lambda f: plex_restarted(f, "900000", "10"), "plex sends 900 kB/s"),
+        ("the new pod of a restarted Plex is busy", lambda f: plex_restarted(f, "10", "900000"), "plex sends 900 kB/s"),
     ],
     "multus": [
         ("the shim is gone", lambda f: lines(f, "cni-bin", lambda r: (r[0], r[-1]) != ("talosm01", "multus-shim")),
@@ -323,7 +332,7 @@ UNKNOWN = {
         ("a lock without an end", lambda f: hold_lock(f), "answer not understood"),
     ],
     "plex": [
-        ("Tautulli is silent", lambda f: answer(f, "plex-log-lines")["data"]["result"].pop(0), "logged nothing for 6 hours"),
+        ("Tautulli is silent", lambda f: answer(f, "plex-events")["data"]["result"].pop(0), "for 24 hours, so its streams"),
         ("Tautulli lost Plex", lambda f: answer(f, "plex-watcher")["data"]["result"].append(
             {"stream": {"app": "tautulli"}, "values": [[str(time.time_ns()), "x Tautulli WebSocket :: Connection has closed."]]}),
          "tautulli is not connected to plexops"),
@@ -343,7 +352,7 @@ NEEDED_BY = {
     "databases": {"budgets"}, "database-pods": {"budgets"}, "database-streams": {"budgets"},
     "activities": {"activity"}, "work-orders": {"activity"}, "change-lock": {"activity"},
     "v1-pods": {"activity"}, "v1-cpu": {"activity"},
-    "plex-sessions": {"plex"}, "plex-watcher": {"plex"}, "plex-log-lines": {"plex"}, "plex-traffic": {"plex"},
+    "plex-sessions": {"plex"}, "plex-watcher": {"plex"}, "plex-events": {"plex"}, "plex-traffic": {"plex"},
     "multus-pods": {"multus"}, "cni-bin": {"multus"}, "cni-conf": {"multus"},
 }
 

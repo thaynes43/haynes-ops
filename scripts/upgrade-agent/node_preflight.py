@@ -161,7 +161,7 @@ def reads(node, names, control_planes, talosconfig):
         "plex-sessions": loki("query_range", apps + ' |= "ActivityHandler" |~ "Session [0-9]+ (started|stopped)"',
                               f"since=24h&direction=forward&limit={LOKI_LINES}&"),
         "plex-watcher": loki("query_range", apps + ' |= "WebSocket ::"', "since=720h&limit=200&"),
-        "plex-log-lines": loki("query", f"sum by (app)(count_over_time({apps}[6h]))"),
+        "plex-events": loki("query", f'sum by (app)(count_over_time({apps} |~ "TimelineHandler|ActivityHandler"[24h]))'),
         "plex-traffic": prometheus(
             'max by (pod)(max_over_time(rate(container_network_transmit_bytes_total{namespace="media",'
             'interface="eth0",pod=~"plex(ops)?-[a-z0-9]+-[a-z0-9]{5}"}[5m])[10m:1m]))'),
@@ -602,10 +602,13 @@ def check_activity(c, a, ctx):
 
 def check_plex(c, a, ctx):
     with c.source():
-        lines = {s["metric"]["app"]: int(s["value"][1]) for s in a.query("plex-log-lines")}
+        # Is each Tautulli connected to its Plex? Its handlers only log what Plex sends (30 events
+        # or more in every 24 hours, 20 days to 2026-12-28), so an event proves it was connected.
+        # A connection lost after that is a WebSocket line. No such line in 30 days: never lost.
+        events = {s["metric"]["app"]: int(s["value"][1]) for s in a.query("plex-events")}
         for app in sorted(TAUTULLI):
-            if not lines.get(app):
-                raise Unreadable(f"{app} logged nothing for 6 hours, so its streams are not known")
+            if not events.get(app):
+                raise Unreadable(f"{app} heard nothing from {TAUTULLI[app]} for 24 hours, so its streams are not known")
         last = {}
         for stream in a.query("plex-watcher"):
             for stamp, line in stream["values"]:
@@ -613,16 +616,16 @@ def check_plex(c, a, ctx):
         for app, (_, line) in sorted(last.items()):
             if not line.rstrip().endswith("Ready"):
                 raise Unreadable(f"{app} is not connected to {TAUTULLI[app]}")
-        events = []
+        streams = []
         for stream in a.query("plex-sessions"):
             for stamp, line in stream["values"]:
                 # The line also names the viewer. Only the number and the event are kept.
                 m = re.search(r"Session (\d+) (started|stopped)", line)
-                events.append((int(stamp), stream["stream"]["app"], m.group(1), m.group(2)))
-        if len(events) >= LOKI_LINES:
+                streams.append((int(stamp), stream["stream"]["app"], m.group(1), m.group(2)))
+        if len(streams) >= LOKI_LINES:
             raise Unreadable("too many Plex events to read in one go")
         playing = set()
-        for _, app, session, event in sorted(events):
+        for _, app, session, event in sorted(streams):
             (playing.add if event == "started" else playing.discard)((TAUTULLI[app], session))
         c.value["streams"] = {plex: sum(1 for p, _ in playing if p == plex) for plex in sorted(TAUTULLI.values())}
         c.facts.append(f"open streams: {len(playing)}")
@@ -630,7 +633,8 @@ def check_plex(c, a, ctx):
     with c.source():
         sent = {}
         for s in a.query("plex-traffic"):
-            sent[s["metric"]["pod"].split("-")[0]] = float(s["value"][1])
+            plex = s["metric"]["pod"].split("-")[0]
+            sent[plex] = max(sent.get(plex, 0.0), float(s["value"][1]))  # two pods just after a restart
         for plex in sorted(TAUTULLI.values()):
             if plex not in sent:
                 raise Unreadable(f"no network numbers for {plex}")

@@ -3117,18 +3117,18 @@
     }
    }
   },
-  "plex-log-lines": {
+  "plex-events": {
    "argv": [
     "kubectl",
     "get",
     "--raw",
-    "/api/v1/namespaces/observability/services/loki:3100/proxy/loki/api/v1/query?query=sum%20by%20%28app%29%28count_over_time%28%7Bapp%3D~%22tautulli%7Ctautulli-k8plex%22%7D%5B6h%5D%29%29"
+    "/api/v1/namespaces/observability/services/loki:3100/proxy/loki/api/v1/query?query=sum%20by%20%28app%29%28count_over_time%28%7Bapp%3D~%22tautulli%7Ctautulli-k8plex%22%7D%20%7C~%20%22TimelineHandler%7CActivityHandler%22%5B24h%5D%29%29"
    ],
    "answer": {
     "status": "success",
     "data": {
      "resultType": "vector",
-     "result": [{"metric": {"app": "tautulli"}, "value": [1798497954.931, "14"]}, {"metric": {"app": "tautulli-k8plex"}, "value": [1798497954.931, "1108"]}]
+     "result": [{"metric": {"app": "tautulli"}, "value": [1798498535.446, "202"]}, {"metric": {"app": "tautulli-k8plex"}, "value": [1798498535.446, "3095"]}]
     }
    }
   },
