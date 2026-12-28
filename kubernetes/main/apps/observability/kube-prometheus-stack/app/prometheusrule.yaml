@@ -319,6 +319,23 @@ spec:
           for: 5m
           labels:
             severity: critical
+    # The credential register is credential-expiry.yaml (OP565). This alert is not in that
+    # file, because it would go away together with it.
+    - name: credential-register
+      rules:
+        - alert: CredentialRegisterMissing
+          annotations:
+            summary: Prometheus has no credential expiry dates.
+            description: >-
+              For 15 minutes credential_expiry_timestamp_seconds has had no data, so nothing
+              warns before a login, token, key or domain expires. Check that credential-expiry.yaml
+              is still in the kube-prometheus-stack kustomization, and that Prometheus runs its
+              rules: `kubectl get prometheusrule credential-expiry -n observability`.
+          expr: absent(credential_expiry_timestamp_seconds)
+          for: 15m
+          labels:
+            severity: warning
+            scope: host
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
