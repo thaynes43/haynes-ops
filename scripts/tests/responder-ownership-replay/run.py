@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,19 @@ STATE_NAME = "alert-responder-state"
 FAKES = ("kubectl", "curl", "claude", "date", "git", "bash")
 LOCAL_TOOLS = ("awk", "cut", "grep", "head", "jq", "mktemp", "rm", "sed",
                "sha256sum", "timeout", "tr")
+# The corrected-candidate contract (OP1546, `--expect corrected`). A new start
+# time for a workload is a new problem and is diagnosed at its first cycle, at
+# most NEW_START_CAP times per workload per cooldown window after the first
+# diagnosis. Each diagnosed start time that stays investigate earns one re-read,
+# at most REREAD_CAP per workload per window. A receipt that schedules nothing
+# more names why in `terminal`.
+NEW_START_CAP = 3
+REREAD_CAP = 3
+TERMINAL_SPENT = "reread-spent"          # this start time's one re-read is used
+TERMINAL_REREAD_CAP = "reread-cap"       # REREAD_CAP re-reads used in this window
+TERMINAL_NEW_START_CAP = "new-start-cap"  # NEW_START_CAP new starts used in this window
+COOLDOWN = timedelta(hours=6)            # RESPONDER_COOLDOWN_HOURS, unset in the HelmRelease
+STATE_TTL = timedelta(hours=168)         # RESPONDER_STATE_TTL_HOURS, unset in the HelmRelease
 
 
 def utc(when):
@@ -168,15 +182,20 @@ class Replay:
 class Checks:
     def __init__(self, name, expectation):
         self.name = name
-        self.candidate = expectation == "candidate"
+        # The corrected set keeps the candidate's expectations wherever it does
+        # not replace a case (A6), so it takes the candidate branches.
+        self.candidate = expectation in ("candidate", "corrected")
+        self.corrected = expectation == "corrected"
         self.passed = self.failed = 0
 
-    def check(self, label, condition):
+    def check(self, label, condition, detail=None):
         if condition:
             self.passed += 1
         else:
             self.failed += 1
-        print(f"{'PASS' if condition else 'FAIL'} {self.name}: {label}", flush=True)
+        # A detail names only clock times, counts and state key kinds.
+        suffix = f" [{detail}]" if detail is not None and not condition else ""
+        print(f"{'PASS' if condition else 'FAIL'} {self.name}: {label}{suffix}", flush=True)
 
     def result(self):
         print(f"{self.name}: {self.passed} passed, {self.failed} failed", flush=True)
@@ -205,14 +224,67 @@ def epoch(when):
 
 
 def check_receipt(checks, receipt, alert, when):
-    checks.check("durable responder ownership and pending next check",
-                 receipt == {
-                     **claim("OOMKilled", when),
-                     "schema": "haynes.responder-investigate/v1",
-                     "owner": "alert-responder", "initial_incident": incident_key(alert),
-                     "incident": incident_key(alert), "next_check": epoch(when + RECHECK),
-                     "reread_attempted": "0",
-                 })
+    expected = {
+        **claim("OOMKilled", when),
+        "schema": "haynes.responder-investigate/v1",
+        "owner": "alert-responder", "initial_incident": incident_key(alert),
+        "incident": incident_key(alert), "next_check": epoch(when + RECHECK),
+        "reread_attempted": "0",
+    }
+    if checks.corrected:
+        # A corrected receipt may add counters and a newer schema version; every
+        # candidate field keeps its value and nothing is terminal yet.
+        ok = (str(receipt.get("schema", "")).startswith("haynes.responder-investigate/")
+              and all(receipt.get(k) == v for k, v in expected.items() if k != "schema")
+              and not receipt.get("terminal"))
+    else:
+        ok = receipt == expected
+    checks.check("durable responder ownership and pending next check", ok)
+
+
+def workload_receipts(state, aname):
+    prefix = f"cool.{aname}.workload."
+    return {k: v for k, v in (state or {}).items()
+            if k.startswith(prefix) and v.get("owner") == "alert-responder"}
+
+
+def only_receipt(state, aname):
+    receipts = workload_receipts(state, aname)
+    return next(iter(receipts.values())) if len(receipts) == 1 else {}
+
+
+def owned(receipt, current):
+    # A3: a pending next check for the incident now firing, or a recorded reason.
+    pending = (receipt.get("incident") == current and receipt.get("reread_attempted") == "0"
+               and re.fullmatch(r"[1-9][0-9]*", str(receipt.get("next_check", ""))) is not None)
+    return pending or bool(receipt.get("terminal"))
+
+
+def diagnosed_keys(replay, fp, until):
+    # Incident keys of every diagnosis (first or re-read) up to `until`.
+    return {incident_key({"fingerprint": fp, "startsAt": e["startsAt"]})
+            for e in replay.events if e["kind"] == "diagnosis" and e["now"] <= int(until.timestamp())}
+
+
+def undiagnosed_claims(state, diagnosed):
+    # A2: state_has reads any top-level incident key as handled, in main too.
+    return sorted(k for k in (state or {}) if re.fullmatch(r"[a-f0-9]{12}", k) and k not in diagnosed)
+
+
+def hm(when):
+    return when.strftime("%H:%MZ")
+
+
+def timeline(replay, plan, action="investigate"):
+    """Run (time, alerts) cycles; per cycle keep the log, the (diagnoses, pages) delta and the state."""
+    out = []
+    for now, alerts in plan:
+        before = replay.counts
+        log = replay.cycle(now, alerts, action=action)
+        after = replay.counts
+        out.append((now, log, (after["diagnosis"] - before["diagnosis"], after["page"] - before["page"]),
+                    replay.state))
+    return out
 
 
 def unresolved(replay, checks):
@@ -298,6 +370,84 @@ def refire(replay, checks):
     else:
         checks.check("refire not attached or claimed; original state untouched",
                      incident_key(second) not in replay.state and replay.state == before)
+    checks.check("no order", replay.orders == {} and replay.counts["order"] == 0)
+
+
+def unresolved_corrected(replay, checks):
+    # Case 1 under the corrected contract. The fixture's start time never changes
+    # (the real rule's startsAt changes only if the alert resolves), so A3 still
+    # allows exactly one re-read; the spent receipt must then say so.
+    alert = container_alert()
+    key = incident_key(alert)
+    plan = [(FIRST, [alert])]
+    for cycle in range(1, 31):
+        restarts = 2 + cycle * 7 // 6
+        plan.append((FIRST + cycle * STEP, [container_alert(
+            restarts=restarts, recent=restarts - (2 + (cycle - 1) * 7 // 6))]))
+    runs = timeline(replay, plan)
+    check_receipt(checks, only_receipt(runs[0][3], "OOMKilled"), alert, FIRST)
+    counts = replay.counts
+    diagnoses = [e for e in replay.events if e["kind"] == "diagnosis"]
+    later = runs[1:]
+    checks.check("31 polls including 30 ten-minute followups through 13:20Z", counts["poll"] == 31)
+    checks.check("no order", counts["order"] == 0 and replay.orders == {})
+    checks.check("A3: one start time, so exactly one re-read, at the sixth later cycle (09:20Z); 29 cycles skip",
+                 [delta for _, _, delta, _ in later] == [(1, 0) if c == 6 else (0, 0) for c in range(1, 31)]
+                 and all("handled=0" in log for c, (_, log, _, _) in enumerate(later, 1) if c != 6))
+    checks.check("two diagnoses, one follow-up page", (counts["diagnosis"], counts["page"]) == (2, 1))
+    checks.check("re-read observed rising restarts at 09:20Z",
+                 [(e["now"], e["restarts"]) for e in diagnoses] ==
+                 [(int(FIRST.timestamp()), "2"), (int((FIRST + RECHECK).timestamp()), "9")])
+    unowned = [hm(now) for now, _, _, state in runs if not owned(only_receipt(state, "OOMKilled"), key)]
+    checks.check("A3: after every cycle the receipt holds a pending next check or a terminal reason",
+                 unowned == [], f"unowned after {unowned[0]} and {len(unowned) - 1} later cycles" if unowned else None)
+    final = only_receipt(replay.state, "OOMKilled")
+    checks.check(f"A3: after the spent re-read the receipt records terminal reason {TERMINAL_SPENT}",
+                 final.get("reread_attempted") == "1" and final.get("terminal") == TERMINAL_SPENT,
+                 f"terminal={final.get('terminal')!r}")
+    checks.check("A2: no top-level claim for an incident that was never diagnosed",
+                 undiagnosed_claims(replay.state, diagnosed_keys(replay, alert["fingerprint"], plan[-1][0])) == [])
+
+
+def refire_corrected(replay, checks):
+    # Case 2 under the corrected contract. Its refire follows an observed quiet
+    # cycle, and its third firing replaces the refire between two cycles. The
+    # flap rule (README) treats every new start time as a new problem.
+    first = container_alert()
+    second = container_alert(starts=FIRST + STEP + timedelta(minutes=5), restarts=4)
+    third = container_alert(starts=FIRST + 9 * STEP, restarts=12)
+    t_refire, t_old_due, t_due = FIRST + 2 * STEP, FIRST + RECHECK, FIRST + 2 * STEP + RECHECK
+    t_third, t_third_due = FIRST + 9 * STEP, FIRST + 15 * STEP
+    plan = [(FIRST, [first]), (FIRST + STEP, []), (t_refire, [second]), (t_old_due, [second]),
+            (t_due, [second]), (t_third, [third]), (t_third_due, [third])]
+    runs = timeline(replay, plan)
+    delta = {now: d for now, _, d, _ in runs}
+    diagnoses = [(e["now"], e["startsAt"]) for e in replay.events if e["kind"] == "diagnosis"]
+    checks.check("resolved cycle observed", "no active critical alerts in scope" in runs[1][1])
+    checks.check("same fingerprint and different incident key",
+                 first["fingerprint"] == second["fingerprint"] and incident_key(first) != incident_key(second))
+    checks.check("A1: the refire after the quiet cycle (new start 08:35Z) is diagnosed and paged at 08:40Z",
+                 delta[t_refire] == (1, 1) and (int(t_refire.timestamp()), second["startsAt"]) in diagnoses,
+                 f"08:40Z diagnoses, pages = {delta[t_refire]}")
+    checks.check("A3: the refire earns its own re-read at 09:40Z without a page; the old 09:20Z due time re-reads nothing",
+                 delta[t_old_due] == (0, 0) and delta[t_due] == (1, 0))
+    checks.check("A1: the third start (09:50Z), replacing the refire between two cycles, is diagnosed and paged at once",
+                 delta[t_third] == (1, 1))
+    checks.check("A3: the third start's own re-read runs at 10:50Z without a page", delta[t_third_due] == (1, 0))
+    checks.check("consequence for case 2: five diagnoses (three start times, two re-reads) and three pages",
+                 diagnoses == [(int(t.timestamp()), a["startsAt"]) for t, a in
+                               ((FIRST, first), (t_refire, second), (t_due, second),
+                                (t_third, third), (t_third_due, third))]
+                 and replay.counts["page"] == 3)
+    current = {FIRST: first, t_refire: second, t_old_due: second, t_due: second, t_third: third, t_third_due: third}
+    unowned = [hm(now) for now, _, _, state in runs
+               if now in current and not owned(only_receipt(state, "OOMKilled"), incident_key(current[now]))]
+    checks.check("A3: after every firing cycle the receipt holds a pending next check or a terminal reason",
+                 unowned == [], f"unowned after {', '.join(unowned)}" if unowned else None)
+    leaks = [hm(now) for now, _, _, state in runs
+             if undiagnosed_claims(state, diagnosed_keys(replay, first["fingerprint"], now))]
+    checks.check("A2: no cycle leaves a top-level claim for an incident that was never diagnosed",
+                 leaks == [], f"undiagnosed claim after {', '.join(leaks)}" if leaks else None)
     checks.check("no order", replay.orders == {} and replay.counts["order"] == 0)
 
 
@@ -551,7 +701,12 @@ def imagegen_new_failure(replay, checks):
         # first cycle after the cooldown: a later cycle would reach the stale
         # order watchdog, which this replay does not fake.
         urgent = fork(d2, snapshots[at[(12, 50)]])
-        urgent_runs = [run(urgent, t, action="urgent") for t in c_cycles if t <= IMAGEGEN_COOL_END]
+        if checks.corrected:
+            # A corrected script files its order at 12:50:03, so the next cycle
+            # would already reach the watchdog. Run that one cycle only.
+            urgent_runs = [run(urgent, at[(12, 50)], action="urgent")]
+        else:
+            urgent_runs = [run(urgent, t, action="urgent") for t in c_cycles if t <= IMAGEGEN_COOL_END]
         urgent_counts, urgent_orders = urgent.counts, urgent.orders
         forks_used_fake = all(r.counts["kubectl"] >= r.cycles for r in (edge, urgent))
 
@@ -563,7 +718,49 @@ def imagegen_new_failure(replay, checks):
                  all(handled(logs[t], ka) and deltas[t] == (0, 0) for t in a_cycles[1:]))
     checks.check("no order in the investigate timeline", counts["order"] == 0 and replay.orders == {})
     checks.check("boundary and urgent forks used the fake kubectl on every cycle", forks_used_fake)
-    if checks.candidate:
+    if checks.corrected:
+        t1130, t1230, t1250, t1350 = at[(11, 30)], at[(12, 30)], at[(12, 50)], at[(13, 50)]
+
+        def current(t):
+            return ka if t < IMAGEGEN_B else kb if t < IMAGEGEN_WARN else kc
+
+        checks.check("A1: C (12:49:51) is diagnosed at 12:50:03, its first cycle, and paged once (investigate)",
+                     deltas[t1250] == (1, 1) and (int(t1250.timestamp()), utc(IMAGEGEN_C)) in diagnoses,
+                     f"12:50:03 diagnoses, pages = {deltas[t1250]}; C first diagnosed at "
+                     + next((datetime.fromtimestamp(n, timezone.utc).strftime("%H:%M:%S")
+                             for n, s in diagnoses if s == utc(IMAGEGEN_C)), "never"))
+        checks.check("A1: an urgent verdict at 12:50:03 hands C off as one remediation order and no page",
+                     len(urgent_runs) == 1 and urgent_runs[0][1] == (1, 0)
+                     and urgent_counts["order"] == 1 and len(urgent_orders) == 1,
+                     f"diagnoses, pages, orders = {(urgent_counts['diagnosis'], urgent_counts['page'], urgent_counts['order'])}")
+        checks.check("A1 flap rule: B (11:24:53), which also replaced the firing between two cycles, "
+                     "is diagnosed and paged at 11:30:03",
+                     deltas[t1130] == (1, 1), f"11:30:03 diagnoses, pages = {deltas[t1130]}")
+        checks.check("A3: B is re-read once at 12:30:03 and C once at 13:50:03, an hour after each diagnosis, "
+                     "without a page", deltas[t1230] == (1, 0) and deltas[t1350] == (1, 0),
+                     f"12:30:03 {deltas[t1230]}, 13:50:03 {deltas[t1350]}")
+        unowned = [t.strftime("%H:%M:%S") for t in times if not owned(only_receipt(states[t], name), current(t))]
+        checks.check("A3: after every cycle 10:40:03 through 16:50:03 the receipt holds a pending next check "
+                     "or a terminal reason", unowned == [],
+                     f"unowned after {unowned[0]} and {len(unowned) - 1} later cycles" if unowned else None)
+        final = only_receipt(replay.state, name)
+        checks.check(f"A3: C still fires after its re-read; the receipt records terminal reason {TERMINAL_SPENT}",
+                     final.get("incident") == kc and final.get("terminal") == TERMINAL_SPENT,
+                     f"terminal={final.get('terminal')!r}")
+        seen = {t: {incident_key(imagegen_alert(datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=timezone.utc))) for n, s in diagnoses if n <= int(t.timestamp())} for t in times}
+        leaks = [t.strftime("%H:%M:%S") for t in times if undiagnosed_claims(states[t], seen[t])]
+        checks.check("A2: no cycle leaves a top-level claim for an incident that was never diagnosed",
+                     leaks == [], f"undiagnosed claim after {leaks[0]} and {len(leaks) - 1} later cycles"
+                     if leaks else None)
+        checks.check("five diagnoses (A, B, B re-read, C, C re-read) and three pages; none after 13:50:03",
+                     diagnoses == [(int(t.timestamp()), utc(s)) for t, s in
+                                   ((IMAGEGEN_FIRST, IMAGEGEN_A), (t1130, IMAGEGEN_B), (t1230, IMAGEGEN_B),
+                                    (t1250, IMAGEGEN_C), (t1350, IMAGEGEN_C))]
+                     and counts["page"] == 3, f"{counts['diagnosis']} diagnoses, {counts['page']} pages")
+        checks.check("boundary: 16:40:02 and 16:50:03 runs diagnose nothing more",
+                     all(delta == (0, 0) for _, delta in edge_runs) and edge_diagnoses == [])
+    elif checks.candidate:
         rkey, receipt = receipt_for(states[IMAGEGEN_FIRST], a)
         t1130, t1230 = at[(11, 30)], at[(12, 30)]
         attached = dict(receipt, incident=kb, next_check=epoch(t1130 + RECHECK))
@@ -630,6 +827,192 @@ def imagegen_new_failure(replay, checks):
                      and len(urgent_orders) == 1)
 
 
+def responder_source(which):
+    if which == "baseline":
+        return subprocess.check_output(["git", "show", f"{BASELINE}:{RESPONDER}"], cwd=ROOT)
+    return (ROOT / RESPONDER).read_bytes()
+
+
+def flap_caps(replay, checks):
+    # Case 11 (corrected only): one container fires five times inside one six-hour
+    # window, each firing but the last for seven cycles, with a quiet cycle between.
+    # Written for NEW_START_CAP = REREAD_CAP = 3.
+    starts = [START] + [FIRST + (8 * i - 1) * STEP + timedelta(minutes=5) for i in range(1, 5)]
+    firing = {n: i for i in range(5) for n in range(8 * i, (8 * i + 7) if i < 4 else 38)}
+    plan = [(FIRST + n * STEP, [container_alert(starts=starts[firing[n]])] if n in firing else [])
+            for n in range(38)]
+    keys = [incident_key(container_alert(starts=s)) for s in starts]
+    runs = timeline(replay, plan)
+    delta = [d for _, _, d, _ in runs]
+    state = [s for _, _, _, s in runs]
+    window_end = FIRST + COOLDOWN
+    diagnoses = [(e["now"], e["startsAt"]) for e in replay.events if e["kind"] == "diagnosis"]
+    checks.check("38 polls 08:20Z through 14:30Z; the window that began at 08:20Z ends at 14:20Z",
+                 replay.counts["poll"] == 38 and plan[36][0] == window_end and len(starts) == NEW_START_CAP + 2)
+    checks.check(f"A1 cap: S1, S2 and S3 (new starts 1 to NEW_START_CAP={NEW_START_CAP}) are each diagnosed "
+                 "and paged at their first cycle", [delta[n] for n in (8, 16, 24)] == [(1, 1)] * 3,
+                 f"09:40Z, 11:00Z, 12:20Z = {[delta[n] for n in (8, 16, 24)]}")
+    checks.check("A3: A, S1 and S2 each get one re-read an hour after their diagnosis, without a page",
+                 [delta[n] for n in (6, 14, 22)] == [(1, 0)] * 3,
+                 f"09:20Z, 10:40Z, 12:00Z = {[delta[n] for n in (6, 14, 22)]}")
+    capped = [only_receipt(state[n], "OOMKilled").get("terminal") for n in range(24, 31)]
+    checks.check(f"A3 cap: S3 gets no re-read (REREAD_CAP={REREAD_CAP} used); its receipt records "
+                 f"{TERMINAL_REREAD_CAP} from 12:20Z", delta[30] == (0, 0) and capped == [TERMINAL_REREAD_CAP] * 7,
+                 f"13:20Z {delta[30]}, terminal at 12:20Z {capped[0]!r}")
+    at_cap = only_receipt(state[32], "OOMKilled").get("terminal")
+    checks.check(f"A1 cap: S4, the fourth new start in the window, is not diagnosed; the receipt records "
+                 f"{TERMINAL_NEW_START_CAP}", all(delta[n] == (0, 0) for n in range(32, 36))
+                 and at_cap == TERMINAL_NEW_START_CAP, f"13:40Z {delta[32]}, terminal {at_cap!r}")
+    checks.check("A2 state: S4's attachment leaves no top-level claim while it is undiagnosed (13:40Z to 14:10Z)",
+                 all(keys[4] not in state[n] for n in range(32, 36)))
+    checks.check("A2 behaviour: S4, never diagnosed in the window, is diagnosed and paged at 14:20Z, "
+                 "the first cycle after it", delta[36] == (1, 1) and delta[37] == (0, 0)
+                 and (int(window_end.timestamp()), utc(starts[4])) in diagnoses, f"14:20Z = {delta[36]}")
+    unowned = [hm(now) for n, (now, _, _, s) in enumerate(runs)
+               if n in firing and not owned(only_receipt(s, "OOMKilled"), keys[firing[n]])]
+    checks.check("A3: after every firing cycle the receipt holds a pending next check or a terminal reason",
+                 unowned == [], f"unowned after {unowned[0]} and {len(unowned) - 1} later cycles" if unowned else None)
+    leaks = [hm(now) for now, _, _, s in runs if undiagnosed_claims(s, diagnosed_keys(replay, "0000000000000001", now))]
+    checks.check("A2: no cycle leaves a top-level claim for an incident that was never diagnosed",
+                 leaks == [], f"undiagnosed claim after {leaks[0]} and {len(leaks) - 1} later cycles" if leaks else None)
+    expected = [(0, 0), (6, 0), (8, 1), (14, 1), (16, 2), (22, 2), (24, 3), (36, 4)]
+    checks.check("eight diagnoses and five pages; no order",
+                 diagnoses == [(int(plan[n][0].timestamp()), utc(starts[i])) for n, i in expected]
+                 and replay.counts["page"] == 5 and replay.counts["order"] == 0,
+                 f"{replay.counts['diagnosis']} diagnoses, {replay.counts['page']} pages")
+
+
+IDENTITY_PROGRAM = '["fingerprint", .fingerprint]'   # marks the candidate's identity jq
+
+
+def refuse_identity_jq(replay):
+    # Fault seam (A4): no alert input makes the identity jq fail, so this jq
+    # refuses only the identity program and logs an event; every other call
+    # runs the real jq unchanged.
+    real = (replay.bin / "jq").resolve()
+    (replay.bin / "jq").unlink()
+    wrapper = replay.bin / "jq"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        "for arg in \"$@\"; do\n"
+        f"  case \"$arg\" in *'{IDENTITY_PROGRAM}'*)\n"
+        "    printf '%s\\n' '{\"kind\": \"identity-fault\"}' >> \"$REPLAY_WORLD/events.jsonl\"; exit 5 ;;\n"
+        "  esac\n"
+        "done\n"
+        f"exec '{real}' \"$@\"\n")
+    wrapper.chmod(0o755)
+
+
+def underivable_identity(replay, checks):
+    # Case 12 (corrected only), A4. (i) The closest reachable input: no namespace,
+    # no workload label and an empty fingerprint. (ii) A fault seam that makes the
+    # identity derivation itself fail on an ordinary container alert.
+    name = "FixtureNoIdentity"
+    bare = {"fingerprint": "", "startsAt": utc(START),
+            "labels": {"alertname": name, "severity": "critical"},
+            "annotations": {"summary": "Fixture alert without workload identity."},
+            "status": {"state": "active"}}
+    refire = dict(bare, startsAt=utc(FIRST + STEP + timedelta(minutes=5)))
+    runs = timeline(replay, [(FIRST, [bare]), (FIRST + STEP, []), (FIRST + 2 * STEP, [refire])])
+    first_log, first_delta, after_first = runs[0][1], runs[0][2], runs[0][3]
+    checks.check("A4 closest input: diagnosed and paged at its first cycle, never skipped for identity",
+                 first_delta == (1, 1) and "could not derive workload identity" not in first_log)
+    workload_keys = sorted(k for k in after_first if k.startswith(f"cool.{name}.workload."))
+    checks.check(f"A4 closest input: falls back to main's cooldown key cool.{name}.<namespace> with no workload entry",
+                 after_first.get(f"cool.{name}.") == claim(name, FIRST) and workload_keys == [],
+                 f"{len(workload_keys)} workload entries, namespace key {'present' if f'cool.{name}.' in after_first else 'absent'}")
+    checks.check("A4 closest input: a refire inside 6 h is skipped on that cooldown, as main does, and not claimed",
+                 runs[2][2] == (0, 0) and "inside the 6h cooldown" in runs[2][1]
+                 and incident_key(refire) not in replay.state)
+    with tempfile.TemporaryDirectory(prefix="responder-replay-") as directory:
+        faulty = Replay(Path(directory), replay.script.read_bytes())
+        refuse_identity_jq(faulty)
+        alert = container_alert()
+        (_, log, fault_delta, fault_state), = timeline(faulty, [(FIRST, [alert])])
+        faults = faulty.counts["identity-fault"]
+        used_fake = faulty.counts["kubectl"] >= faulty.cycles
+    checks.check("A4 identity failure: the alert is diagnosed and paged at its first cycle, not skipped",
+                 fault_delta == (1, 1) and "could not derive workload identity" not in log,
+                 f"diagnoses, pages = {fault_delta}; skip logged = {'could not derive workload identity' in log}")
+    checks.check("A4 identity failure: the fallback writes main's namespace cooldown cool.OOMKilled.media",
+                 fault_state.get("cool.OOMKilled.media") == claim("OOMKilled", FIRST))
+    checks.check("A4 seam precondition: the identity program ran and was refused; the fork used the fake kubectl",
+                 faults >= 1 and used_fake, f"{faults} refusals")
+
+
+MAIN_FIELDS = {"alertname", "attempted", "first_seen"}
+
+
+def main_shaped(key, value):
+    # An entry the script at main itself writes: an incident claim, a namespace or
+    # storm cooldown, or an hourly page counter, with exactly main's fields.
+    if key.startswith("pages."):
+        return set(value) == {"count", "first_seen"}
+    if ".workload." in key:
+        return False
+    return (re.fullmatch(r"[a-f0-9]{12}", key) is not None or key.startswith("cool.")) and set(value) == MAIN_FIELDS
+
+
+def revert_to_main(replay, checks):
+    # Case 13 (corrected only), A5. Phase 1 runs the source script on a container
+    # that fires five times in 90 minutes; phase 2 switches the same state file to
+    # the script at main and continues, then runs two cycles near the state TTL.
+    main_source = responder_source("baseline")
+    # A at 08:20Z; S1 to S4 start five minutes after each quiet cycle; S4 fires
+    # 09:40Z to 10:10Z; S5 starts at 10:25Z, after the quiet 10:20Z cycle.
+    starts = [START] + [FIRST + (2 * i - 1) * STEP + timedelta(minutes=5) for i in range(1, 5)]
+    phase1 = [(FIRST + n * STEP, [container_alert(starts=starts[n // 2])] if n % 2 == 0 or n == 9 else [])
+              for n in range(10)]
+    before_ttl, past_ttl = FIRST + STATE_TTL - timedelta(hours=1), FIRST + STATE_TTL + timedelta(hours=6)
+    s4 = [container_alert(starts=starts[4])]
+    phase2 = [(FIRST + 10 * STEP, s4), (FIRST + 11 * STEP, s4), (FIRST + 12 * STEP, []),
+              (FIRST + 13 * STEP, [container_alert(starts=FIRST + 12 * STEP + timedelta(minutes=5))]),
+              (before_ttl, [container_alert(starts=before_ttl - timedelta(minutes=5))]),
+              (past_ttl, [container_alert(starts=past_ttl - timedelta(minutes=5))])]
+    timeline(replay, phase1)
+    switch_state = replay.state
+    snapshot = json.loads(replay.state_path.read_text())
+    orders = replay.orders_path.read_text()
+    source_only = sorted(k for k, v in switch_state.items() if not main_shaped(k, v))
+    receipts = sorted(workload_receipts(switch_state, "OOMKilled"))
+    replay.script.write_bytes(main_source)     # the revert: same state, script at main
+    actual = timeline(replay, phase2)
+    with tempfile.TemporaryDirectory(prefix="responder-replay-") as d1, \
+            tempfile.TemporaryDirectory(prefix="responder-replay-") as d2:
+        # Reference: main on only the main-shaped entries of the switch state.
+        reference = Replay(Path(d1), main_source)
+        snapshot["data"] = {k: v for k, v in snapshot["data"].items() if main_shaped(k, json.loads(v))}
+        reference.state_path.write_text(json.dumps(snapshot))
+        reference.orders_path.write_text(orders)
+        reference_runs = timeline(reference, phase2)
+        # Counterfactual: the whole timeline under main.
+        all_main = Replay(Path(d2), main_source)
+        all_main_runs = timeline(all_main, phase1 + phase2)[len(phase1):]
+        forks_used_fake = all(r.counts["kubectl"] >= r.cycles for r in (reference, all_main))
+    got = [d for _, _, d, _ in actual]
+    checks.check("A5 precondition: phase 1 left a responder-owned workload receipt that main never writes",
+                 receipts != [] and set(receipts) <= set(source_only), f"{len(receipts)} receipts")
+    checks.check("A5: main runs every post-switch cycle without failing closed or failing a claim",
+                 all("UNREADABLE" not in log and "could NOT durably claim" not in log for _, log, _, _ in actual)
+                 and replay.counts["state-write-failed"] == 0 and forks_used_fake)
+    checks.check("A5: main decides every post-switch cycle as it would on only its own kind of entries",
+                 got == [d for _, _, d, _ in reference_runs],
+                 f"after revert {got}, main-shaped state only {[d for _, _, d, _ in reference_runs]}")
+    extra = [(hm(now) if now.day == FIRST.day else now.strftime("%m-%d %H:%MZ"), (a[0] - b[0], a[1] - b[1]))
+             for (now, _, a, _), (_, _, b, _) in zip(actual, all_main_runs) if a != b]
+    checks.check("A5 revert cost: main cannot see the workload cooldown, so it diagnoses and pages the undiagnosed "
+                 "S4 once at 10:00Z; no other post-switch cycle differs from main throughout",
+                 extra == [("10:00Z", (1, 1))], f"differences from main throughout: {extra}")
+    kept = actual[4][3]
+    checks.check("A5: at 08:20Z + 167 h main's write keeps the receipt (pruning is by TTL, not by kind)",
+                 receipts != [] and all(k in kept for k in receipts))
+    final = actual[5][3]
+    stale = sorted(k for k in final if switch_state.get(k) == final[k])   # unchanged since the switch
+    checks.check("A5: past STATE_TTL_HOURS (168 h) main's TTL prune leaves only main-shaped entries from after the TTL",
+                 all(main_shaped(k, v) for k, v in final.items()) and stale == [] and actual[5][2] == (1, 1),
+                 f"{len(stale)} switch-time entries remain")
+
+
 CASES = {
     "1-unresolved": unresolved,
     "2-refire": refire,
@@ -641,24 +1024,33 @@ CASES = {
     "9-flux-distinct": flux_distinct,
     "10-imagegen-new-failure": imagegen_new_failure,
 }
+# The corrected set replaces cases 1 and 2, branches inside case 10, keeps the
+# candidate's expectations for 3 to 9 (A6) and adds cases 11 to 13.
+CORRECTED_CASES = {
+    "1-unresolved": unresolved_corrected,
+    "2-refire": refire_corrected,
+    "8-urgent-reread": urgent_reread,
+    "11-flap-caps": flap_caps,
+    "12-underivable-identity": underivable_identity,
+    "13-revert-to-main": revert_to_main,
+}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("baseline", "working"), default="baseline",
                         help="pinned main script or the working-tree script")
-    parser.add_argument("--expect", choices=("baseline", "candidate"), default="baseline",
+    parser.add_argument("--expect", choices=("baseline", "candidate", "corrected"), default="baseline",
                         help="which version's behavior to assert")
     args = parser.parse_args()
-    if args.source == "baseline":
-        source = subprocess.check_output(["git", "show", f"{BASELINE}:{RESPONDER}"], cwd=ROOT)
-    else:
-        source = (ROOT / RESPONDER).read_bytes()
+    source = responder_source(args.source)
     print(f"Source {args.source}, expectations {args.expect}, sha256 {hashlib.sha256(source).hexdigest()}", flush=True)
     passed = failed = 0
     cases = dict(CASES)
     if args.expect == "candidate":
         cases["8-urgent-reread"] = urgent_reread
+    elif args.expect == "corrected":
+        cases.update(CORRECTED_CASES)
     for name, case in sorted(cases.items(), key=lambda item: int(item[0].split("-", 1)[0])):
         checks = Checks(name, args.expect)
         try:

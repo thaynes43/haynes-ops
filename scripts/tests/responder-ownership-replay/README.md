@@ -19,12 +19,17 @@ repository root with the pinned main commit in local Git history.
 python3 scripts/tests/responder-ownership-replay/run.py
 python3 scripts/tests/responder-ownership-replay/run.py --source working --expect candidate
 python3 scripts/tests/responder-ownership-replay/run.py --expect candidate
+python3 scripts/tests/responder-ownership-replay/run.py --source working --expect corrected
+python3 scripts/tests/responder-ownership-replay/run.py --expect corrected
 ```
 
 The third command is expected to exit 1. It checks the candidate's
 expectations against main to demonstrate that the assertions detect the
 ownership gap. The first two commands exit 0 when their respective
-expectations hold.
+expectations hold. The last two check the corrected-candidate contract
+(OP1546, [below](#corrected-expectation-set-op1546)). Both exit 1 until a
+corrected respond.sh is in the working tree. No CI workflow runs this
+replay; keep the red modes out of required checks.
 
 The runner executes the complete responder script, using its unmodified
 bytes from the pinned Git object or working tree. Assertions check the
@@ -189,6 +194,159 @@ This is a gap the candidate does **not** close. It makes the outcome
 worse than main for a real new failure behind an investigate receipt.
 One re-read is spent on the earlier refire, and the attachment claim
 removes the post-cooldown diagnosis that main still gives.
+
+## Corrected expectation set (OP1546)
+
+`--expect corrected` describes what a corrected candidate must do. It
+does not change respond.sh. The `baseline` and `candidate` sets and
+their counts are unchanged. The set replaces cases 1 and 2, adds a
+corrected branch to case 10, keeps the candidate's expectations for
+cases 3 to 9, and adds cases 11 to 13. Each assertion's label starts
+with the rule it encodes. A failed check prints a short bracketed
+detail of clock times and counts.
+
+### Contract
+
+The constants are in `run.py`. `NEW_START_CAP` is 3 and `REREAD_CAP`
+is 3. The cooldown window is the existing six hours, counted from the
+workload's first diagnosis. Later diagnoses do not restart it.
+
+- **A1, new problem.** A firing with a new start time for a workload is
+  a new problem. It is diagnosed at the first cycle that sees it, even
+  when a receipt or workload cooldown exists for an earlier firing. At
+  most `NEW_START_CAP` such diagnoses happen per workload per window,
+  after the first diagnosis. A storm cooldown still suppresses it, and
+  so does a legacy namespace cooldown from pre-change state (case 7).
+- **A2, attach never suppresses.** Recording an undiagnosed incident on
+  a receipt must not write a top-level incident claim. `state_has`
+  reads any top-level incident key as handled, in main too. Such an
+  incident is diagnosed at the first cycle after the window ends.
+- **A3, ownership continues.** Each diagnosed start time that stays
+  investigate and keeps firing gets one re-read an hour later, at most
+  `REREAD_CAP` per workload per window. After every firing cycle the
+  receipt has either a pending check for the incident now firing
+  (`reread_attempted` "0" and an epoch `next_check`) or a `terminal`
+  reason: `reread-spent` (this start time's re-read is used),
+  `reread-cap` or `new-start-cap`.
+- **A4, underivable identity.** An alert with no workload identity is
+  handled as main handles it: diagnosed at once, with main's
+  `cool.<alertname>.<namespace>` cooldown, never skipped with "could
+  not derive workload identity".
+- **A5, revert safety.** After a switch to the script at main on the
+  same state, main does not fail closed. It decides as it would on its
+  own kind of entries. It costs exactly one extra diagnosis and page.
+  Its TTL prune removes the new entries after 168 hours.
+- **A6, no regressions.** Storm collapse (case 4), fail-closed state
+  reads and claim writes (5, 6), the legacy cooldown (7), the distinct
+  workload (3), the urgent re-read (8) and distinct Flux objects (9)
+  keep the candidate's expectations. A receipt may carry more fields
+  and a newer schema version.
+
+### Flap or new problem
+
+The responder sees only Alertmanager's active alerts, once per
+ten-minute cycle. The fixtures show the work order's premise reversed.
+Case 2's refire follows a cycle that saw no alert. Case 10's C follows
+no such cycle: B was active at 12:40:03 and C at 12:50:03. That is the
+same picture as B replacing A between 11:20:03 and 11:30:03. The
+fingerprint and labels are also equal. A rule of "absent for at least
+one cycle" would call case 2 new and C a flap, and C would stay
+undiagnosed. Only the gap between the last sighting and the new start
+differs: 4 min 50 s for B and 9 min 48 s for C. That gap mostly
+measures where the cycle fell, not how long the alert was gone.
+
+The corrected set therefore treats every new start time as a new
+problem, as the work order prefers when unsure. Two caps bound it. The
+caps are separate because one shared cap of 3 would let flap B spend
+two of them in case 10 and cost C its re-read. The consequences are:
+
+- Case 2: the 08:35Z refire and the 09:50Z third start are each
+  diagnosed and paged at once and re-read an hour later. That makes
+  five diagnoses and three pages; the candidate has two and one.
+- Case 10: B is also diagnosed and paged at 11:30:03, then re-read at
+  12:30:03. C is diagnosed and paged at 12:50:03, or handed off as one
+  order on an urgent verdict, and re-read at 13:50:03. That makes five
+  diagnoses and three pages.
+- A container that flaps all day gets at most one plus three new-start
+  diagnoses and three re-reads per six hours. That is up to four pages
+  per window from this path, under the global three-per-hour cap.
+
+Case 1's fixture never changes its start time, so it still gets
+exactly one re-read. The real `OOMKilled` rule has no `for` or
+`keep_firing_for`. It fires while the container restarted in the last
+ten minutes after an OOM kill. A gap of more than ten minutes between
+restarts resolves it, and the next kill fires a new start time. The
+recorded Lidarr incident's start times were not captured.
+
+### New cases
+
+- **11. Flap caps.** One container fires five times in one window
+  (A, then S1 to S4, each after a quiet cycle). A, S1 and S2 get their
+  re-reads. S3 is diagnosed, but `reread-cap` blocks its re-read. S4
+  is the fourth new start and records `new-start-cap`. It has no
+  top-level claim and is diagnosed at 14:20Z, the first cycle after
+  the window.
+- **12. Underivable identity.** No alert input makes the candidate's
+  `workload_cool_key` jq fail. Missing, null, numeric, object and NUL
+  labels or fingerprints all derive a key; only a failed tool reaches
+  the skip branch. The case uses two fixtures. The closest reachable
+  input has no namespace, no workload label and an empty fingerprint.
+  A fault seam on the second fixture swaps in a `jq` that refuses only
+  the identity program, marked by `["fingerprint", .fingerprint]`; a
+  corrected script that renames that program must update the seam.
+- **13. Revert to main.** Phase 1 runs the source script: A at 08:20Z,
+  then S1 to S4 one cycle after a quiet cycle each, so a corrected
+  script reaches `new-start-cap` on S4. Phase 2 switches the same
+  state file to the script at main and continues: S4 at 10:00Z and
+  10:10Z, quiet, S5 at 10:30Z. It then runs one cycle at 08:20Z + 167 h
+  and one at 08:20Z + 174 h. A reference fork runs phase 2 on only the
+  main-shaped entries. A counterfactual runs the whole timeline on main.
+
+### Revert finding
+
+For a script that meets the contract, main never sees the workload
+cooldown. It diagnoses and pages the undiagnosed S4 once, at 10:00Z.
+Main's own namespace cooldown then suppresses S5, as it would have.
+That is the one extra page on revert. A pending re-read is dropped
+silently, because main has no re-reads. Main reads receipts only in its
+TTL prune. The prune keeps them at 167 hours and removes them at
+174 hours. `STATE_TTL_HOURS` is 168 and is not set in the HelmRelease.
+
+The current candidate also does not fail closed, and main prunes its
+entries. But its attachment claim makes main treat S4 as handled, so
+main never diagnoses S4 while it fires. The extra page moves to S5 at
+10:30Z. Case 13's two decision checks fail on that.
+
+### Corrected counts
+
+Run on 2026-12-28 with respond.sh at the held candidate (`fb18e111`).
+Both corrected runs are red on purpose, and neither run aborted a
+case. Each failure against the candidate is an A1 to A5 assertion, and
+its bracketed detail shows the cause. C is diagnosed "never". The
+identity skip is logged. Spent receipts have no terminal reason.
+Attachment claims exist before any diagnosis. The three earlier modes
+still give 68/0, 82/0 and 49/33, and the handoff suite gives 108/0.
+
+| Case | Candidate, corrected expectations | Main, corrected expectations |
+| --- | ---: | ---: |
+| 1. Unresolved investigate | 8/2 (A3) | 4/6 |
+| 2. Same-container refire | 5/6 (A1, A2, A3) | 5/6 |
+| 3. Distinct workload | 9/0 | 3/6 |
+| 4. Storm | 9/0 | 9/0 |
+| 5. State unreadable | 6/0 | 6/0 |
+| 6. Claim write fails | 11/0 | 9/2 |
+| 7. Legacy cooldown | 3/0 | 3/0 |
+| 8. Urgent re-read | 3/0 | 1/2 |
+| 9. Distinct Flux objects | 3/0 | 1/2 |
+| 10. ImageGen new failure | 7/8 (A1, A2, A3) | 7/8 |
+| 11. Flap caps | 2/9 (A1, A2, A3) | 5/6 |
+| 12. Underivable identity | 3/4 (A4) | 6/1 (seam precondition only) |
+| 13. Revert to main | 5/2 (A5 decisions) | 4/3 (no receipt to revert from) |
+| **Total** | **74/31** | **63/42** |
+
+Main passes the A2 behaviour in case 11, because it never claims S4
+and diagnoses it at 14:20Z. It passes A4 except the seam precondition,
+because main has no identity program.
 
 ## Candidate design
 
