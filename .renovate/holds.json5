@@ -389,7 +389,7 @@
         'HELD ghcr.io/home-operations/lidarr 4.0.0 and newer: every upstream v4 release is a pre-release; hold until a stable v4. 3.x releases stay allowed.',
         'Reason: Tom (2026-12-15, by phone, OP1217): hold until Lidarr 4 is a stable release. Renovate PR #5233 (v4) closed.',
         'Resume: when Lidarr 4 is a stable upstream release — delete this rule (or widen allowedVersions) then, and let Renovate re-propose.',
-        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr, radarr and prowlarr holds above.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr and radarr holds above.',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/lidarr'],
