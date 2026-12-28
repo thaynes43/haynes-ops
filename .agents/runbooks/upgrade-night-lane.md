@@ -701,13 +701,15 @@ witness and the revert destination. It keeps no copy of a rule. Live mode does n
 - `summary.pilot_shadow` is a list of `{pr, head, qualifies, first_blocker, blockers}`, at
   most 50 entries, each blocker cut to 200 characters.
 - `summary.pilot_shadow_lane` lists what belongs to the lane, once: `tick` (the merge
-  window, the night CronJob, the history slot, a pause or rollback stop), `activation`
-  (what an activation PR sets: live mode with an explicit `UPGRADE_NIGHT_PILOT_PR` and
-  `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone, verdict and claim writes),
-  `not_checked` (the rollback claim, which live checks last), `deep_checked`, `capped`,
-  `omitted` and `error`.
+  window, the night CronJob, the history slot, a verifier that did not complete or whose
+  configuration is invalid, a pause or rollback stop), `activation` (what an activation PR
+  sets: live mode with an explicit `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`,
+  `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone, verdict and claim writes with a token
+  that can merge), `not_checked` (the rollback claim, which live checks last),
+  `deep_checked`, `capped`, `omitted` and `error`.
 - `summary.would_merge` in dry-run is the live rule: the first PR in the tick's order that
-  qualifies, when no `tick` condition holds. `summary.would_merge_broad` and
+  qualifies, when no `tick` condition holds. Its `reason` says that the rollback claim was
+  not checked, so live can still refuse that PR. `summary.would_merge_broad` and
   `summary.why_none_broad` keep the broad class comparison dry-run made before. That one
   still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
 - The morning facts carry `pilot_shadow` for the night: each PR's last answer, and when and
@@ -715,11 +717,14 @@ witness and the revert destination. It keeps no copy of a rule. Live mode does n
 
 It only reads. Every command goes through the tick's read-only runner. It is handed no
 write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
-source, one Prometheus query and the revert destination), and the whole shadow has a
-30-second budget. It runs after the merge step, so it cannot age that step's gates or hold
-the change lock. A failure in one PR is that PR's `first_blocker`
-(`the shadow check failed: …`). A failure of the whole goes to `pilot_shadow_lane.error`;
-the tick goes on.
+source, the leaf's namespace when the tick has not read it, one Prometheus query and the
+revert destination). The whole shadow has a 30-second budget. Each read gets at most 15
+seconds and never more than what is left, so with a slow API server the shadow adds about
+30 seconds to the tick and no more (the Job is killed at 600). When the budget runs out,
+the PR reads `not checked: the shadow time budget is used this tick`. The shadow runs after
+the merge step, so it cannot age that step's gates or hold the change lock. A failure in one
+PR is that PR's `first_blocker` (`the shadow check failed: …`). A failure of the whole goes
+to `pilot_shadow_lane.error`; the tick goes on.
 
 ```bash
 kubectl -n upgrade-agent get cm upgrade-lane-state -o jsonpath='{.data.summary}' \
@@ -2674,14 +2679,17 @@ a paused tick, a local run and a failed tick each write one. It holds `mode`, `w
 `why_none`, `merge_step` (`pr`, `verdict`, `chosen`, `merge_call`, `why`), `owed_work`
 (`paused`, `control`, `outstanding` as a count, `revert`), `activity` (`action`, `pr`),
 `pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked`, `qualifying`,
-`first_lane_blocker`, `error`), `verifier` (counts of candidates, evaluated, verified,
-failed, not yet, cannot tell and needs a person), `history` (`write`, `written`, `events`),
+`first_lane_blocker`, `not_checked` (the rollback claim), `error`), `verifier` (counts of
+candidates, evaluated, verified, failed, not yet, cannot tell and needs a person), `history`
+(`write`, `written`, `events`),
 `github_writes`, `github_writes_by_kind`, `counts`, `error`, `state` (`written`, `failed`,
 `not written (local run)`, `error record only`) and `exit`.
 
 The line is built from the summary only. Every string is cut to 160 characters, and tokens,
-`Authorization` and `Bearer` values, URLs, IP addresses and in-cluster service names are
-replaced. Lists are capped at 10, so a line stays under 4 KiB. Building it never throws.
+`Authorization`, `Bearer` and `Basic` values, `name: value` and `name=value` pairs whose name
+ends in `password`, `secret`, `token` or `api-key` (and close variants), addresses that carry
+such a pair in their query, URLs, IP addresses and in-cluster service names are replaced.
+Lists are capped at 10, so a line stays under 4 KiB. Building it never throws.
 
 ```text
 {namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json

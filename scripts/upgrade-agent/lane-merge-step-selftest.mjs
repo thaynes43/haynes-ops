@@ -1202,9 +1202,32 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   const assess = src.slice(src.indexOf('async function assessPilot('), src.indexOf('// ── OP1544: the pilot shadow'));
   const adds = [...assess.matchAll(/\badd\(([A-Za-z.]+)\(/g)].map(m => m[1]);
   ok(JSON.stringify(adds) === JSON.stringify(['strictCheckRefusal', 'pilotControllerRefusal', 'H.pilotHistoryRefusal', 'pilotRecoveryRefusal', 'recoverable']) &&
-    ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotRecoveryRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
+    ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotVerifierRefusal(', 'pilotWritesRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
     /pilotClaimRefusal/.test(body) && src.includes('const reason = pilotRecordRefusal(candidate, PILOT);'),
-  'OP1544 shadow (static): the live preflight\'s rule calls are the known set, and the shadow calls each of them (the claim is listed as not checked)', JSON.stringify(adds));
+  'OP1544 shadow (static): the live preflight\'s rule calls are the known set, and the shadow calls each of them (the recovery rule as its two halves, the claim listed as not checked)', JSON.stringify(adds));
+  // the recovery rule in two halves: live's answer is the one it always gave, for every combination
+  {
+    const text = 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
+    const bits = ['write', 'config', 'history', 'claim', 'merge', 'checks', 'completed'];
+    const wrong = [];
+    for (let n = 0; n < 2 ** bits.length; n++) {
+      const b = Object.fromEntries(bits.map((k, i) => [k, !!(n & (1 << i))]));
+      const facts = { rules: { night: { verify: { write_history_events: b.history } } }, V: { verifyConfig: () => ({ ok: b.config }) }, C: { claimConfig: () => ({ write: b.claim }) },
+        token: { can_merge: b.merge, names: b.checks ? ['checks:read'] : [] }, write: b.write, verifier: { completed: b.completed } };
+      const tickHalf = N.pilotVerifierRefusal(facts), writesHalf = N.pilotWritesRefusal(facts), whole = N.pilotRecoveryRefusal(facts);
+      if (whole !== (Object.values(b).every(Boolean) ? null : text) || (tickHalf === null) !== (b.config && b.completed) || (writesHalf === null) !== (b.write && b.history && b.claim && b.merge && b.checks)) wrong.push(b);
+    }
+    ok(wrong.length === 0, 'OP1544: pilotRecoveryRefusal refuses exactly as before in all 128 combinations; its halves split the verifier from the writes and the token', JSON.stringify(wrong.slice(0, 3)));
+    ok(N.pilotRecoveryRefusal({ rules, V: null, C: null, token: null, write: true, verifier: null }) === text, 'OP1544: and refuses when the verifier or the claim step did not load');
+    const ready = { ...rules, night: { ...rules.night, verify: { ...rules.night.verify, write_history_events: true } } };
+    const on = { rules: ready, C: { claimConfig: () => ({ write: true }) }, token: { can_merge: true, names: ['checks:read'] }, write: true, liveClasses: [M.PILOT_CLASS] };
+    const stopped = await shadowOf([good()], { ...on, verifier: { completed: false } });
+    ok(stopped.lane.tick.includes('the verifier did not complete this tick') && !stopped.lane.activation.some(a => /rollback is unavailable/.test(a)), 'OP1544 shadow: a verifier that did not complete is a condition of the tick, not of the activation', JSON.stringify(stopped.lane));
+    const invalid = await shadowOf([good()], { ...on, verifier: { completed: true }, V: { ...V0, verifyConfig: () => ({ ok: false }) } });
+    ok(invalid.lane.tick.includes('the verifier configuration (night.verify) is invalid') && !invalid.lane.activation.some(a => /rollback is unavailable/.test(a)), 'OP1544 shadow: an invalid verifier configuration is a condition of the tick, not of the activation', JSON.stringify(invalid.lane));
+    const fine = await shadowOf([good()], { ...on, verifier: { completed: true } });
+    ok(!fine.lane.tick.some(t => /verifier/.test(t)) && fine.lane.activation.length === 1, 'OP1544 shadow: with both in order neither is listed', JSON.stringify(fine.lane));
+  }
   ok(/const shadow = MODE === 'dryrun' \? await safePilotShadow\(/.test(src) && (src.match(/safePilotShadow\(/g) || []).length === 2 &&
     src.indexOf('await safePilotShadow(') > src.indexOf('const step = rollback?.step') && src.indexOf('await safePilotShadow(') < src.indexOf('const summary = {\n    mode: MODE'),
   'OP1544 shadow (static): the tick runs it in dry-run only, once, after the merge step and before the summary');
@@ -1222,6 +1245,9 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
     'OP1544 shadow: with the time budget used it reads nothing more and says so', JSON.stringify(late));
   const long = await first(good(61020, { gates: { blockers: ['x'.repeat(5000)] } }));
   ok(long.first_blocker.length === 200, 'OP1544 shadow: a blocker is cut to 200 characters');
+  const wide = await shadowOf(Array.from({ length: 60 }, (_, i) => good(61100 + i, { gates: { blockers: ['\u0001'.repeat(5000)] } })));
+  const inState = Buffer.byteLength(JSON.stringify({ data: { summary: JSON.stringify({ pilot_shadow: wide.prs, pilot_shadow_lane: wide.lane }) } }));
+  ok(wide.prs.length === 50 && inState < 96 * 1024, 'OP1544 shadow: 50 PRs with the widest text add under 96 KiB to the lane state (its budget is 768 KiB)', String(inState));
   const lanes = await shadowOf([good()], { stop: 'paused (data.pause on upgrade-lane-state)' });
   ok(lanes.lane.tick[0] === 'paused (data.pause on upgrade-lane-state)' && lanes.lane.activation.some(a => /explicit UPGRADE_NIGHT_PILOT_PR/.test(a)) && lanes.lane.activation.some(a => /stateless-leaf class alone/.test(a)) &&
     lanes.lane.activation.some(a => /rollback is unavailable/.test(a)) && /pilotClaimRefusal/.test(lanes.lane.not_checked.join()), 'OP1544 shadow: the lane conditions are listed once: a stop, and what activation must set', JSON.stringify(lanes.lane));

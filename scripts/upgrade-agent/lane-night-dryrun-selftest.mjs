@@ -491,7 +491,7 @@ ok(threw, 'runReadOnly throws before running a refused command');
     'OP1544: githubWritesByKind keeps the four kinds and counts only non-negative integers');
   const big = { ...hostile, why_none: 'y'.repeat(20000), counts: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`kind-${i}-${'z'.repeat(60)}`, i])),
     pilot_shadow: Array.from({ length: 500 }, (_, i) => ({ pr: i + 1, head: 'b'.repeat(40), qualifies: true, first_blocker: null })),
-    pilot_shadow_lane: { tick: ['w'.repeat(5000)], error: 'e'.repeat(5000) }, error: 'q'.repeat(9000) };
+    pilot_shadow_lane: { tick: ['w'.repeat(5000)], not_checked: ['n'.repeat(5000)], error: 'e'.repeat(5000) }, error: 'q'.repeat(9000) };
   ok(Buffer.byteLength(N.tickEvidence(big, { state: 's'.repeat(999), exit: 2 })) <= 4096, 'OP1544: the worst-case line stays under 4 KiB (cut strings, capped lists)', String(Buffer.byteLength(N.tickEvidence(big))));
   ok(JSON.parse(N.tickEvidence(big)).pilot_shadow?.qualifying.length === 10 && JSON.parse(N.tickEvidence(big)).pilot_shadow.checked === 500, 'OP1544: the shadow part of the line lists at most 10 qualifying PRs');
   const evil = { get mode() { throw new Error(`boom ghs_${'a'.repeat(30)}`); } };
@@ -501,6 +501,21 @@ ok(threw, 'runReadOnly throws before running a refused command');
   ok(JSON.parse(N.tickEvidence(null)).schema === N.TICK_SCHEMA && JSON.parse(N.tickEvidence(undefined, {})).github_writes === null, 'OP1544: an empty summary still gives a parsable line');
   ok(N.scrubEvidence('sha 0123456789abcdef0123456789abcdef01234567 at 2026-11-02T07:00:00Z, #4477 kubernetes/main/apps/media/plex/app') === 'sha 0123456789abcdef0123456789abcdef01234567 at 2026-11-02T07:00:00Z, #4477 kubernetes/main/apps/media/plex/app',
     'OP1544: the scrub keeps SHAs, times, PR numbers and repository paths');
+  // the four shapes the review found, each built from fake pieces: the value goes, the words around it stay
+  const fake = ['fake', 'value', 'not', 'real'].join('-'), fake64 = Buffer.from(fake).toString('base64');
+  for (const [name, text, want] of [
+    ['an x-api-key header', `before x-api-key: ${fake} after`, 'before [redacted] after'],
+    ['a password pair', `before password=${fake} after`, 'before [redacted] after'],
+    ['a quoted password pair', `before "password": "${fake} ${fake}" after`, 'before "[redacted] after'],
+    ['basic credentials', `before Basic ${fake64} after`, 'before [redacted] after'],
+    ['an address without a scheme that carries access_token', `before api.example.test:8443/v1?x=1&access_token=${fake}&y=2 after`, 'before [url] after'],
+  ]) {
+    const got = N.scrubEvidence(text);
+    ok(got === want && !got.includes(fake) && !got.includes(fake64), `OP1544: the scrub removes ${name}`, got);
+    ok(!N.tickEvidence({ mode: 'dryrun', why_none: text, pilot: { blockers: [text] } }).match(new RegExp(`${fake}|${fake64}`)), `OP1544: so the evidence line does not carry ${name}`);
+  }
+  for (const text of ['the token cannot merge: minted with checks:read', 'chain external-secrets/onepassword: 77777777 fix(container): a change', 'the change is not one tag and digest pin'])
+    ok(N.scrubEvidence(text) === text, `OP1544: the scrub keeps the lane's own words: ${text}`, N.scrubEvidence(text));
 }
 
 // ── 4. the real tick against recording stubs ────────────────────────────────
@@ -1603,6 +1618,9 @@ process.exit(0);
     ok(q.evidence[0]?.would_merge === PILOT_PR && q.evidence[0].would_merge_broad === PILOT_PR && JSON.stringify(q.evidence[0].pilot_shadow?.qualifying) === `[${PILOT_PR}]` &&
       /would merge this tick \(live rule\): #60123 \(cluster-change\); broad class comparison: #60123/.test(q.stdout) && /upgrade-night dryrun: pilot shadow: 1 lane-A PR\(s\); qualifying #60123; lane: open/.test(q.stderr),
     'OP1544: the evidence line, stdout and the log say the same', JSON.stringify(q.evidence[0]?.pilot_shadow));
+    ok(/; the rollback claim was not checked; nothing was merged$/.test(q.summary.would_merge?.reason || '') && /^the rollback claim was not checked \(/.test(q.evidence[0]?.pilot_shadow?.not_checked || '') &&
+      q.evidence[0].pilot_shadow.not_checked === q.summary.pilot_shadow_lane?.not_checked?.[0],
+    'OP1544: would_merge.reason and the evidence line say that the rollback claim was not checked', JSON.stringify({ why: q.summary.would_merge?.reason, line: q.evidence[0]?.pilot_shadow }));
     const qm = morningOf(q);
     ok(qm?.facts?.pilot_shadow?.some(x => x.pr === PILOT_PR && x.qualifies === true && x.qualified_head === PILOT_HEAD), 'OP1544: the morning facts carry the shadow\'s answer', JSON.stringify(qm?.facts?.pilot_shadow));
     // each refusal, through the tick: the PR's first blocker, and no would_merge under the live rule
@@ -1643,6 +1661,87 @@ process.exit(0);
     await lanes('a suspended night CronJob', w => { w.k8s['cronjobs@upgrade-agent'].items[0].spec.suspend = true; }, {}, /night CronJob is suspended/);
     const LATE = '2026-11-02T12:00:00Z'; // 07:00 New York, after the merge window
     await lanes('a tick outside the merge window', w => { w.pilotGatus = health({ ...healthRow(), values: [[T(LATE) / 1000 - 30, '1']] }); }, { FAKE_NOW: LATE }, /^outside the merge window/);
+    // live refuses both of these too: the first in the OP1236 matrix above, the second here
+    await lanes('a verifier that did not complete (its history read failed)', w => { w.historyFailsAtRead = 2; }, {}, /^the verifier did not complete this tick$/);
+    {
+      const badRules = structuredClone(PILOT_RULES); badRules.night.verify.gatus_sample_max_age_seconds = 5;
+      const file = join(tmp, 'pilot-bad-verify-rules.json'); writeFileSync(file, JSON.stringify(badRules));
+      const r = await tick(pilotWorld(), { ...DRY, UPGRADE_RULES: file });
+      const why = 'the verifier configuration (night.verify) is invalid';
+      ok(r.status === 0 && r.summary.would_merge === null && r.summary.why_none === why && JSON.stringify(r.summary.pilot_shadow_lane?.tick) === JSON.stringify([why]) && r.evidence[0]?.pilot_shadow?.first_lane_blocker === why &&
+        !r.summary.pilot_shadow_lane.activation.some(a => /rollback is unavailable/.test(a)),
+      'OP1544: an invalid verifier configuration holds would_merge for the lane; with the writes on, activation does not list it', JSON.stringify({ why: r.summary.why_none, lane: r.summary.pilot_shadow_lane }));
+      const l = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_RULES: file });
+      ok(l.merges.length === 0 && l.lockWrites.length === 0 && /rollback is unavailable/.test(l.summary.why_none || ''), 'OP1544: and live refuses the same configuration', JSON.stringify(l.summary.pilot));
+    }
+
+    // slow reads (no real waiting: FAKE_SLOW_READS in test-fake-clock.mjs). The shadow ends inside
+    // its 30 s, the PR reads as not checked rather than as refused, and the tick writes its state.
+    const slowTick = async (name, reads, wantReads) => {
+      const r = await tick(pilotWorld(), { ...DRY, FAKE_SLOW_READS: JSON.stringify(reads) });
+      const all = r.stderr.split('\n').filter(l => l.startsWith('fake-slow-read ')).map(l => JSON.parse(l.slice(15)));
+      const mine = all.slice(all.findIndex(x => x.what.includes('cronjobs -n upgrade-agent'))), used = mine.length ? mine.at(-1).to - mine[0].from : null;
+      ok(mine.length === wantReads && used === N.SHADOW_LIMITS.budget_ms, `OP1544: ${name}: the shadow's reads end at its 30 s budget`, JSON.stringify(mine));
+      ok(r.status === 0 && r.evidence[0]?.state === 'written' && r.evidence[0].exit === 0 && JSON.stringify(writeShape(r)) === JSON.stringify(writeShape(q)) && r.summary.would_merge_broad?.pr === PILOT_PR,
+        `OP1544: ${name}: the tick still writes its state and everything else it writes`, JSON.stringify(r.evidence));
+      ok(sh(r).qualifies === false && sh(r).first_blocker === 'not checked: the shadow time budget is used this tick' && sh(r).blockers === 1 && r.summary.would_merge === null,
+        `OP1544: ${name}: the PR reads as not checked, not as refused by a rule`, JSON.stringify(sh(r)));
+    };
+    const HEAD_READ = `gh api repos/${M.REPO}/commits/${PILOT_HEAD}`;
+    await slowTick('every shadow read hangs', [['cronjobs -n upgrade-agent', 120e3], [HEAD_READ, 120e3], [SOURCE_KIND, 120e3], ['gatus_results_endpoint_success', 120e3], ['night%2Frevert-', 120e3], ['matching-refs', 120e3]], 2);
+    await slowTick('two slow reads, then Gatus hangs', [['cronjobs -n upgrade-agent', 10e3], [HEAD_READ, 10e3], ['gatus_results_endpoint_success', 120e3]], 3);
+  }
+
+  // OP1544: every read of the shadow is bounded by what is left of its budget, whichever one is
+  // slow. In process, with an injected clock: a full qualifying PR whose namespace the tick has
+  // not read, so the namespace facts are read by the shadow as well.
+  {
+    const w = pilotWorld(), fill = l => ({ items: l.items.map(fillSettled) });
+    const ks = fill(w.k8s['kustomizations.kustomize.toolkit.fluxcd.io']), hr = fill(w.k8s['helmreleases.helm.toolkit.fluxcd.io']);
+    const initial = { ks, hr, rs: w.k8s['replicationsources.volsync.backube'], ceph: w.k8s['cephclusters.ceph.rook.io'], backups: w.k8s['backups.postgresql.cnpg.io'], schedules: w.k8s['scheduledbackups.postgresql.cnpg.io'],
+      controllers: Object.fromEntries(Object.values(M.CONTROLLERS).map(plural => [plural, w.k8s[`${plural}.apps`]])) };
+    const rec = { pr: PILOT_PR, head: PILOT_HEAD, lane: 'LANE-A', class: 'cluster-change', cluster_effect: 'immediate', commit_count: 1, targets: [dirname(dirname(PILOT_PATH))], files: [PILOT_PATH],
+      cluster_wide: [], via_components: [], own_images: [], backup: { stateful: false }, gates: { blockers: [] }, package: IMAGE, packages: [{ name: IMAGE, from: '1.2.3', to: '1.2.4' }], update_type: 'patch' };
+    const answers = [ // in the order the shadow asks
+      ['the night CronJob', 'get cronjobs -n upgrade-agent', w.k8s['cronjobs@upgrade-agent']],
+      ['the head commit', `/commits/${PILOT_HEAD}`, w.commitFiles[PILOT_HEAD]],
+      ['the chart source', `get ${SOURCE_KIND} -n fixture`, w.k8s[`${SOURCE_KIND}@fixture`]],
+      ['pods', 'get pods -n fixture', w.k8s['pods@fixture']], ['CronJobs', 'get cronjobs -n fixture', { items: [] }], ['Jobs', 'get jobs -n fixture', { items: [] }],
+      ['volume claims', 'get persistentvolumeclaims -n fixture', { items: [] }],
+      ['Gatus', 'gatus_results_endpoint_success', w.pilotGatus],
+      ['the revert PR', '/pulls?', []], ['the revert branch', '/matching-refs/', []],
+    ];
+    const shadowWith = async need => {
+      let at = 0.4; // the real clock gives fractions; a time limit must be a whole number
+      const seen = [];
+      const read = (line, limit) => {
+        const i = answers.findIndex(([, text]) => line.includes(text));
+        if (i < 0) throw new Error(`unexpected read ${line}`);
+        const left = N.SHADOW_LIMITS.budget_ms - at, ms = need(i);
+        seen.push({ what: answers[i][0], limit, bounded: Number.isInteger(limit) && limit >= 1 && limit <= left });
+        at += Math.min(ms, limit);
+        return ms > limit ? null : answers[i][2];
+      };
+      const run = (cmd, argv, o = {}) => { const a = read(argv.join(' '), o.timeoutMs ?? L.READ_TIMEOUT_MS); return a === null ? null : JSON.stringify(a); };
+      const out = await N.pilotShadow({ lanes: [rec], scopes: new Map([[PILOT_PR, M.settleScope(rec, ks, hr)]]), initial, snapshot: null, V: Verify, H: { pilotHistoryRefusal: () => null }, C: null, rules, run, clock: () => T(NOW),
+        nsFacts: (ns, get) => ({ pods: get(['pods', '-n', ns]), cronjobs: get(['cronjobs', '-n', ns]), jobs: get(['jobs', '-n', ns]), pvcs: get(['persistentvolumeclaims', '-n', ns]) }),
+        token: null, write: false, liveClasses: [], verifier: { completed: true }, factsByPr: new Map([[PILOT_PR, { checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })) }]]),
+        holdRules: [], getJson: async (url, timeoutMs = 15e3) => read(url, timeoutMs), prom: 'http://prometheus.invalid', spent: () => at });
+      return { ...out.prs[0], tick: out.lane.tick, seen, at };
+    };
+    const quick = await shadowWith(() => 100);
+    ok(quick.qualifies && quick.tick.length === 0 && quick.seen.map(x => x.what).join() === answers.map(([name]) => name).join() && quick.seen.every(x => x.bounded),
+      'OP1544: with quick reads the PR qualifies, and the shadow made each of its ten reads once, all bounded', JSON.stringify(quick));
+    for (const [i, [name]] of answers.entries()) {
+      const r = await shadowWith(n => (n === i ? 120e3 : 2900));
+      ok(r.at <= N.SHADOW_LIMITS.budget_ms && r.seen.some(x => x.what === name) && r.seen.every(x => x.bounded) && (i === 0 ? r.tick.length === 1 : !r.qualifies),
+        `OP1544: ${name} hangs: the shadow ends inside its budget, every time limit a whole number within what is left`, JSON.stringify({ at: r.at, seen: r.seen, why: r.first_blocker }));
+    }
+    const worn = await shadowWith(() => 4e3);
+    ok(worn.at <= N.SHADOW_LIMITS.budget_ms && worn.seen.at(-1).limit < 4e3 && worn.first_blocker === 'not checked: the shadow time budget is used this tick' && worn.blockers === 1,
+      'OP1544: reads that are all slow use the budget up: the last one is cut to what is left, and the PR reads as not checked', JSON.stringify(worn));
+    ok(/nsFacts: \(ns, get\) => nsCache\.get\(ns\) \?\? readNs\(ns, get\), snapshot/.test(night) && !/\bkget\(/.test(/const readNs = .*/.exec(night)?.[0] || 'kget('),
+      'OP1544 (static): the tick gives the shadow a namespace reader that reads only through the bounded reader it is handed');
   }
 
   // OP1245: reproduce abandoned pilot attempts with a fake clock and API.
