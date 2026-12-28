@@ -22,13 +22,19 @@ PROMTOOL=$D/promtool scripts/dev-env-session-alert-tests/run.sh --mutations
 `run.sh` takes the rules from the PrometheusRule with `yq`, runs `promtool check rules`,
 then `promtool test rules` on two files that `fixtures.py` writes:
 
-- the behaviour matrix, on a copy of the rules with the annotations removed;
+- the behaviour matrix, on a copy of the rules with the annotations removed. The memory
+  rule keeps one annotation, `value`, its `$value` as a percentage, so every memory
+  check also pins the percentage the warning would show;
 - three groups on the real rules that pin the rendered summary and description.
 
-With `--mutations` it also breaks each warning on purpose (a threshold moved, the 5
-minute peak cut to 30 seconds, `max by (pod)` dropped from the limit side, the `home-`
-claim filter widened, `min by` changed to `max by` or `sum by`). It requires the matrix to fail
-each time, names the groups that caught it, and finally reruns the restored rules.
+With `--mutations` it also breaks each warning on purpose, 17 ways: thresholds moved,
+`<` to `<=`, the 5 minute peak cut to 30 seconds, `max by (pod, uid)` dropped from the
+limit side or changed to `min by` there and to `sum by` on the working-set side, the
+limit selector without `container`, `namespace` or `resource`, the join without `uid`,
+the `home-` claim filters widened, `min by` changed to `max by` or `sum by`, and
+`keep_firing_for` removed from the inodes rule. It requires the matrix to fail each
+time, names the groups that caught it, and finally reruns the restored rules. A peak
+window moved from 5m to 7m is not caught.
 
 ## Timing
 
@@ -41,13 +47,19 @@ interval and a 30s evaluation interval. A 60s series simply repeats its value.
 Memory: a single 15s peak at 90% fires after its 1 minute hold and names the session,
 then keeps firing for 30 minutes; 80% and exactly 85% stay silent; a limit raised in
 place from 8Gi to 24Gi clears the alert once `keep_firing_for` runs out; a container
-restart with a new container id gives one alert; two limit series for one pod give one
-alert, not a matching error; another namespace or container never fires; two sessions
-give two alerts; a missing limit gives no alert.
+restart with a new container id gives one alert at 90%, and a restart at 50% stays
+silent. A pod replaced under the same name by a smaller one (the rescue hold pod, 8Gi
+then 4Gi) stays silent at 75%, and at 90% gives one alert at 90%, not 180%. Limits of
+an old and a new pod uid, or from two kube-state-metrics replicas, give one alert, not a
+matching error; a replica still on the old limit after a raise loses to the higher one.
+Another container's, resource's or namespace's limit is never used; another namespace
+or container never fires; two sessions give two alerts; a missing memory limit gives no
+alert, even beside a cpu limit.
 
-HOME: 14% free bytes fires at 15 minutes, not before; 16% stays silent; a drop at 10
-minutes fires at 25 minutes and keeps firing 30 minutes after recovery; 9% free inodes
-fires and 11% does not; `dev-env-shared` and NaN inodes never fire; a `home-` claim in
+HOME: 14% free bytes fires at 15 minutes, not before; 16% and exactly 15% stay silent;
+a drop at 10 minutes fires at 25 minutes and keeps firing 30 minutes after recovery, for
+bytes and for inodes; 9% free inodes fires and 11% does not; `dev-env-shared`, another
+claim in `dev-agents` and NaN inodes never fire; a `home-` claim in
 another namespace never fires; a claim reported by two nodes at 14% and 16% (inodes 9%
 and 11%) gives one alert, on the lower value; two sessions give two alerts.
 
@@ -55,4 +67,11 @@ and 11%) gives one alert, on the lower value; two sessions give two alerts.
 
 A kill between two 15s cAdvisor samples, or in the 60 to 90 seconds between the first
 sample above 85% and the warning, comes before it. The tests use the label sets seen live on
-2026-12-28; a change to those labels upstream is not covered.
+2026-12-28; a change to those labels upstream is not covered. The pod uid comes from
+cAdvisor's cgroup id (`/kubepods/burstable/pod<uid>/<container>`); an id in another shape
+matches no limit and the memory warning stays silent.
+
+A suspended session has no pod and no mounted HOME, so it reports nothing, and its
+warnings end once `keep_firing_for` runs out. A pod replaced under the same name, such
+as the rescue hold pod, is joined on its own uid, so the old pod's peak never counts
+against the new pod's limit.

@@ -17,18 +17,25 @@ INODES = "DevEnvSessionHomeInodesLow"
 STEPS_PER_MIN = 4  # 15s series interval
 
 
-def ws(pod, values, namespace="dev-agents", container="agent", cid="c1", node="talosw02"):
+# Pod uids in the shape cAdvisor carries them in its cgroup id.
+U1 = "3f6c1a0e-8d2b-4c7e-9a51-0b2d4e6f8a11"
+U2 = "3f6c1a0e-8d2b-4c7e-9a51-0b2d4e6f8a22"
+
+
+def ws(pod, values, namespace="dev-agents", container="agent", cid="c1", node="talosw02",
+       uid=U1):
     return dict(series=(
         f'container_memory_working_set_bytes{{namespace="{namespace}",container="{container}",'
-        f'pod="{pod}",id="/kubepods/burstable/pod-{pod}/{cid}",name="{cid}",node="{node}",'
+        f'pod="{pod}",id="/kubepods/burstable/pod{uid}/{cid}",name="{cid}",node="{node}",'
         f'job="kubelet",metrics_path="/metrics/cadvisor"}}'), values=values)
 
 
-def limit(pod, values, namespace="dev-agents", container="agent", uid="u1", node="talosw02"):
+def limit(pod, values, namespace="dev-agents", container="agent", uid=U1, node="talosw02",
+          resource="memory", unit="byte", instance="10.0.0.1:8080"):
     return dict(series=(
         f'kube_pod_container_resource_limits{{namespace="{namespace}",container="{container}",'
-        f'pod="{pod}",uid="{uid}",node="{node}",resource="memory",unit="byte",'
-        f'job="kube-state-metrics"}}'), values=values)
+        f'pod="{pod}",uid="{uid}",node="{node}",resource="{resource}",unit="{unit}",'
+        f'instance="{instance}",job="kube-state-metrics"}}'), values=values)
 
 
 def vol(metric, claim, values, namespace="dev-agents", node="talosw02"):
@@ -44,11 +51,17 @@ def const(value, minutes=60):
 
 
 def alerts(alertname, *sessions, annotations=None):
+    """A session is a name, or for the memory rule a (name, value) pair: run.sh gives the
+    memory rule of the matrix one annotation, value, its $value as a percentage."""
     found = []
     for session in sessions:
+        ann = annotations or {}
+        if isinstance(session, tuple):
+            session, value = session
+            ann = dict(value=value)
         found.append(dict(
             exp_labels=dict(session=session, severity="warning", namespace="dev-agents"),
-            exp_annotations=annotations or {}))
+            exp_annotations=ann))
     return found
 
 
@@ -80,11 +93,12 @@ PEAK = f"{4 * GI}x11 {0.9 * 8 * GI} {4 * GI}x220"
 
 def behavior():
     tests = []
+    hi = (S, "90%")
     tests.append(group(
         "memory: one 15s peak above 85% fires for 1m, names the session, keeps firing 30m",
         [ws(S, PEAK), limit(S, const(8 * GI))],
-        [check("2m30s", MEM), check("3m30s", MEM), check("4m", MEM, S),
-         check("10m", MEM, S), check("37m", MEM, S), check("40m", MEM)]))
+        [check("2m30s", MEM), check("3m30s", MEM), check("4m", MEM, hi),
+         check("10m", MEM, hi), check("37m", MEM, hi), check("40m", MEM)]))
     tests.append(group(
         "memory: 80% held for 20m stays silent",
         [ws(S, const(0.8 * 8 * GI)), limit(S, const(8 * GI))],
@@ -97,43 +111,91 @@ def behavior():
     tests.append(group(
         "memory: limit raised in place 8Gi to 24Gi clears after keep_firing_for",
         [ws(S, const(0.9 * 8 * GI)), limit(S, f"{8 * GI}x39 {24 * GI}x220")],
-        [check("5m", MEM, S), check("39m", MEM, S), check("41m", MEM)],
+        [check("5m", MEM, hi), check("39m", MEM, hi), check("41m", MEM)],
         [dict(expr=(
             'kube_pod_container_resource_limits{namespace="dev-agents",container="agent",'
             'resource="memory"}'), eval_time="11m",
             exp_samples=[dict(labels=(
                 f'kube_pod_container_resource_limits{{namespace="dev-agents",container="agent",'
-                f'pod="{S}",uid="u1",node="talosw02",resource="memory",unit="byte",'
-                f'job="kube-state-metrics"}}'), value=24 * GI)])]))
-    # The container restarts at 5m: the old id goes stale, a new id takes over.
+                f'pod="{S}",uid="{U1}",node="talosw02",resource="memory",unit="byte",'
+                f'instance="10.0.0.1:8080",job="kube-state-metrics"}}'), value=24 * GI)])]))
+    # The container restarts at 5m: the old id goes stale, a new id in the same pod takes
+    # over. Both are in the 5 minute window until 10m.
     tests.append(group(
-        "memory: a container restart with a new id gives one alert",
+        "memory: a container restart with a new id gives one alert with the right value",
         [ws(S, f"{0.9 * 8 * GI}x19 stale", cid="old"),
          ws(S, f"_x20 {0.9 * 8 * GI}x200", cid="new"),
          limit(S, const(8 * GI))],
-        [check("3m", MEM, S), check("5m", MEM, S), check("6m", MEM, S), check("12m", MEM, S)]))
-    # kube-state-metrics can serve the old and the new pod uid side by side for a while.
+        [check("3m", MEM, hi), check("5m", MEM, hi), check("6m", MEM, hi),
+         check("12m", MEM, hi)]))
     tests.append(group(
-        "memory: two limit series for one pod give one alert, not a matching error",
-        [ws(S, const(0.9 * 8 * GI)), limit(S, const(8 * GI), uid="old"),
-         limit(S, const(8 * GI), uid="new")],
-        [check("5m", MEM, S)]))
+        "memory: a container restart at 50% stays silent (the two ids are not added)",
+        [ws(S, f"{0.5 * 8 * GI}x19 stale", cid="old"),
+         ws(S, f"_x20 {0.5 * 8 * GI}x200", cid="new"),
+         limit(S, const(8 * GI))],
+        [check("6m", MEM), check("9m", MEM)]))
+    # The rescue hold pod: the session pod (uid U1, 8Gi) goes at 10m15s, and a pod with
+    # the same name (uid U2, 4Gi) starts at 11m. Without the uid join the old pod's
+    # peak is divided by the new limit.
+    hold_limits = [limit(S, f"{8 * GI}x40 stale"),
+                   limit(S, f"_x44 {4 * GI}x200", uid=U2)]
+    tests.append(group(
+        "memory: a pod replaced by a smaller one, 75% of 8Gi then 5% of 4Gi, stays silent",
+        [ws(S, f"{0.75 * 8 * GI}x40 stale"),
+         ws(S, f"_x44 {0.05 * 4 * GI}x200", cid="c2", uid=U2), *hold_limits],
+        [check("9m", MEM), check("13m", MEM), check("40m", MEM)]))
+    tests.append(group(
+        "memory: a pod replaced by a smaller one at 90% gives one alert at 90%, not 180%",
+        [ws(S, f"{0.9 * 8 * GI}x40 stale"),
+         ws(S, f"_x44 {0.05 * 4 * GI}x200", cid="c2", uid=U2), *hold_limits],
+        [check("5m", MEM, hi), check("13m", MEM, hi), check("39m", MEM, hi),
+         check("41m", MEM)]))
+    # kube-state-metrics can serve the old and the new pod uid side by side for a while,
+    # and two of its replicas can serve one pod.
+    tests.append(group(
+        "memory: limits of an old and a new pod uid give one alert, on the running pod",
+        [ws(S, const(0.9 * 8 * GI), uid=U2), limit(S, const(8 * GI)),
+         limit(S, const(8 * GI), uid=U2)],
+        [check("5m", MEM, hi)]))
+    tests.append(group(
+        "memory: two kube-state-metrics series for one pod give one alert, no matching error",
+        [ws(S, const(0.9 * 8 * GI)), limit(S, const(8 * GI)),
+         limit(S, const(8 * GI), instance="10.0.0.2:8080")],
+        [check("5m", MEM, hi)]))
+    tests.append(group(
+        "memory: one replica still on 8Gi after a raise to 24Gi takes the higher limit",
+        [ws(S, const(0.9 * 8 * GI)), limit(S, const(24 * GI)),
+         limit(S, const(8 * GI), instance="10.0.0.2:8080")],
+        [check("5m", MEM), check("20m", MEM)]))
+    tests.append(group(
+        "memory: another container's or resource's limit in the pod is not the agent's",
+        [ws(S, const(0.9 * 8 * GI)), limit(S, const(8 * GI)),
+         limit(S, const(32 * GI), container="sidecar"),
+         limit(S, const(32 * GI), resource="ephemeral_storage")],
+        [check("5m", MEM, hi)]))
+    # A pod uid is unique, so this cannot happen live; it pins the namespace filter.
+    tests.append(group(
+        "memory: a limit series from another namespace is never used",
+        [ws(S, const(0.9 * 8 * GI)), limit(S, const(8 * GI)),
+         limit(S, const(32 * GI), namespace="dev-tools")],
+        [check("5m", MEM, hi)]))
     tests.append(group(
         "memory: another namespace or container never fires",
         [ws(S, const(0.95 * 8 * GI), namespace="dev-tools"),
          limit(S, const(8 * GI), namespace="dev-tools"),
-         ws(T, const(0.95 * 8 * GI), container="portal"),
-         limit(T, const(8 * GI), container="portal"),
-         ws(T, const(0.1 * 8 * GI)), limit(T, const(8 * GI))],
+         ws(T, const(0.95 * 8 * GI), container="portal", uid=U2),
+         limit(T, const(8 * GI), container="portal", uid=U2),
+         ws(T, const(0.1 * 8 * GI), uid=U2), limit(T, const(8 * GI), uid=U2)],
         [check("5m", MEM), check("20m", MEM)]))
     tests.append(group(
         "memory: two sessions high give two alerts",
         [ws(S, const(0.9 * 8 * GI)), limit(S, const(8 * GI)),
-         ws(T, const(0.9 * 24 * GI), node="talosw03"), limit(T, const(24 * GI), node="talosw03")],
-        [check("5m", MEM, S, T)]))
+         ws(T, const(0.95 * 24 * GI), node="talosw03", uid=U2),
+         limit(T, const(24 * GI), node="talosw03", uid=U2)],
+        [check("5m", MEM, hi, (T, "95%"))]))
     tests.append(group(
-        "memory: no limit series gives no alert",
-        [ws(S, const(0.99 * 8 * GI))],
+        "memory: no memory limit gives no alert, and a cpu limit is not used",
+        [ws(S, const(0.99 * 8 * GI)), limit(S, const(4), resource="cpu", unit="core")],
         [check("5m", MEM), check("20m", MEM)]))
 
     tests.append(group(
@@ -145,6 +207,10 @@ def behavior():
         home("space", f"home-{S}", 16),
         [check("20m", SPACE), check("40m", SPACE)]))
     tests.append(group(
+        "space: exactly 15% free stays silent",
+        home("space", f"home-{S}", 15),
+        [check("20m", SPACE)]))
+    tests.append(group(
         "space: dropping to 14% at 10m fires at 25m, recovery keeps firing 30m",
         [vol("kubelet_volume_stats_available_bytes", f"home-{S}", "50x39 14x80 50x200"),
          vol("kubelet_volume_stats_capacity_bytes", f"home-{S}", const(100, 80))],
@@ -155,12 +221,19 @@ def behavior():
         home("inodes", f"home-{S}", 9),
         [check("14m30s", INODES), check("15m", INODES, S)]))
     tests.append(group(
+        "inodes: dropping to 9% at 10m fires at 25m, recovery keeps firing 30m",
+        [vol("kubelet_volume_stats_inodes_free", f"home-{S}", "50x39 9x80 50x200"),
+         vol("kubelet_volume_stats_inodes", f"home-{S}", const(100, 80))],
+        [check("24m30s", INODES), check("25m", INODES, S), check("45m", INODES, S),
+         check("59m", INODES, S), check("61m", INODES)]))
+    tests.append(group(
         "inodes: HOME at 11% inodes stays silent",
         home("inodes", f"home-{S}", 11),
         [check("20m", INODES)]))
     tests.append(group(
-        "dev-env-shared never fires, NaN never fires",
+        "dev-env-shared, another claim and NaN never fire",
         [*home("space", "dev-env-shared", 5),
+         *home("space", f"cache-{S}", 5), *home("inodes", f"cache-{S}", 5),
          *home("inodes", "dev-env-shared", "NaN", total="NaN"),
          *home("inodes", f"home-{T}", "NaN", total="NaN"),
          *home("space", f"home-{T}", 50)],
@@ -184,9 +257,8 @@ def behavior():
 
 
 PAGES = (
-    "This warning pages nobody and shows only in Alertmanager and Grafana. An automated "
-    "responder reports it and changes nothing: it never suspends, resizes or restarts a "
-    "session.")
+    "This warning pages nobody and nothing acts on it. It shows in Alertmanager, Grafana "
+    "and the Pages view of the dev-env portal.")
 AFTER = "The warning stays up to 30 minutes after a fix."
 MEM_TAIL = f"{PAGES} A sudden runaway can still be killed before this fires. {AFTER}"
 HOME_TAIL = f"{PAGES} A sudden burst of writes can still fill HOME before this fires. {AFTER}"
@@ -200,11 +272,13 @@ def annotations():
         summary=f"dev-env session {S} used 90% of its memory limit in the last 5 minutes.",
         description=(
             f"At its limit the kernel kills a process in the session, often the agent. "
-            f"Run fewer browsers or tests at once in {S}. Or raise it at a quiet moment, in "
-            f"this order: `agent-run suspend {S}`, wait for its pod to go, "
-            f"`agent-run resize {S} --size L` (or `--memory`, up to the configured maximum), "
-            f"then `agent-run resume {S}`. This needs agent-run 2.118.0 or later. Only Tom, "
-            f"a trusted client, a workbench session or the session's own parent may do it. "
+            f"Run fewer browsers or tests at once in {S}. Or raise it at a quiet moment with "
+            f"agent-run 2.119.0, in this order: `agent-run suspend {S}`, wait for its pod to "
+            f"go, `agent-run resize {S} --size L` (or `--memory`, up to the configured "
+            f"maximum), then `agent-run resume {S}`. Suspend stops the agent and everything "
+            f"it is running. A headless task does not carry on after a resume, so let it "
+            f"finish first. Only Tom, a trusted client, a workbench session or the session's "
+            f"own parent may resize. Some sessions refuse a resize; they resume unchanged. "
             f"The conversation and HOME are kept. If the session is already at the maximum, "
             f"only less parallel work helps. {MEM_TAIL}"))
     space = dict(

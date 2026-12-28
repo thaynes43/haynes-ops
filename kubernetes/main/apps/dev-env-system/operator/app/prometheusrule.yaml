@@ -5,7 +5,9 @@
 # are severity critical, the one severity Alertmanager sends to Tom's phone by Pushover.
 # The other five are warnings: DevEnvReapedStopUnproven, DevEnvTaskCleanupOverdue,
 # DevEnvSessionMemoryHigh, DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow.
-# Nothing routes a warning, so they show only in Alertmanager and Grafana.
+# No Alertmanager route matches these five, so they fall to the null receiver and page
+# nobody, and the automated responder reads critical alerts only, so nothing acts on
+# them. They show in Alertmanager, Grafana and the dev-env portal's Pages view.
 #
 # Every critical rule sets a static namespace label (OP772). Their expressions drop the
 # scrape target's namespace (max by, absent), and the nightly update lane holds every
@@ -51,9 +53,14 @@
 # limit comes from kube-state-metrics, so it follows an in-place resize;
 # container_spec_memory_limit_bytes is not collected here. A 5 minute peak, not the
 # current value: in the data of 2026-12-23 most peaks above 85% lasted under a minute.
-# max by pod joins the old and new container series across a container restart.
-# A kill between two 15s samples, or in the 60 to 90 seconds between the first high
-# sample and the warning, comes first.
+# Both sides are joined on the pod name and the pod uid. cAdvisor has no uid label, so
+# it is taken from its cgroup id (/kubepods/burstable/pod<uid>/<container>). A pod
+# replaced under the same name, such as the rescue hold pod with a smaller limit, then
+# never has the old pod's peak divided by the new pod's limit. An id without a uid
+# matches no limit and gives no warning. max by (pod, uid) keeps
+# one series across a container restart in the same pod. A kill between two 15s
+# samples, or in the 60 to 90 seconds between the first high sample and the warning,
+# comes first.
 #
 # DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow (OP1480): a claim
 # home-<session> has under 15% of its bytes, or under 10% of its inodes, free for 15
@@ -63,6 +70,9 @@
 # nothing from them; these warnings fill that gap and can fire beside them. dev-env-shared
 # is not a home- claim (it reports NaN inodes, and NaN never compares true). min by
 # session keeps one alert when two nodes report the same claim.
+#
+# A suspended session has no pod and no mounted HOME, so it reports nothing. Its session
+# warnings end once keep_firing_for (30m) runs out.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -173,11 +183,14 @@ spec:
           expr: |
             max by (session) (
               label_replace(
-                max by (pod) (
-                  max_over_time(container_memory_working_set_bytes{namespace="dev-agents",container="agent"}[5m])
+                max by (pod, uid) (
+                  label_replace(
+                    max_over_time(container_memory_working_set_bytes{namespace="dev-agents",container="agent"}[5m]),
+                    "uid", "$1", "id", ".*/pod([0-9a-f-]+)/.*"
+                  )
                 )
-                  / on (pod)
-                max by (pod) (
+                  / on (pod, uid)
+                max by (pod, uid) (
                   kube_pod_container_resource_limits{namespace="dev-agents",container="agent",resource="memory"}
                 ),
                 "session", "$1", "pod", "(.+)"
@@ -195,17 +208,19 @@ spec:
             description: >-
               At its limit the kernel kills a process in the session, often the agent.
               Run fewer browsers or tests at once in {{ $labels.session }}. Or raise it
-              at a quiet moment, in this order: `agent-run suspend {{ $labels.session }}`,
-              wait for its pod to go, `agent-run resize {{ $labels.session }} --size L`
-              (or `--memory`, up to the configured maximum), then `agent-run resume
-              {{ $labels.session }}`. This needs agent-run 2.118.0 or later. Only Tom, a
-              trusted client, a workbench session or the session's own parent may do it.
-              The conversation and HOME are kept. If the session is already at the
-              maximum, only less parallel work helps.
-              This warning pages nobody and shows only in Alertmanager and Grafana. An
-              automated responder reports it and changes nothing: it never suspends,
-              resizes or restarts a session. A sudden runaway can still be killed before
-              this fires. The warning stays up to 30 minutes after a fix.
+              at a quiet moment with agent-run 2.119.0, in this order: `agent-run suspend
+              {{ $labels.session }}`, wait for its pod to go, `agent-run resize
+              {{ $labels.session }} --size L` (or `--memory`, up to the configured
+              maximum), then `agent-run resume {{ $labels.session }}`. Suspend stops the
+              agent and everything it is running. A headless task does not carry on after
+              a resume, so let it finish first. Only Tom, a trusted client, a workbench
+              session or the session's own parent may resize. Some sessions refuse a
+              resize; they resume unchanged. The conversation and HOME are kept. If the
+              session is already at the maximum, only less parallel work helps.
+              This warning pages nobody and nothing acts on it. It shows in Alertmanager,
+              Grafana and the Pages view of the dev-env portal. A sudden runaway can
+              still be killed before this fires. The warning stays up to 30 minutes
+              after a fix.
         - alert: DevEnvSessionHomeSpaceLow
           expr: |
             min by (session) (
@@ -229,10 +244,10 @@ spec:
               Session {{ $labels.session }} should clear its own caches (Go build
               cache, npm cache, browser downloads) and push its work. HOME growth is not
               enabled yet. Never delete another session's files.
-              This warning pages nobody and shows only in Alertmanager and Grafana. An
-              automated responder reports it and changes nothing: it never suspends,
-              resizes or restarts a session. A sudden burst of writes can still fill HOME
-              before this fires. The warning stays up to 30 minutes after a fix.
+              This warning pages nobody and nothing acts on it. It shows in Alertmanager,
+              Grafana and the Pages view of the dev-env portal. A sudden burst of writes
+              can still fill HOME before this fires. The warning stays up to 30 minutes
+              after a fix.
         - alert: DevEnvSessionHomeInodesLow
           expr: |
             min by (session) (
@@ -257,7 +272,7 @@ spec:
               {{ $labels.session }} should clear its own caches (Go build cache, npm
               cache, browser downloads) and push its work. HOME growth is not enabled
               yet. Never delete another session's files.
-              This warning pages nobody and shows only in Alertmanager and Grafana. An
-              automated responder reports it and changes nothing: it never suspends,
-              resizes or restarts a session. A sudden burst of writes can still fill HOME
-              before this fires. The warning stays up to 30 minutes after a fix.
+              This warning pages nobody and nothing acts on it. It shows in Alertmanager,
+              Grafana and the Pages view of the dev-env portal. A sudden burst of writes
+              can still fill HOME before this fires. The warning stays up to 30 minutes
+              after a fix.

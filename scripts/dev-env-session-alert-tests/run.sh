@@ -10,18 +10,22 @@ promtool=${PROMTOOL:-promtool}
 run() { (cd "${tmp}" && GOMAXPROCS=${DEV_ENV_CPU_LIMIT:-2} nice -n 19 "${promtool}" test rules "$@"); }
 yq '.spec' "${repo}/kubernetes/main/apps/dev-env-system/operator/app/prometheusrule.yaml" > "${tmp}/rules.yaml"
 "${promtool}" check rules "${tmp}/rules.yaml"
-# The behaviour matrix runs without annotations; three groups pin the rendered text.
-yq 'del(.groups[].rules[].annotations)' "${tmp}/rules.yaml" > "${tmp}/rules-noann.yaml"
+# The behaviour matrix runs without annotations, except one on the memory rule that
+# carries its value, so the matrix checks the percentage too. Three groups pin the
+# rendered text on the real rules.
+yq 'del(.groups[].rules[].annotations) |
+    (.groups[].rules[] | select(.alert == "DevEnvSessionMemoryHigh") | .annotations) =
+      {"value": "{{ $value | humanizePercentage }}"}' \
+  "${tmp}/rules.yaml" > "${tmp}/rules-noann.yaml"
 python3 -I -B "${here}/fixtures.py" behavior > "${tmp}/tests.yaml"
 python3 -I -B "${here}/fixtures.py" annotations > "${tmp}/annotations.yaml"
 run tests.yaml annotations.yaml
 [[ "${1:-}" == "--mutations" ]] || exit 0
 cp "${tmp}/rules-noann.yaml" "${tmp}/rules-good.yaml"
-mutate() {
-  local name=$1 alert=$2 from=$3 to=$4
-  ALERT="${alert}" FROM="${from}" TO="${to}" \
-    yq '(.groups[].rules[] | select(.alert == strenv(ALERT)) | .expr) |= sub(strenv(FROM), strenv(TO))' \
-    "${tmp}/rules-good.yaml" > "${tmp}/rules-noann.yaml"
+# mutate_with NAME YQ-PROGRAM: break the rules with any yq program; the matrix must fail.
+mutate_with() {
+  local name=$1 program=$2
+  yq "${program}" "${tmp}/rules-good.yaml" > "${tmp}/rules-noann.yaml"
   if cmp -s "${tmp}/rules-good.yaml" "${tmp}/rules-noann.yaml"; then
     echo "MUTATION NOT APPLIED: ${name}"; exit 1
   fi
@@ -31,14 +35,31 @@ mutate() {
   echo "mutation caught: ${name}"
   grep -E '^ *(name|alertname|rule): ' "${tmp}/mutation.log" | sort -u | cut -c1-160 | sed 's/^ */    /' || true
 }
-mutate "memory threshold 0.85 -> 0.95" DevEnvSessionMemoryHigh "> 0.85" "> 0.95"
-mutate "memory peak window 5m -> 30s" DevEnvSessionMemoryHigh "\[5m\]" "[30s]"
-mutate "memory limit side without max by (pod)" DevEnvSessionMemoryHigh 'max by \(pod\) \(\s+kube_pod_container_resource_limits' '(kube_pod_container_resource_limits'
-mutate "HOME space threshold 0.15 -> 0.10" DevEnvSessionHomeSpaceLow "< 0.15" "< 0.10"
-mutate "HOME space min by session -> max by session" DevEnvSessionHomeSpaceLow "min by" "max by"
-mutate "HOME claim filter home-.+ -> .+" DevEnvSessionHomeSpaceLow 'persistentvolumeclaim=~"home-.\+"' 'persistentvolumeclaim=~".+"'
-mutate "HOME inodes threshold 0.10 -> 0.05" DevEnvSessionHomeInodesLow "< 0.10" "< 0.05"
-mutate "HOME inodes min by session -> sum by session" DevEnvSessionHomeInodesLow "min by" "sum by"
+# mutate NAME ALERT FROM-REGEX TO: replace every match in that alert's expression.
+mutate() {
+  ALERT=$2 FROM=$3 TO=$4 mutate_with "$1" \
+    '(.groups[].rules[] | select(.alert == strenv(ALERT)) | .expr) |= sub(strenv(FROM), strenv(TO))'
+}
+mem=DevEnvSessionMemoryHigh space=DevEnvSessionHomeSpaceLow inodes=DevEnvSessionHomeInodesLow
+lim='kube_pod_container_resource_limits\{namespace="dev-agents",container="agent",resource="memory"\}'
+mutate "memory threshold 0.85 -> 0.95" "${mem}" "> 0.85" "> 0.95"
+mutate "memory peak window 5m -> 30s" "${mem}" "\[5m\]" "[30s]"
+mutate "memory limit side without max by (pod, uid)" "${mem}" 'max by \(pod, uid\) \(\s+kube_pod_container_resource_limits' '(kube_pod_container_resource_limits'
+mutate "memory limit side max by -> min by" "${mem}" 'max by \(pod, uid\) \(\s+kube_pod_container_resource_limits' 'min by (pod, uid) (kube_pod_container_resource_limits'
+mutate "memory working-set side max by -> sum by" "${mem}" 'max by \(pod, uid\) \(\s+label_replace' 'sum by (pod, uid) (label_replace'
+mutate "memory limit selector without container" "${mem}" "${lim}" 'kube_pod_container_resource_limits{namespace="dev-agents",resource="memory"}'
+mutate "memory limit selector without namespace" "${mem}" "${lim}" 'kube_pod_container_resource_limits{container="agent",resource="memory"}'
+mutate "memory limit selector without resource" "${mem}" "${lim}" 'kube_pod_container_resource_limits{namespace="dev-agents",container="agent"}'
+mutate "memory join without uid" "${mem}" '\(pod, uid\)' '(pod)'
+mutate "HOME space threshold 0.15 -> 0.10" "${space}" "< 0.15" "< 0.10"
+mutate "HOME space < 0.15 -> <= 0.15" "${space}" "< 0.15" "<= 0.15"
+mutate "HOME space min by session -> max by session" "${space}" "min by" "max by"
+mutate "HOME space claim filter home-.+ -> .+" "${space}" 'persistentvolumeclaim=~"home-.\+"' 'persistentvolumeclaim=~".+"'
+mutate "HOME inodes threshold 0.10 -> 0.05" "${inodes}" "< 0.10" "< 0.05"
+mutate "HOME inodes min by session -> sum by session" "${inodes}" "min by" "sum by"
+mutate "HOME inodes claim filter home-.+ -> .+" "${inodes}" 'persistentvolumeclaim=~"home-.\+"' 'persistentvolumeclaim=~".+"'
+ALERT=${inodes} mutate_with "HOME inodes without keep_firing_for" \
+  'del(.groups[].rules[] | select(.alert == strenv(ALERT)) | .keep_firing_for)'
 cp "${tmp}/rules-good.yaml" "${tmp}/rules-noann.yaml"
 run tests.yaml
 echo "restored rules pass"
