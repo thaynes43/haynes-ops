@@ -34,7 +34,11 @@ spec:
         annotations:
           # This is what defines this resource as a hook. Without this line, the
           # job is considered part of the release.
-          helm.sh/hook: pre-delete, pre-upgrade
+          # pre-delete only (2026-12-28, OP733). As a pre-upgrade hook this job ran
+          # on one node at every Helm upgrade and deleted the multus shim and CNI
+          # config there. An upgrade that leaves the DaemonSet pods alone never puts
+          # them back, so new pods on that node lost their secondary networks.
+          helm.sh/hook: pre-delete
           helm.sh/hook-weight: "-5"
           helm.sh/hook-delete-policy: hook-succeeded
 
