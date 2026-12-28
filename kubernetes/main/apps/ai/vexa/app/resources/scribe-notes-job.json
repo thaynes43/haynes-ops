@@ -17,7 +17,7 @@
         "containers": [
           {
             "name": "scribe-notes",
-            "image": "ghcr.io/thaynes43/dev-env:0.6.8@sha256:d03bdacdba5f515033df9f80486eca276fc5a16e1c0432ec65c4eb1db3a7b637",
+            "image": "ghcr.io/thaynes43/dev-env:0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc",
             "command": ["python3", "/app/scribe_notes.py"],
             "env": [
               { "name": "MEETING_DB_ID", "value": "" },

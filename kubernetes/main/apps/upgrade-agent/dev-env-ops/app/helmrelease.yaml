@@ -32,7 +32,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:d03bdacdba5f515033df9f80486eca276fc5a16e1c0432ec65c4eb1db3a7b637
+              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
             command: ["/bin/bash", "-c"]
             args:
               # ops-init links config into $HOME, tmux hosts the sessions
@@ -59,10 +59,10 @@ spec:
               # Scheduled/automated consumers stay on the cheaper tier — all
               # models draw ONE plan pool (Tom-verified 2026-07-13, saga 07).
               # A work order may override per-order via its `model` field.
-              # 2026-09-23: Opus 5.5 (Tom: advance the automated Opus lanes too).
-              # Needs claude-code >=2.1.280 = dev-env image 0.6.3+; an older CLI
-              # rejects the id outright and every session would probe-fall-back.
-              OPS_SESSION_MODEL: claude-opus-5-5
+              # 2026-12-28: Opus 5.6. Needs claude-code >=2.1.354 in the image; an
+              # older CLI passes the launch probe but runs the id as unrecognized,
+              # with a 32K output cap.
+              OPS_SESSION_MODEL: claude-opus-5-6
               # 2026-10-14: Tom selected Sonnet 5.5 for automatic esc-* responders
               # after the held H7 audit re-paged. This shared default covers gate,
               # shepherd and failed-remediation escalations; explicit per-order
@@ -73,12 +73,12 @@ spec:
               # gets the strongest model rather than the cheapest. Pinned to the
               # explicit id, never the `opus` alias (aliases resolve client-side in
               # the image's CLI and lag launches — `opus` served 4.8 while
-              # claude-opus-5 was live). 2026-09-23: Opus 5.5, same CLI floor as
+              # claude-opus-5 was live). 2026-12-28: Opus 5.6, same CLI floor as
               # OPS_SESSION_MODEL above.
-              OPS_REM_MODEL: claude-opus-5-5
+              OPS_REM_MODEL: claude-opus-5-6
               # Used when the lane's preferred model fails its pre-flight probe.
-              # Deliberately the PREVIOUS Opus, not 5.5 again: a fallback identical
-              # to the wo/rem primary would have nowhere to go on a 5.5-side
+              # Deliberately an OLDER Opus, not 5.6 again: a fallback identical
+              # to the wo/rem primary would have nowhere to go on a 5.6-side
               # failure (launch-day outage, a credit wall on one tier).
               OPS_FALLBACK_MODEL: claude-opus-5
               # Default reasoning effort for every session (per-order `effort`
@@ -151,7 +151,7 @@ spec:
           gh-refresher:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:d03bdacdba5f515033df9f80486eca276fc5a16e1c0432ec65c4eb1db3a7b637
+              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
             command: ["/bin/bash", "/opt/dev-env-ops/gh-token-refresh.sh"]
             env:
               # The shepherd's down-scope plus issues:write (see its HR for the
@@ -199,7 +199,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:d03bdacdba5f515033df9f80486eca276fc5a16e1c0432ec65c4eb1db3a7b637
+              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
             command: ["/bin/bash", "-c"]
             args:
               - >-
