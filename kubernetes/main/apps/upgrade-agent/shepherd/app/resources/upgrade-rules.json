@@ -603,6 +603,21 @@
         ]
       },
       {
+        "id": "sabnzbd-cleanup-test",
+        "source": ".github/workflows/sabnzbd-cleanup-test.yml",
+        "workflow": "SABnzbd cleanup tests",
+        "filter": "on.pull_request.paths",
+        "paths": [
+          "kubernetes/main/apps/downloads/sabnzbd/app/cleanup-cronjob.yaml",
+          "kubernetes/main/apps/downloads/sabnzbd/fast/cleanup-cronjob.yaml",
+          "scripts/tests/sabnzbd-cleanup/**",
+          ".github/workflows/sabnzbd-cleanup-test.yml"
+        ],
+        "checks": [
+          "SABnzbd Cleanup Fixtures"
+        ]
+      },
+      {
         "id": "studio-local-model-build",
         "source": ".github/workflows/studio-local-model-build.yml",
         "workflow": "Build Studio Local Model Image",

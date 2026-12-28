@@ -10,6 +10,10 @@ SABNZBD_CLEANUP_SHELL picks another shell, for example
 "/path/ld-musl-x86_64.so.1 /path/busybox sh". SABNZBD_CLEANUP_IN_IMAGE=1 runs
 every case in the CronJob's own image with docker, offline, as uid 65534.
 SABNZBD_CLEANUP_REQUIRE_YAML=1 fails unless PyYAML can cross-check the cut.
+
+Both files ship DRY_RUN "1" (OP1540: listing only until a separate yes to
+delete). A case runs with the shipped env unless it sets DRY_RUN itself; the
+delete cases set DRY_RUN "0".
 """
 import json
 import os
@@ -155,7 +159,9 @@ def urls(job):
 
 
 def run_job(job, replies, env=None, fail=()):
-    """Run the job's script once. replies: key -> body; env values of None are unset."""
+    """Run the job's script once with its shipped env and any overrides.
+
+    replies: key -> body; env values of None are unset."""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         d.chmod(0o755)
@@ -170,7 +176,7 @@ def run_job(job, replies, env=None, fail=()):
         for key in fail:
             (d / f'{key}.fail').touch(mode=0o644)
         values = dict(APIKEY=KEY, EXPECTED_DOWNLOAD_DIR=job['env']['EXPECTED_DOWNLOAD_DIR'],
-                      DRY_RUN='0', SAB_STUB_DIR=str(d))
+                      DRY_RUN=job['env']['DRY_RUN'], SAB_STUB_DIR=str(d))
         values.update(env or {})
         values = {k: v for k, v in values.items() if v is not None}
         if IN_IMAGE:
@@ -255,6 +261,53 @@ class StaticTests(unittest.TestCase):
         self.assertEqual(main['image'], fast['image'])
 
 
+class ShippedTests(unittest.TestCase):
+    """OP1540: both CronJobs ship listing only. The scheduled run must delete nothing
+    and end Complete (exit 0) whenever both lists can be read, even an empty one."""
+
+    def test_both_files_ship_dry_run_1(self):
+        for job in JOBS.values():
+            with self.subTest(job=job['name']):
+                self.assertEqual(job['env']['DRY_RUN'], '1')
+                self.assertIn('# Listing only: the nightly run deletes nothing until OP1540\n', job['text'])
+
+    def test_scheduled_run_lists_and_completes(self):
+        empty_history = {'history': {'total_size': '0 B', 'noofslots': 0, 'ppslots': 0, 'slots': [],
+                                     'last_history_update': 1, 'version': '5.2.0'}}
+        empty_status = {'status': {'paused': False, 'folders': [], 'servers': []}}
+        for instance, job in JOBS.items():
+            path = job['env']['EXPECTED_DOWNLOAD_DIR']
+            u = urls(job)
+            cases = {
+                'live 5.2.0 reply, lists with entries': (LIVE_520[instance], spaced(HISTORY), spaced(FULLSTATUS)),
+                '5.1.3 compact, lists with entries': (compact(config(path)), compact(HISTORY), compact(FULLSTATUS)),
+                'both lists empty, spaced': (spaced(config(path)), spaced(empty_history), spaced(empty_status)),
+                'both lists empty, compact': (compact(config(path)), compact(empty_history), compact(empty_status)),
+                'no orphans only': (spaced(config(path)), spaced(HISTORY), spaced(empty_status)),
+                'no failed entries only': (spaced(config(path)), spaced(empty_history), spaced(FULLSTATUS)),
+            }
+            for label, (cfg, history, fullstatus) in cases.items():
+                with self.subTest(instance=instance, case=label):
+                    replies = dict(get_config=cfg, history=history, fullstatus=fullstatus,
+                                   purge=spaced(OK), sweep=spaced(OK))
+                    result, calls = run_job(job, replies)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(calls, [u['get_config'], u['history'], u['fullstatus']])
+                    self.assertIn('DRY_RUN: nothing deleted.', result.stdout)
+                    self.assertRegex(result.stdout, r'"noofslots": ?[0-9]+\n')
+                    self.assertRegex(result.stdout, r'"folders": ?\[[^]]*\]\n')
+                    self.assertEqual(result.stderr, '')
+
+    def test_scheduled_run_refusal_deletes_nothing(self):
+        for instance, job in JOBS.items():
+            other = JOBS['fast' if instance == 'main' else 'main']['env']['EXPECTED_DOWNLOAD_DIR']
+            with self.subTest(instance=instance):
+                result, calls = run_job(job, dict(get_config=spaced(config(other)), purge=spaced(OK),
+                                                  sweep=spaced(OK)))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [urls(job)['get_config']])
+
+
 class GuardTests(unittest.TestCase):
     def assert_deleted(self, job, result, calls):
         u = urls(job)
@@ -272,7 +325,8 @@ class GuardTests(unittest.TestCase):
                        '5.2.0 live log': LIVE_520[instance]}
             for label, reply in replies.items():
                 with self.subTest(instance=instance, reply=label):
-                    result, calls = run_job(job, dict(get_config=reply, purge=spaced(OK), sweep=spaced(OK)))
+                    result, calls = run_job(job, dict(get_config=reply, purge=spaced(OK), sweep=spaced(OK)),
+                                            env=dict(DRY_RUN='0'))
                     self.assert_deleted(job, result, calls)
                     self.assertIn(reply + '\n', result.stdout)
                     self.assertIn('sweep orphaned incomplete folders:', result.stdout)
@@ -283,7 +337,7 @@ class GuardTests(unittest.TestCase):
             other = JOBS['fast' if instance == 'main' else 'main']['env']['EXPECTED_DOWNLOAD_DIR']
             for label, reply in refusals(path, other).items():
                 with self.subTest(instance=instance, reply=label):
-                    result, calls = run_job(job, dict(get_config=reply))
+                    result, calls = run_job(job, dict(get_config=reply), env=dict(DRY_RUN='0'))
                     self.assert_refused(job, result, calls)
                     self.assertIn('deleting nothing', result.stderr)
 
@@ -301,7 +355,7 @@ class GuardTests(unittest.TestCase):
     def test_failed_config_call_deletes_nothing(self):
         for job in JOBS.values():
             with self.subTest(job=job['name']):
-                result, calls = run_job(job, {}, fail=('get_config',))
+                result, calls = run_job(job, {}, env=dict(DRY_RUN='0'), fail=('get_config',))
                 self.assert_refused(job, result, calls)
                 self.assertIn('curl: (22)', result.stderr)
 
@@ -321,7 +375,7 @@ class GuardTests(unittest.TestCase):
             for expected, configured in cases:
                 with self.subTest(job=job['name'], expected=expected):
                     replies = dict(get_config=spaced(config(configured)), purge=spaced(OK), sweep=spaced(OK))
-                    result, calls = run_job(job, replies, env=dict(EXPECTED_DOWNLOAD_DIR=expected))
+                    result, calls = run_job(job, replies, env=dict(EXPECTED_DOWNLOAD_DIR=expected, DRY_RUN='0'))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(calls, [])
                     self.assertIn('EXPECTED_DOWNLOAD_DIR', result.stderr)
@@ -330,7 +384,7 @@ class GuardTests(unittest.TestCase):
         for job in JOBS.values():
             with self.subTest(job=job['name']):
                 path = job['env']['EXPECTED_DOWNLOAD_DIR']
-                result, calls = run_job(job, dict(get_config=spaced(config(path))), fail=('purge',))
+                result, calls = run_job(job, dict(get_config=spaced(config(path))), env=dict(DRY_RUN='0'), fail=('purge',))
                 u = urls(job)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [u['get_config'], u['purge']])

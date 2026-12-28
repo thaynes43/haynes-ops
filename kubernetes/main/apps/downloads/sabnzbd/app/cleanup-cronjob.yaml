@@ -66,8 +66,11 @@ spec:
                       key: SABNZBD__API_KEY
                 - name: EXPECTED_DOWNLOAD_DIR
                   value: /data/cephfs-hdd/data/usenet/incomplete-k8s/sabnzbd-main
+                # Listing only: the nightly run deletes nothing until OP1540
+                # records a yes to delete. Changing this back to "0" is a
+                # separate PR.
                 - name: DRY_RUN
-                  value: "0"
+                  value: "1"
               command:
                 - /bin/sh
                 - -c
