@@ -210,7 +210,7 @@ spec:
               Run fewer browsers or tests at once in {{ $labels.session }}. Or raise it
               at a quiet moment. Suspend stops the agent and everything it is running, and
               a headless task does not carry on after a resume, so let it finish first.
-              With agent-run 2.119.0, in this order: `agent-run suspend
+              With agent-run 2.119.0 or later, in this order: `agent-run suspend
               {{ $labels.session }}`, wait for its pod to go, `agent-run resize
               {{ $labels.session }} --size L` (or `--memory <size>`, up to the configured
               maximum), then `agent-run resume {{ $labels.session }}`. Only Tom, a
@@ -219,7 +219,7 @@ spec:
               session is already at the maximum, only less parallel work helps.
               This warning pages nobody and nothing acts on it. It shows in Alertmanager,
               Grafana and the Pages view of the dev-env portal. A sudden runaway can
-              still be killed before this fires. The warning stays up to 30 minutes
+              still be killed before this fires. The warning stays up to 35 minutes
               after a fix.
         - alert: DevEnvSessionHomeSpaceLow
           expr: |

@@ -260,7 +260,9 @@ PAGES = (
     "This warning pages nobody and nothing acts on it. It shows in Alertmanager, Grafana "
     "and the Pages view of the dev-env portal.")
 AFTER = "The warning stays up to 30 minutes after a fix."
-MEM_TAIL = f"{PAGES} A sudden runaway can still be killed before this fires. {AFTER}"
+# The 5 minute peak window adds to the 30 minute hold.
+MEM_AFTER = "The warning stays up to 35 minutes after a fix."
+MEM_TAIL = f"{PAGES} A sudden runaway can still be killed before this fires. {MEM_AFTER}"
 HOME_TAIL = f"{PAGES} A sudden burst of writes can still fill HOME before this fires. {AFTER}"
 HOME_CARE = (
     "should clear its own caches (Go build cache, npm cache, browser downloads) and push "
@@ -274,8 +276,8 @@ def annotations():
             f"At its limit the kernel kills a process in the session, often the agent. "
             f"Run fewer browsers or tests at once in {S}. Or raise it at a quiet moment. "
             f"Suspend stops the agent and everything it is running, and a headless task does "
-            f"not carry on after a resume, so let it finish first. With agent-run 2.119.0, in "
-            f"this order: `agent-run suspend {S}`, wait for its pod to go, "
+            f"not carry on after a resume, so let it finish first. With agent-run 2.119.0 "
+            f"or later, in this order: `agent-run suspend {S}`, wait for its pod to go, "
             f"`agent-run resize {S} --size L` (or `--memory <size>`, up to the configured "
             f"maximum), then `agent-run resume {S}`. Only Tom, a trusted client, a workbench "
             f"session or the session's "
