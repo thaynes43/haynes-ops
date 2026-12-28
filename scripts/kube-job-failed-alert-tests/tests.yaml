@@ -1,0 +1,149 @@
+# KubeJobFailed cases (OP894). Time 0 is the Unix epoch, so a value of 600 in a *_time
+# series means "at minute 10". The failed Jobs below start at minute 10 (600).
+rule_files: [rule.yaml]
+evaluation_interval: 30s
+tests:
+  # The alert carries every label of the series, as the stock rule did: Alertmanager groups on
+  # `job` and null-routes ytdl-sub-* on `job_name`.
+  - name: superseded, the alert fires until the CronJob succeeds again, then clears
+    interval: 1m
+    input_series:
+      - series: 'kube_job_failed{job="kube-state-metrics",namespace="downloads",job_name="ytdl-sub-peloton-1",condition="true",instance="a:8080",pod="ksm-a"}'
+        values: '_x11 1x80'
+      - series: 'kube_job_owner{job="kube-state-metrics",namespace="downloads",job_name="ytdl-sub-peloton-1",owner_kind="CronJob",owner_name="ytdl-sub-peloton",owner_is_controller="true",instance="a:8080",pod="ksm-a"}'
+        values: '_x10 1x81'
+      - series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="downloads",job_name="ytdl-sub-peloton-1",instance="a:8080",pod="ksm-a"}'
+        values: '_x10 600x81'
+      # Last success at minute 5 (before the failure), then at minute 60.
+      - series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="downloads",cronjob="ytdl-sub-peloton",instance="a:8080",pod="ksm-a"}'
+        values: '300x59 3600x32'
+    alert_rule_test:
+      - {eval_time: 25m, alertname: KubeJobFailed, exp_alerts: []}
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts: &peloton
+          - exp_labels:
+              severity: warning
+              job: kube-state-metrics
+              namespace: downloads
+              job_name: ytdl-sub-peloton-1
+              condition: "true"
+              instance: a:8080
+              pod: ksm-a
+      - {eval_time: 59m, alertname: KubeJobFailed, exp_alerts: *peloton}
+      - {eval_time: 61m, alertname: KubeJobFailed, exp_alerts: []}
+      - {eval_time: 90m, alertname: KubeJobFailed, exp_alerts: []}
+
+  - name: superseded within the 15m hold, never fires
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ai",job_name="scribe-1",condition="true"}', values: '_x11 1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ai",job_name="scribe-1",owner_kind="CronJob",owner_name="scribe",owner_is_controller="true"}', values: '1x72'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ai",job_name="scribe-1"}', values: '600x72'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ai",cronjob="scribe"}', values: '300x14 900x57'}
+    promql_expr_test: &never_fires
+      - {expr: 'count_over_time(ALERTS{alertname="KubeJobFailed",alertstate="firing"}[70m])', eval_time: 70m, exp_samples: []}
+
+  # Two failures of one CronJob with a success between them: only the newer one is news.
+  # A start equal to the last success is not "later", so it still fires.
+  - name: not superseded, a newer failure fires while the older one stays quiet
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="sync-1",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="sync-2",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="sync-3",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="sync-1",owner_kind="CronJob",owner_name="sync",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="sync-2",owner_kind="CronJob",owner_name="sync",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="sync-3",owner_kind="CronJob",owner_name="sync",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="sync-1"}', values: '100x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="sync-2"}', values: '200x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="sync-3"}', values: '300x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="sync"}', values: '200x60'}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: sync-2, condition: "true"}
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: sync-3, condition: "true"}
+
+  # Nothing may hide these, though a healthy CronJob called "audit" exists in the namespace:
+  # kube-state-metrics gives an ownerless Job an owner series with empty owner labels.
+  - name: no owner CronJob, keeps firing
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="audit",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="audit",owner_kind="",owner_name="",owner_is_controller=""}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="audit"}', values: '100x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="audit-osd",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="audit-osd",owner_kind="CephCluster",owner_name="audit",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="audit-osd"}', values: '100x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="audit"}', values: '3000x60'}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: audit, condition: "true"}
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: audit-osd, condition: "true"}
+
+  # A CronJob without a success has no last_successful_time series. One of the same name in
+  # another namespace has, and must not count.
+  - name: never succeeded, keeps firing
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="curation-1",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="curation-1",owner_kind="CronJob",owner_name="curation",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="curation-1"}', values: '100x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="other",cronjob="curation"}', values: '3000x60'}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: curation-1, condition: "true"}
+
+  # A kube-state-metrics restart: the old and the new pod are both present and disagree on the
+  # last success (the old one is behind). The rule must not error, the superseded Job must stay
+  # quiet, and the other one must fire (once per pod, as with the stock rule).
+  - name: duplicate series from two kube-state-metrics pods
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="old-1",condition="true",pod="ksm-a"}', values: '1x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="old-1",condition="true",pod="ksm-b"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="old-1",owner_kind="CronJob",owner_name="old",owner_is_controller="true",pod="ksm-a"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="old-1",owner_kind="CronJob",owner_name="old",owner_is_controller="true",pod="ksm-b"}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="old-1",pod="ksm-a"}', values: '100x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="old-1",pod="ksm-b"}', values: '100x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="old",pod="ksm-a"}', values: '50x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="old",pod="ksm-b"}', values: '200x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="new-1",condition="true",pod="ksm-a"}', values: '1x60'}
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="new-1",condition="true",pod="ksm-b"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="new-1",owner_kind="CronJob",owner_name="new",owner_is_controller="true",pod="ksm-a"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="new-1",owner_kind="CronJob",owner_name="new",owner_is_controller="true",pod="ksm-b"}', values: '1x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="new-1",pod="ksm-a"}', values: '100x60'}
+      - {series: 'kube_job_status_start_time{job="kube-state-metrics",namespace="ns",job_name="new-1",pod="ksm-b"}', values: '100x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="new",pod="ksm-a"}', values: '50x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="new",pod="ksm-b"}', values: '50x60'}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: new-1, condition: "true", pod: ksm-a}
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: new-1, condition: "true", pod: ksm-b}
+
+  # Missing data must be noisy: without a start time nothing proves the success came later.
+  - name: no start time, keeps firing
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="sync-1",condition="true"}', values: '1x60'}
+      - {series: 'kube_job_owner{job="kube-state-metrics",namespace="ns",job_name="sync-1",owner_kind="CronJob",owner_name="sync",owner_is_controller="true"}', values: '1x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{job="kube-state-metrics",namespace="ns",cronjob="sync"}', values: '3000x60'}
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: KubeJobFailed
+        exp_alerts:
+          - exp_labels: {severity: warning, job: kube-state-metrics, namespace: ns, job_name: sync-1, condition: "true"}
+
+  - name: a Job that did not fail is never an alert
+    interval: 1m
+    input_series:
+      - {series: 'kube_job_failed{job="kube-state-metrics",namespace="ns",job_name="fine",condition="true"}', values: '0x80'}
+    promql_expr_test: *never_fires

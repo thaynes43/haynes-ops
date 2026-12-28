@@ -210,10 +210,24 @@ spec:
           labels:
             severity: critical
             scope: host          # self-evident capacity fact — alert-responder skips LLM diagnosis
-    # A CronJob that keeps failing is invisible behind the KubeJobFailed backlog: that
-    # alert fires forever per failed Job, so a genuinely dead job hides among ~20
-    # cosmetic ones (ytdl-sub-peloton was dead 2026-08-27 → 09-14 before anyone noticed,
-    # #2909). kube_cronjob_status_last_successful_time separates the two cleanly.
+    # Replaces the stock KubeJobFailed (disabled in the HelmRelease defaultRules, OP894).
+    # A CronJob keeps its last failed Jobs with no age limit, so the stock rule fired for
+    # months after the next run had succeeded: 33 of 40 alerts on 2026-12-28. This one drops
+    # a failed Job once its CronJob's last success is later than that Job's start. No metric
+    # carries the failure time, and the start is safe here because every CronJob is Forbid or
+    # Replace today, so runs do not overlap. (Under Allow, or for an overlapping manual run, a
+    # run that succeeds while the failed one is still going also clears it.)
+    # Still firing: a Job with no CronJob, no success since, or never a success (no
+    # last_successful_time series, so nothing is dropped).
+    # Name, severity, `for` and every series label match the stock rule: the Alertmanager
+    # ytdl-sub-* route and the runbooks match on them. Two kube-state-metrics pods overlap at
+    # a restart, so `unless` (which accepts duplicates) does the drop, and the CronJob side of
+    # `*` and both sides of `>` are aggregated. An error here would silence the alert.
+    # Tests: scripts/kube-job-failed-alert-tests/run.sh
+    #
+    # CronJobNotSucceeding covers a CronJob that stays broken (ytdl-sub-peloton was dead
+    # 2026-08-27 → 09-14 before anyone noticed, #2909), also when its KubeJobFailed is
+    # null-routed or its runs never finish.
     # Threshold = max(3 days, 3 × the schedule period), the period taken live from
     # next_schedule − last_schedule: a weekly job gets 21d of slack, hourly/daily jobs
     # and the `*/15` downloaders (whose runs take ~4h) trip at 3d. Suspended CronJobs
@@ -223,13 +237,43 @@ spec:
     # job never needs a human at 3am, it needs one at the next look at Alertmanager.
     - name: cronjob-health
       rules:
+        - alert: KubeJobFailed
+          annotations:
+            summary: Job failed to complete.
+            description: >-
+              Job {{ $labels.namespace }}/{{ $labels.job_name }} failed to complete. If a CronJob
+              owns it, that CronJob has not succeeded since, and its next success clears this
+              alert. If not, removing the failed Job after investigation clears it.
+            runbook_url: https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubejobfailed
+          expr: |
+            kube_job_failed{job="kube-state-metrics"} > 0
+            unless on (namespace, job_name)
+            (
+              max by (namespace, job_name) (
+                kube_job_owner{job="kube-state-metrics", owner_kind="CronJob", owner_is_controller="true"}
+                * on (namespace, owner_name) group_left ()
+                max by (namespace, owner_name) (
+                  label_replace(
+                    kube_cronjob_status_last_successful_time{job="kube-state-metrics"},
+                    "owner_name", "$1", "cronjob", "(.+)"
+                  )
+                )
+              )
+              > on (namespace, job_name)
+              max by (namespace, job_name) (
+                kube_job_status_start_time{job="kube-state-metrics"}
+              )
+            )
+          for: 15m
+          labels:
+            severity: warning
         - alert: CronJobNotSucceeding
           annotations:
             summary: 'CronJob {{ $labels.namespace }}/{{ $labels.cronjob }} has not completed successfully in {{ $value | humanizeDuration }}.'
             description: >-
               Every recent run failed, or none ran to completion. Read the newest Job's
               logs: `kubectl -n {{ $labels.namespace }} get jobs --sort-by=.metadata.creationTimestamp | grep {{ $labels.cronjob }}`.
-              Its KubeJobFailed alerts are probably lost in the backlog (or null-routed).
+              Its KubeJobFailed alerts may be null-routed (ytdl-sub-*).
           expr: |
             (
               (time() - kube_cronjob_status_last_successful_time)
