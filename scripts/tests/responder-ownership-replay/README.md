@@ -13,26 +13,41 @@ through a cooldown.
 ## Reproduce
 
 Use Python 3, Bash, jq and standard Linux coreutils. Run from the
-repository root with the pinned main commit in local Git history.
+repository root with the pinned main and candidate commits in local
+Git history.
 
 ```sh
 python3 scripts/tests/responder-ownership-replay/run.py
-python3 scripts/tests/responder-ownership-replay/run.py --source working --expect candidate
+python3 scripts/tests/responder-ownership-replay/run.py --source candidate --expect candidate
 python3 scripts/tests/responder-ownership-replay/run.py --expect candidate
 python3 scripts/tests/responder-ownership-replay/run.py --source working --expect corrected
 python3 scripts/tests/responder-ownership-replay/run.py --expect corrected
+python3 scripts/tests/responder-ownership-replay/run.py --source candidate --expect corrected
 ```
 
-The third command is expected to exit 1. It checks the candidate's
-expectations against main to demonstrate that the assertions detect the
-ownership gap. The first two commands exit 0 when their respective
-expectations hold. The last two check the corrected-candidate contract
-(OP1546, [below](#corrected-expectation-set-op1546)). Both exit 1 until a
-corrected respond.sh is in the working tree. No CI workflow runs this
-replay; keep the red modes out of required checks.
+`--source` picks the script. `baseline`, the default, is respond.sh at
+main commit `740cdee0`. `candidate` is the first held candidate, pinned
+at commit `fb18e111` (OP1301). `working` is the working tree, which
+holds the corrected candidate since OP1546. Before OP1546 the working
+tree held the first candidate, and the second command read
+`--source working --expect candidate`. That command now checks the
+first candidate's expectations against the corrected script and exits
+1, as it should: the corrected script does not do what the first
+candidate did. On 2026-12-28 it gave 56/11. Case 10 aborts there: in
+the first candidate's 24-cycle urgent fork the corrected script files
+an order at 12:50:03, and the 13:00:03 cycle reaches the stale-order
+watchdog, which the replay does not fake.
+
+The first, second and fourth commands exit 0 when their expectations
+hold. The third, fifth and sixth exit 1 on purpose. The third shows
+that the candidate's assertions detect the ownership gap on main. The
+fifth and sixth show that the corrected contract
+([below](#corrected-expectation-set-op1546)) detects the gaps in main
+and in the first candidate. No CI workflow runs this replay; keep the
+red modes out of required checks.
 
 The runner executes the complete responder script, using its unmodified
-bytes from the pinned Git object or working tree. Assertions check the
+bytes from a pinned Git object or the working tree. Assertions check the
 actual persisted ConfigMap data, fake diagnosis and page call counts,
 and skip decisions. Each case starts with fresh state and all
 invocations within a case share that state's file. The runner exits
@@ -73,6 +88,10 @@ With case 10 added (OP1541), the replay passes 68 checks with 0
 failures on main and 82 checks with 0 failures on the candidate. With
 candidate expectations, main passes 49 checks and fails 33, as
 expected; cases 1 to 9 keep their earlier counts.
+
+Since OP1546 the candidate column comes from `--source candidate
+--expect candidate`, the first candidate pinned at `fb18e111`. Its
+counts are unchanged.
 
 Page counts below cover **responder follow-ups**. Alertmanager's own
 notifications are outside the replay.
@@ -197,9 +216,10 @@ removes the post-cooldown diagnosis that main still gives.
 
 ## Corrected expectation set (OP1546)
 
-`--expect corrected` describes what a corrected candidate must do. It
-does not change respond.sh. The `baseline` and `candidate` sets and
-their counts are unchanged. The set replaces cases 1 and 2, adds a
+`--expect corrected` describes what a corrected candidate must do. The
+set itself changes nothing in respond.sh; the script that meets it is
+described [below](#corrected-candidate-op1546). The `baseline` and
+`candidate` sets and their counts are unchanged. The set replaces cases 1 and 2, adds a
 corrected branch to case 10, keeps the candidate's expectations for
 cases 3 to 9, and adds cases 11 to 13. Each assertion's label starts
 with the rule it encodes. A failed check prints a short bracketed
@@ -294,6 +314,10 @@ recorded Lidarr incident's start times were not captured.
   A fault seam on the second fixture swaps in a `jq` that refuses only
   the identity program, marked by `["fingerprint", .fingerprint]`; a
   corrected script that renames that program must update the seam.
+  That describes the first candidate. In the corrected script an alert
+  with no workload label and an empty or missing fingerprint has no
+  identity, so the closest input takes the fallback directly. The
+  corrected identity program keeps the marker, and the seam is unchanged.
 - **13. Revert to main.** Phase 1 runs the source script: A at 08:20Z,
   then S1 to S4 one cycle after a quiet cycle each, so a corrected
   script reaches `new-start-cap` on S4. Phase 2 switches the same
@@ -319,36 +343,132 @@ main never diagnoses S4 while it fires. The extra page moves to S5 at
 
 ### Corrected counts
 
-Run on 2026-12-28 with respond.sh at the held candidate (`fb18e111`).
-Both corrected runs are red on purpose, and neither run aborted a
-case. Each failure against the candidate is an A1 to A5 assertion, and
+The first two columns were run on 2026-12-28 with respond.sh at the
+held candidate (`fb18e111`). Both are red on purpose, and neither run
+aborted a case. Each failure against the candidate is an A1 to A5 assertion, and
 its bracketed detail shows the cause. C is diagnosed "never". The
 identity skip is logged. Spent receipts have no terminal reason.
 Attachment claims exist before any diagnosis. The three earlier modes
 still give 68/0, 82/0 and 49/33, and the handoff suite gives 108/0.
 
-| Case | Candidate, corrected expectations | Main, corrected expectations |
-| --- | ---: | ---: |
-| 1. Unresolved investigate | 8/2 (A3) | 4/6 |
-| 2. Same-container refire | 5/6 (A1, A2, A3) | 5/6 |
-| 3. Distinct workload | 9/0 | 3/6 |
-| 4. Storm | 9/0 | 9/0 |
-| 5. State unreadable | 6/0 | 6/0 |
-| 6. Claim write fails | 11/0 | 9/2 |
-| 7. Legacy cooldown | 3/0 | 3/0 |
-| 8. Urgent re-read | 3/0 | 1/2 |
-| 9. Distinct Flux objects | 3/0 | 1/2 |
-| 10. ImageGen new failure | 7/8 (A1, A2, A3) | 7/8 |
-| 11. Flap caps | 2/9 (A1, A2, A3) | 5/6 |
-| 12. Underivable identity | 3/4 (A4) | 6/1 (seam precondition only) |
-| 13. Revert to main | 5/2 (A5 decisions) | 4/3 (no receipt to revert from) |
-| **Total** | **74/31** | **63/42** |
+| Case | Candidate, corrected expectations | Main, corrected expectations | Corrected script, corrected expectations |
+| --- | ---: | ---: | ---: |
+| 1. Unresolved investigate | 8/2 (A3) | 4/6 | 10/0 |
+| 2. Same-container refire | 5/6 (A1, A2, A3) | 5/6 | 11/0 |
+| 3. Distinct workload | 9/0 | 3/6 | 9/0 |
+| 4. Storm | 9/0 | 9/0 | 9/0 |
+| 5. State unreadable | 6/0 | 6/0 | 6/0 |
+| 6. Claim write fails | 11/0 | 9/2 | 11/0 |
+| 7. Legacy cooldown | 3/0 | 3/0 | 3/0 |
+| 8. Urgent re-read | 3/0 | 1/2 | 3/0 |
+| 9. Distinct Flux objects | 3/0 | 1/2 | 3/0 |
+| 10. ImageGen new failure | 7/8 (A1, A2, A3) | 7/8 | 15/0 |
+| 11. Flap caps | 2/9 (A1, A2, A3) | 5/6 | 11/0 |
+| 12. Underivable identity | 3/4 (A4) | 6/1 (seam precondition only) | 7/0 |
+| 13. Revert to main | 5/2 (A5 decisions) | 4/3 (no receipt to revert from) | 7/0 |
+| **Total** | **74/31** | **63/42** | **105/0** |
+
+The first column now comes from `--source candidate --expect corrected`
+and the last from `--source working --expect corrected` (OP1546). No
+assertion was changed to make the corrected script pass.
 
 Main passes the A2 behaviour in case 11, because it never claims S4
 and diagnoses it at 14:20Z. It passes A4 except the seam precondition,
 because main has no identity program.
 
-## Candidate design
+## Corrected candidate (OP1546)
+
+The working-tree respond.sh meets `--expect corrected`. The only
+behaviour change is in respond.sh; the harness gained only the pinned
+`candidate` source. In plain terms:
+
+- A new start time for a workload is a new problem. It is diagnosed at
+  the first cycle that sees it. The workload's own cooldown entry no
+  longer suppresses it. Only the alertname-wide storm cooldown and an
+  active `cool.<alertname>.<namespace>` cooldown still skip a new
+  incident. Main writes that key, and so does the fallback below. Case 7
+  is unchanged.
+- The workload's cooldown entry is now a window. It opens at the
+  workload's first diagnosis and lasts `COOLDOWN_HOURS` (6). Later
+  diagnoses in the window do not move it. In the window at most
+  `NEW_START_CAP` (3) new starts are diagnosed. A further start is
+  recorded on the receipt as `terminal: new-start-cap` and gets no
+  incident claim. The first cycle after the window diagnoses it as a
+  fresh first diagnosis.
+- Each diagnosed start, first or new, that returns `ACTION:
+  investigate` and still fires gets one re-read `REREAD_DELAY_SECONDS`
+  (3600) later. At most `REREAD_CAP` (3) re-reads run per window. When
+  they are used up, the new start's receipt records `terminal:
+  reread-cap` instead of a due time. Claiming a re-read spends it and
+  records `terminal: reread-spent` in the same write. A failed write
+  changes nothing; a successful one leaves the receipt terminal, never
+  in between. As before, a re-read that still says
+  investigate sends no page, and an urgent one takes the urgent handoff.
+- No incident claim is written except the claim before a diagnosis, as
+  on main. The first candidate's attachment claim is gone.
+- An alert with no workload identity is handled as main handles it: the
+  `cool.<alertname>.<namespace>` cooldown, no receipt and no re-read.
+  It has no identity when the identity program fails, or when it has no
+  workload or Flux object label and an empty or missing fingerprint.
+  The first candidate's "could not derive workload identity" skip is
+  gone.
+- Unchanged: storm collapse and its alertname-wide cooldown, fail
+  closed on unreadable state and on failed claim writes, the claim
+  before every diagnosis and re-read, the six-hour length, the spend
+  guard, the per-run limit, the page cap, the urgent handoff and its
+  `alertname@namespace` order signature, the page text and the legacy
+  namespace cooldown. There is no new page type and no new external
+  call.
+
+The named variables sit beside `COOLDOWN_HOURS`. None is set in the
+HelmRelease.
+
+| Variable | Override | Default |
+| --- | --- | ---: |
+| `NEW_START_CAP` | `RESPONDER_NEW_START_CAP` | 3 |
+| `REREAD_CAP` | `RESPONDER_REREAD_CAP` | 3 |
+| `REREAD_DELAY_SECONDS` | `RESPONDER_REREAD_DELAY_SECONDS` | 3600 |
+
+`RECEIPT_SCHEMA` is the fixed string `haynes.responder-investigate/v2`.
+The receipt is the value of `cool.<alertname>.workload.<digest>`. Every
+field is a string.
+
+| Field | Meaning |
+| --- | --- |
+| `alertname`, `attempted`, `first_seen` | Main's claim fields. `first_seen` anchors the window. |
+| `schema`, `owner` | `haynes.responder-investigate/v2`, `alert-responder`. |
+| `initial_incident` | The first incident given a receipt in this window. |
+| `incident` | The start the receipt speaks for: the last diagnosed start, or a capped one. |
+| `next_check` | Epoch due time of `incident`'s re-read. Absent when a cap is recorded. |
+| `reread_attempted`, `reread_at` | `"1"` and the epoch once `incident`'s re-read is claimed. |
+| `new_starts`, `rereads` | New starts diagnosed after the first, and re-reads claimed, in this window. |
+| `terminal` | Absent while a re-read is pending; otherwise `reread-spent`, `reread-cap` or `new-start-cap`. |
+
+A re-read is due only when `terminal` is absent, `incident` is the
+firing incident, `reread_attempted` is `"0"` and `next_check` has
+passed. The v1 receipts of the first candidate are not read as
+receipts; that candidate was never deployed. A workload entry without
+receipt fields still opens the window and counts new starts. That
+happens when the first diagnosis said none or urgent, or the alert
+resolved during it. Recording a capped start on such an entry adds
+`schema` and `owner`, so the reason is readable there too.
+
+**Revert cost.** Main reads incident claims, alertname@namespace and
+storm cooldowns and page counters. The corrected script writes those
+exactly as main does, and claims only incidents it diagnoses. Main
+reads a workload entry only in its TTL prune, which keeps it for 168
+hours after `first_seen`. After a revert, main has no namespace
+cooldown for a workload the corrected script handled. It diagnoses and
+pages the next unclaimed incident for that alertname@namespace, at most
+once, and then cools as usual. A capped start is such an incident. A
+pending re-read is dropped. Case 13 shows exactly one extra diagnosis
+and page, for S4 at 10:00Z, and no other difference from main.
+
+## First candidate design (fb18e111)
+
+This section describes the first held candidate, which
+`--source candidate` replays. The corrected candidate above replaces
+its refire attachment, its identity skip and its single re-read budget.
 
 The candidate stores the cooldown on the alert name and a digest of the
 namespace, object and container identity. It uses explicit controller or
@@ -398,10 +518,15 @@ state lifecycle.
 ## Limits and recommendation
 
 The replay supports the scoped cooldown and bounded follow-up for
-review. Case 10 shows a gap the candidate leaves open: a new failure
-that refires behind a spent investigate receipt is never diagnosed,
-even after the cooldown. Candidate deployment and any further policy
-change need Tom's approval and a second-family review.
+review. Case 10 shows a gap the first candidate leaves open: a new
+failure that refires behind a spent investigate receipt is never
+diagnosed, even after the cooldown. The corrected candidate closes it
+in the replay: C is diagnosed and paged at 12:50:03, its first cycle,
+and re-read at 13:50:03. The price is more diagnoses. A container that
+flaps all day gets up to four diagnoses and three re-reads per six
+hours, and up to four pages from this path, under the page cap.
+Deployment of either candidate and any further policy change need
+Tom's approval and a second-family review.
 
 The existing offline handoff regression suite also ran against the
 candidate.
@@ -420,6 +545,12 @@ failures. Shell syntax and diff checks exited 0. After the branch merged
 main and gained case 10, the suite again passed 108 checks with 0
 failures, and both checks exited 0.
 
+With the corrected candidate (OP1546) the suite again passed 108
+checks with 0 failures, with no change to test_responder_claim.py. The
+corrected script adds no text that any of its mutations matches before
+the handoff branch. `bash -n` and `git diff --check` exited 0.
+shellcheck was not installed in the session pod and did not run.
+
 Untested areas include production Prometheus rule evaluation, actual
 Alertmanager routing and notification delivery, real diagnosis quality
 and urgent classification, metered fallback and spend caps, real
@@ -434,3 +565,31 @@ urgent re-read checks the responder's handoff branch with a fake
 remediation command. The fake does not test real order execution.
 Source and offline test evidence are available. Installation and
 acceptance are pending.
+
+Paths of the corrected candidate that the replay does not cover:
+
+- Only one unit runs per run, singles newest first. A new start can
+  take that slot ahead of another workload's first incident and delay
+  it by a cycle. Main would have skipped the new start on its namespace
+  cooldown.
+- A new start counts toward the storm threshold. With two other
+  unhandled incidents of its alertname it makes a storm: one diagnosis
+  and an alertname-wide cooldown that skips later distinct incidents of
+  that alertname for six hours. On main the namespace cooldown would
+  have kept the new start out of the group. The first candidate has the
+  same effect for distinct workloads.
+- If the schedule write after a diagnosis fails, the receipt still
+  describes the previous start, and the new start gets no re-read. The
+  first candidate has the same gap for a first diagnosis.
+- Two alerts with one workload identity firing at once share a receipt.
+  The later diagnosis takes it over, and the earlier start's pending
+  re-read is dropped.
+- After a none or urgent verdict on a new start, the receipt stays as
+  the previous start left it: pending for a start that no longer fires,
+  or terminal.
+- The fallback `cool.<alertname>.<namespace>` entry of an alert with no
+  identity also skips identity-bearing alerts of that alertname in that
+  namespace for six hours, as on main.
+- A failed jq in the new-start cap check counts as capped: the start is
+  skipped, failing closed like an unreadable state.
+- The environment overrides are not validated, like the existing ones.

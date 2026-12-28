@@ -18,6 +18,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 RESPONDER = Path("kubernetes/main/apps/upgrade-agent/alert-responder/app/resources/respond.sh")
 BASELINE = "740cdee0d10490c0ace08ec1003a459bade3f36c"
+# The first held candidate (OP1301). `--expect candidate` describes this script;
+# the working tree now holds the corrected one (OP1546).
+CANDIDATE = "fb18e111c7d3bd93323762b82daf7738040daeec"
 START = datetime(2026, 12, 14, 8, 12, tzinfo=timezone.utc)
 FIRST = START + timedelta(minutes=8)
 STEP = timedelta(minutes=10)
@@ -828,8 +831,9 @@ def imagegen_new_failure(replay, checks):
 
 
 def responder_source(which):
-    if which == "baseline":
-        return subprocess.check_output(["git", "show", f"{BASELINE}:{RESPONDER}"], cwd=ROOT)
+    pinned = {"baseline": BASELINE, "candidate": CANDIDATE}
+    if which in pinned:
+        return subprocess.check_output(["git", "show", f"{pinned[which]}:{RESPONDER}"], cwd=ROOT)
     return (ROOT / RESPONDER).read_bytes()
 
 
@@ -1038,8 +1042,8 @@ CORRECTED_CASES = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("baseline", "working"), default="baseline",
-                        help="pinned main script or the working-tree script")
+    parser.add_argument("--source", choices=("baseline", "candidate", "working"), default="baseline",
+                        help="pinned main script, pinned first candidate, or the working-tree script")
     parser.add_argument("--expect", choices=("baseline", "candidate", "corrected"), default="baseline",
                         help="which version's behavior to assert")
     args = parser.parse_args()
