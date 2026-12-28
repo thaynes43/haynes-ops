@@ -10,7 +10,8 @@
 # (story 549), the shell selftests of the shepherd (its stand-aside for the night
 # lane, story 551, and its vet-marker author check, story 549, included), triage (which
 # merge it blames, OP733, included), gate and responder helpers, the callers' API client
-# and the curation caller (stories 739, 805), and the delivery helper's offline suite.
+# and the curation caller (stories 739, 805), the delivery helper's offline suite and the
+# pre-flight for a node reboot (story 582).
 # Before this workflow nothing ran them in CI.
 #
 # Paths: the lane's own code and the sources the selftests execute, scripts/upgrade-agent,
@@ -155,6 +156,9 @@ jobs:
       # The report of every repository's update state (OP625), against a fake gh on PATH.
       - name: Offline fleet report suite
         run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_fleet_report.py -v
+      # The check that runs before a node reboot (story 582), against recorded answers.
+      - name: Offline node pre-flight suite
+        run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_node_preflight.py -v
 
   success:
     if: ${{ always() }}
