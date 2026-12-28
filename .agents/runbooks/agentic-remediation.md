@@ -3,7 +3,7 @@
 **What it is.** A critical alert whose read-only diagnosis says `ACTION: urgent`
 and which is still firing is *handed to a machine*, not paged: the
 alert-responder files a `rem-responder-<sig8>` order, the `dev-env-ops` executor
-runs a headless Claude Code session (`OPS_REM_MODEL`, Opus 5.5 since 2026-09-23,
+runs a headless Claude Code session (`OPS_REM_MODEL`, Opus 5.6 since 2026-12-28,
 `xhigh`, 40 min / 120 turns, no Remote Control, nobody paged) that triages, fixes inside its containment,
 verifies against the live condition, and closes silently into the quiet digest
 (Pushover priority -1). Tom is paged only when the lane cannot fix or tried and
