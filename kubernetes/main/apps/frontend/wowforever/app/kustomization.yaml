@@ -1,0 +1,11 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./gatus.yaml
+  - ./secrets.yaml
+  - ./oidc-secret.yaml
+  - ./blizzard-secret.yaml
+  - ./helmrelease.yaml
+  - ./ingressroute.yaml
