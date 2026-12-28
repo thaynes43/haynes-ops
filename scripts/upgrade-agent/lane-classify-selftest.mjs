@@ -139,8 +139,8 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
   // a dev-env-system path (#3710)
   expectLane('a dev-env-system path is EXCLUDED', fact(3710), 'EXCLUDED', 'v2-coordinator');
 
-  // own-image source PR: delayed cluster change (#4662 audio-authoring) and the
-  // digest-less whisper pin: immediate
+  // own-image source PR: delayed cluster change (#4662 audio-authoring); whisper has no
+  // effect, because its build refuses a published tag and its pin moves by hand (OP733)
   const d = expectLane('own-image source PR is a delayed cluster change', fact(4662), 'LANE-A', 'delayed-cluster-change');
   ok(d.cluster_effect === 'delayed' && d.own_images.includes('audio-authoring'), 'audio-authoring source -> delayed', JSON.stringify(d.own_images));
   const w = fact(4662);
@@ -148,8 +148,17 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
   w.packages = [{ name: 'faster-whisper', update: 'patch', from: '1.2.0', to: '1.2.1' }];
   w.checks = w.checks.filter(c => !c.workflow.startsWith('Build and Push Audio'))
     .concat([{ workflow: 'Build and Push Wyoming Whisper GPU Image', name: 'build-and-push', status: 'COMPLETED', conclusion: 'SUCCESS', completed_at: fx.now }]);
-  const wr = expectLane('whisper source PR (pin without digest) is an immediate cluster change', w, 'LANE-A', 'immediate-cluster-change');
-  ok(wr.targets.includes('kubernetes/main/apps/ai/wyoming-protocol'), 'whisper target recorded', JSON.stringify(wr.targets));
+  const wn = expectLane('whisper source PR (immutable tag, pin stays manual) has no cluster effect', w, 'LANE-A', 'no-cluster-effect');
+  ok(wn.cluster_effect === 'none' && wn.own_images.includes('wyoming-whisper-gpu'), 'whisper source -> none', JSON.stringify(wn.own_images));
+  const wp = fact(4662);
+  wp.files = ['kubernetes/main/apps/ai/wyoming-protocol/whisper/helmrelease.yaml'];
+  wp.packages = [{ name: 'ghcr.io/thaynes43/wyoming-whisper-gpu', update: 'minor', from: '3.8.1-3', to: '3.12.0-3' }];
+  ok(cls(wp).findings.some(f => f.startsWith('LANE-B-AGENT/') && f.includes('a real transcription')), 'a whisper pin PR needs an agent and a GPU check', JSON.stringify(cls(wp).findings));
+  // no image has an immediate effect today; the class stays covered with a rule that has one
+  const immediateRules = { ...rules, own_images: rules.own_images.map(o => o.id === 'wyoming-whisper-gpu' ? { ...o, cluster_effect: 'immediate', target: 'kubernetes/main/apps/ai/wyoming-protocol' } : o) };
+  const wr = expectLane('an own image that re-pushes a digest-less pin is an immediate cluster change', w, 'LANE-A', 'immediate-cluster-change', immediateRules);
+  ok(wr.targets.includes('kubernetes/main/apps/ai/wyoming-protocol'), 'its target is recorded', JSON.stringify(wr.targets));
+  ok(wr.cluster_effect_wait === null, 'an immediate effect records no wait', JSON.stringify(wr.cluster_effect_wait));
   const cu = expectLane('comfyui source PR (pin stays manual) has no cluster effect', fact(4372), 'LANE-A', 'no-cluster-effect');
   ok(cu.cluster_effect === 'none', 'comfyui source -> none');
 
@@ -363,7 +372,7 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
   wh.checks = wh.checks.filter(c => !c.workflow.startsWith('Build and Push Audio'))
     .concat([{ workflow: 'Build and Push Wyoming Whisper GPU Image', name: 'build-and-push', status: 'COMPLETED', conclusion: 'SUCCESS', completed_at: fx.now }]);
   const whr = cls(wh);
-  ok(whr.cluster_effect === 'immediate' && whr.cluster_effect_wait === null, 'the digest-less whisper pin (immediate) records no wait', JSON.stringify(whr.cluster_effect_wait));
+  ok(whr.cluster_effect === 'none' && whr.cluster_effect_wait === null, 'whisper source (pin moves by hand) records no wait', JSON.stringify(whr.cluster_effect_wait));
   const pw = rules.own_image_pin_wait;
   ok(pw && rules.own_images.filter(o => o.cluster_effect === 'delayed' && o.pin_automerge === true).length >= 4 && Array.isArray(pw.observed_20261110) && pw.observed_20261110.length === 3, 'upgrade-rules.json documents the pin wait with the night\'s evidence');
 }

@@ -49,16 +49,36 @@ jobs:
         with:
           persist-credentials: false
 
-      # Renovate moves only the Dockerfile ARG. The cluster pulls this image by tag
-      # with no digest, so publishing a new version under the old tag would change
-      # the running whisper at its next image pull.
-      - name: Require IMAGE_TAG to name the packaged version
+      # The cluster pulls this image by tag with no digest, so a published tag must
+      # never change: it would replace the running whisper at its next image pull,
+      # with no GPU check. Renovate moves only the Dockerfile, never IMAGE_TAG.
+      - name: Require a new IMAGE_TAG that names the packaged version
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           version="$(sed -n 's/^ARG WYOMING_FASTER_WHISPER_VERSION=//p' scripts/wyoming-whisper-gpu/Dockerfile)"
           if ! [[ "$IMAGE_TAG" =~ ^[0-9.]+-[0-9]+$ && "${IMAGE_TAG%-*}" = "$version" ]]; then
-            echo "::error::IMAGE_TAG $IMAGE_TAG does not match wyoming-faster-whisper $version; set it to $version-1"
+            echo "::error::IMAGE_TAG $IMAGE_TAG does not name wyoming-faster-whisper $version; set it to $version-1"
             exit 1
           fi
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            if git diff --quiet "$BASE_SHA" HEAD -- scripts/wyoming-whisper-gpu; then
+              echo "image source unchanged; nothing new to publish"
+              exit 0
+            fi
+          fi
+          repo="${GITHUB_REPOSITORY_OWNER}/wyoming-whisper-gpu"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull&service=ghcr.io" | jq -er .token)"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repo}/manifests/${IMAGE_TAG}")"
+          case "$status" in
+            404) echo "$IMAGE_TAG is not published yet" ;;
+            200) echo "::error::$IMAGE_TAG is already published; raise the revision in IMAGE_TAG"; exit 1 ;;
+            *) echo "::error::cannot tell whether $IMAGE_TAG is published (HTTP $status)"; exit 1 ;;
+          esac
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

@@ -132,10 +132,13 @@ The selftest fails when a workflow's filter and the check map drift apart.
 - For upgrade-shepherd, upgrade-agent, audio-authoring, actions-runner and
   blender-authoring, a source merge reaches the cluster later. The cluster changes when
   Renovate auto-merges the digest pin. These are `delayed-cluster-change`.
-- The whisper pin follows a tag with no digest, so its source merge is an
+- An own image whose build re-pushes a tag that the cluster pulls with no digest is an
   `immediate-cluster-change`. The live step must not merge this class until its verify
-  step can observe the change. The pod only picks it up at its next start.
-- ComfyUI, dev-env v1 and the sha-tag builds have no cluster effect.
+  step can observe the change. The pod only picks it up at its next start. No image is in
+  this class today.
+- ComfyUI, whisper, dev-env v1 and the sha-tag builds have no cluster effect. The whisper
+  pin has no digest, but its build refuses an `IMAGE_TAG` that is already published, and
+  the pin moves only by a supervised PR after a GPU check.
 
 ## Order plan (preview)
 
