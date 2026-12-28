@@ -437,6 +437,15 @@ pre-existing regression could summon remediate once — harmless, bounded by the
 regression AND + the spend guard; tighten to the Flux GitRepository revision if it ever
 misfires.)
 
+A regression is class=upgrade only when Flux itself marks the release failed, or when a merge
+in that window touched the failing app's own path. **A pod that had already failed before
+every such merge is not blamed on it** (OP733, 2026-12-28: #5546 fixed the cigar crawl and was
+blamed for a crawl pod that had failed 19 hours earlier). The check needs `phase=Failed` and a
+readable last container finish time, compared with the merge's committer time on `main`; the
+log says `had already FAILED before every recent merge that touched its app path`. A running or
+crash-looping pod, an unreadable finish time and a Flux object are attributed as before.
+Test: `scripts/upgrade-agent/triage-attribution-selftest.sh`.
+
 ### The monthly spend guard
 
 `run-shepherd.sh` tracks month-to-date bot spend in a ConfigMap (`upgrade-shepherd-spend`,
