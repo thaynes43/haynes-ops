@@ -1,0 +1,282 @@
+# The model gate of Claude Duet's sessions (dev-env DESIGN-081 section 6,
+# docs/duet-model-gate.md, OpenProject #1582). Those sessions hold no model login. Each
+# model call comes here with the pod's own operator token. The gate asks the operator
+# whether that session is live, reserves its cost, adds the API key and forwards only
+# Messages and token-count calls to api.anthropic.com.
+#
+# It stops with the front door's switch (../switch), and when the operator says no or does
+# not answer. No public route and no Kubernetes API access.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dev-env-model-gate
+  namespace: dev-env-system
+automountServiceAccountToken: false
+---
+# Signed by the dev-env CA that session pods already trust (../../pki/app).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-env-model-gate
+  namespace: dev-env-system
+spec:
+  secretName: dev-env-model-gate-tls
+  dnsNames:
+    - dev-env-model-gate.dev-env-system.svc.cluster.local
+  duration: 2160h # 90d
+  renewBefore: 720h # 30d
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - server auth
+    - digital signature
+  issuerRef:
+    name: dev-env-ca
+    kind: Issuer
+---
+# The API key of a Claude Console workspace that only Duet uses, and that workspace's ID.
+# Vault HaynesKube, item claude-duet. Neither exists until Tom approves DESIGN-081
+# section 9. Calls are billed to the Console account, on top of the Claude plan. Only the
+# gate mounts this. To withdraw it, disable the key or archive the workspace in the Console.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: dev-env-model-gate-key
+  namespace: dev-env-system
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: onepassword-connect
+  target:
+    name: dev-env-model-gate-key
+    creationPolicy: Owner
+    deletionPolicy: Delete
+  data:
+    - secretKey: api-key
+      remoteRef:
+        key: claude-duet
+        property: ANTHROPIC_API_KEY
+    - secretKey: workspace-id
+      remoteRef:
+        key: claude-duet
+        property: ANTHROPIC_WORKSPACE_ID
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-env-model-gate
+  namespace: dev-env-system
+  labels:
+    app.kubernetes.io/name: dev-env-model-gate
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dev-env-model-gate
+  ports:
+    - name: https
+      port: 8443
+      protocol: TCP
+      targetPort: https
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-env-model-gate
+  namespace: dev-env-system
+  labels:
+    app.kubernetes.io/name: dev-env-model-gate
+  annotations:
+    # Read once, at start: the CA and the workspace ID. The switch, key, certificate and
+    # token are read when used.
+    configmap.reloader.stakater.com/reload: dev-env-api-ca
+    secret.reloader.stakater.com/reload: dev-env-model-gate-key
+spec:
+  # Budgets and call limits live in the operator's ledger, so a rollout may overlap.
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-model-gate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dev-env-model-gate
+      annotations:
+        k8tz.io/inject: "false"
+    spec:
+      serviceAccountName: dev-env-model-gate
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 15
+      dnsPolicy: ClusterFirst
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: model-gate
+          # PLACEHOLDER: the same digest as ./deployment.yaml, the front-door image.
+          image: ghcr.io/thaynes43/dev-env-frontdoor:sha-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/dev-env-model-gate"]
+          args:
+            - --listen=:8443
+            - --enabled-file=/etc/dev-env-model-gate/switch/enabled
+            - --api-key-file=/etc/dev-env-model-gate/key/api-key
+            - --workspace-id=$(WORKSPACE_ID)
+            - --tls-cert-file=/etc/dev-env-model-gate/tls/tls.crt
+            - --tls-key-file=/etc/dev-env-model-gate/tls/tls.key
+            - --operator-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443
+            - --operator-ca-file=/etc/dev-env-model-gate/ca/operator-ca.crt
+            - --operator-token-file=/var/run/secrets/dev-env/token
+          env:
+            - name: WORKSPACE_ID
+              valueFrom:
+                secretKeyRef:
+                  name: dev-env-model-gate-key
+                  key: workspace-id
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          # At most 32 calls at once, each with a request of up to 4 MiB in memory.
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          livenessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Whole directories, not subPaths: a subPath mount never sees a later change.
+          volumeMounts:
+            - name: switch
+              mountPath: /etc/dev-env-model-gate/switch
+              readOnly: true
+            - name: key
+              mountPath: /etc/dev-env-model-gate/key
+              readOnly: true
+            - name: tls
+              mountPath: /etc/dev-env-model-gate/tls
+              readOnly: true
+            - name: operator-ca
+              mountPath: /etc/dev-env-model-gate/ca
+              readOnly: true
+            - name: operator-token
+              mountPath: /var/run/secrets/dev-env
+              readOnly: true
+      volumes:
+        - name: switch
+          configMap:
+            name: dev-env-duet-switch
+            defaultMode: 0444
+        - name: key
+          secret:
+            secretName: dev-env-model-gate-key
+            defaultMode: 0440
+            items:
+              - key: api-key
+                path: api-key
+        - name: tls
+          secret:
+            secretName: dev-env-model-gate-tls
+            defaultMode: 0440
+        - name: operator-ca
+          configMap:
+            name: dev-env-api-ca
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: operator-ca.crt
+        - name: operator-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: dev-env-operator
+                  expirationSeconds: 3600
+---
+# In: only pods of Duet's egress tier, a label the operator sets. Out: the operator and
+# api.anthropic.com. dev-env-system-default-deny selects this pod too.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: dev-env-model-gate
+  namespace: dev-env-system
+spec:
+  description: Claude Duet model gate, Duet sessions in, operator and api.anthropic.com out
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-model-gate
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-agents
+            dev-env.haynesops.com/egress: duet
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchName: dev-env-operator.dev-env-system.svc.cluster.local
+              - matchName: api.anthropic.com
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-system
+            app.kubernetes.io/name: dev-env-operator
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+    - toFQDNs:
+        - matchName: api.anthropic.com
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP

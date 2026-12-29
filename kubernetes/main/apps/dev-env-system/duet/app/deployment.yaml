@@ -79,6 +79,8 @@ spec:
             - --api-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443
             - --ca-file=/etc/dev-env-duet/ca/operator-ca.crt
             - --project=haynes-engineering
+            # Must match ./callerpolicy.yaml.
+            - --duet-models=claude-opus-5-6,claude-sonnet-5-6
           ports:
             - name: http
               containerPort: 8080

@@ -40,6 +40,9 @@ spec:
         - matchLabels:
             io.kubernetes.pod.namespace: dev-env-system
             app.kubernetes.io/name: dev-env-duet
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-system
+            app.kubernetes.io/name: dev-env-model-gate
       toPorts:
         - ports:
             - port: "8443"

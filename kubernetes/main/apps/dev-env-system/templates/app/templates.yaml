@@ -509,9 +509,9 @@ profiles:
       dev-env.haynesops.com/egress: ops
   # Claude Duet's sessions (dev-env DESIGN-081 section 6). No Kubernetes API token, no board
   # token, no MCP credentials and no GitHub token; code leaves through `agent-run publish`.
-  # Claude uses Secret dev-env-duet-claude-secret, not the fleet's. There is no Codex login:
-  # the keeper has one for every session, and it cannot be withdrawn from Duet alone. The
-  # label selects the duet egress tier. An operator that does not know kubernetesAccess
+  # No model login either: Claude's calls go through the model gate (../../duet/app). Codex is
+  # off, because the keeper's login serves every session and cannot be withdrawn from Duet
+  # alone. The label selects the duet egress tier. An operator that does not know kubernetesAccess
   # rejects this whole document: pin that operator first, and remove this profile before any
   # rollback to an older one.
   duet:

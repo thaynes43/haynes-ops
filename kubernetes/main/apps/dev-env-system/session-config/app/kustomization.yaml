@@ -22,9 +22,9 @@
 # session, a resume or a drain).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: dev-agents
 configMapGenerator:
   - name: dev-env-config-claude
+    namespace: dev-agents
     files:
       - config/claude/CLAUDE.md
       # One MCP list for Claude and Codex. JSON has no comments: this file is v1's
@@ -37,6 +37,7 @@ configMapGenerator:
       - config/claude/agent-opus-worker.md
       - config/claude/agent-sonnet-worker.md
   - name: dev-env-config-codex
+    namespace: dev-agents
     files:
       - config/codex/config.toml
       # agentd prepends it to CLAUDE.md to make ~/.codex/AGENTS.md.
@@ -44,11 +45,19 @@ configMapGenerator:
   # Its own ConfigMap: a template mount takes a whole ConfigMap as a directory, and
   # dev-env-config-codex at /etc/codex would make its config.toml Codex's system layer.
   - name: dev-env-codex-requirements
+    namespace: dev-agents
     files:
       - config/codex/requirements.toml
   - name: dev-env-scripts
+    namespace: dev-agents
     files:
       - scripts/bashrc.sh
+  # The operator's copy of the same config.toml: `agent-run publish` refuses the instruction
+  # file names that Codex reads (dev-env docs/session-publish.md).
+  - name: dev-env-config-codex
+    namespace: dev-env-system
+    files:
+      - config/codex/config.toml
 generatorOptions:
   # dev-env-templates names each ConfigMap, so no hash suffix.
   disableNameSuffixHash: true

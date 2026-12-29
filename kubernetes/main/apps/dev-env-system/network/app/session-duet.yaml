@@ -1,20 +1,22 @@
 ---
 # Claude Duet's sessions (dev-env DESIGN-081 section 6): DNS for named hosts, the operator
-# API and those hosts on 443. No open web, no Kubernetes API, no OpenProject, no in-cluster
-# MCP server. A pod is here when its profile sets the label
-# dev-env.haynesops.com/egress: duet, and session-web.yaml leaves such a pod out.
+# API, the model gate and those hosts on 443. No open web, no direct model API, no
+# Kubernetes API, no OpenProject, no in-cluster MCP server. A pod is here when its profile
+# sets the label dev-env.haynesops.com/egress: duet, and session-web.yaml leaves such a pod
+# out.
 #
-# Why a name list: the pod holds a model login and runs an agent that reads text written by
-# others. The list keeps that login from an arbitrary address, DNS names included. It is
-# not a perfect wall: someone with an account of their own at one of these hosts could
-# still be sent data there. Add a host only when a build needs it. Never add a host where
-# anyone can take a name or a bucket (storage.googleapis.com, *.workers.dev and the like).
+# The pod holds no login, and the repositories are public. The list keeps an agent that
+# reads text written by others away from arbitrary addresses, DNS names included. It is not
+# a perfect wall: someone with an account at one of these hosts could still be sent data
+# there. serverNames refuses a TLS connection that asks a shared address for another host.
+# Add a host only when a build needs it. Never add a host where anyone can take a name or a
+# bucket (storage.googleapis.com, *.workers.dev and the like).
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
   name: dev-env-session-duet
 spec:
-  description: dev-env v2 session pods, Claude Duet tier (operator API and named hosts only)
+  description: dev-env v2 session pods, Claude Duet tier (operator API, model gate and named hosts only)
   endpointSelector:
     matchLabels:
       io.kubernetes.pod.namespace: dev-agents
@@ -33,7 +35,7 @@ spec:
           rules:
             dns:
               - matchName: "dev-env-operator.dev-env-system.svc.cluster.local"
-              - matchName: "api.anthropic.com"
+              - matchName: "dev-env-model-gate.dev-env-system.svc.cluster.local"
               - matchName: "github.com"
               - matchName: "api.github.com"
               - matchName: "codeload.github.com"
@@ -50,8 +52,15 @@ spec:
         - ports:
             - port: "8443"
               protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-system
+            app.kubernetes.io/name: dev-env-model-gate
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
     - toFQDNs:
-        - matchName: "api.anthropic.com" # Claude model requests
         - matchName: "github.com"
         - matchName: "api.github.com"
         - matchName: "codeload.github.com"
@@ -64,3 +73,12 @@ spec:
         - ports:
             - port: "443"
               protocol: TCP
+          serverNames:
+            - "github.com"
+            - "api.github.com"
+            - "codeload.github.com"
+            - "raw.githubusercontent.com"
+            - "objects.githubusercontent.com"
+            - "release-assets.githubusercontent.com"
+            - "proxy.golang.org"
+            - "sum.golang.org"

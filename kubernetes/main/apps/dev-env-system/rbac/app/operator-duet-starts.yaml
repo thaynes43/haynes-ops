@@ -1,6 +1,6 @@
 ---
 # dev-env DESIGN-081 section 6 (OpenProject #1582): the durable count of Claude Duet's
-# starts. Flux creates the empty ledger once, and the operator owns its data after that.
+# starts and of its model spending. Flux creates the empty ledger once, and the operator owns its data after that.
 # The operator gets no create: a missing or malformed ledger refuses every Duet start.
 # Deleting this object resets the count, so it is never pruned.
 apiVersion: v1
@@ -13,6 +13,8 @@ metadata:
     kustomize.toolkit.fluxcd.io/prune: disabled
 data:
   claude-duet: '{"schema":"dev-env.duet-starts.v1","clock":"1970-01-01T00:00:00Z","charges":[],"resumes":[]}'
+  # Model spending, in the same object so that one write settles both.
+  model-gate: '{"schema":"dev-env.duet-models.v1","clock":"1970-01-01T00:00:00Z","spend":{"daily":0,"weekly":0},"calls":[]}'
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
