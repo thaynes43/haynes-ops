@@ -22,12 +22,13 @@ Assistant token out of another pod with `pod exec`. Put the step from this table
 |---|---|---|
 | `got 'jammed'` | The checker is older than hass-sandbox 1.37.0 and does not ping | Press the ping button of a range extender (below) |
 | `Auto-repair is off, so no ping goes out` | Someone switched auto-repair off | Press the button the text names, or Repair on the health card |
-| `Next: ping to …` | The checker is still working on it. This is no page yet | None |
 | `Pinged without success: …` | The simple step failed. It is a real jam, or the driver hangs in another way | Read the driver log (below), then decide on a restart of the driver |
+| `Next: ping to …` | A long jam gets one more round of pings. The first round is over before this alert can fire, so it failed | As for `Pinged without success` |
 | `limit of 6 pings an hour` | Pings work, but it jams again and again | Find the device that sends without a pause (below) |
 
 Say `ACTION: none` only when `ALERTS{alertname="ZWaveUnhealthy",alertstate="firing"}`
-is empty.
+is empty. The checker's own repair is no reason for `none` here: while this alert
+fires, its first pings have failed or never went out.
 
 ## The harmless step
 
