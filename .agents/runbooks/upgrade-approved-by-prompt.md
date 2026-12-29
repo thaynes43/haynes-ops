@@ -104,7 +104,8 @@ Check the premise. Ask only about a head that can run.
    It always exits 1 for these PRs, because it refuses anything outside lane A. Read its
    `refused:` lines. The only one allowed is the lane line, for example
    `refused: lane LANE-B-OWNER (major): update type major`. A refusal about the change
-   lock, the pause, the settle gate or F4 describes the moment, not the PR (section 5.4).
+   lock (an expired one too), the pause, the settle gate or F4 describes the moment, not the
+   PR (section 5.4).
    Any other refusal (a failing or missing check, `checks predate main`,
    `head is behind main`, a non-Renovate commit) must be fixed first, usually by a Renovate
    rebase, and that gives a new head. On 2026-11-13 PR 4764 also read
@@ -465,8 +466,11 @@ node kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-merge.mjs \
 The only `refused:` line allowed is the lane line (`lane LANE-B-OWNER (…)`). A refusal
 starting `the change lock`, `settle gate:`, `F4` or `paused` is a fact of this moment: read
 again. A lock held in phase `merged-awaiting-verification` means the lane merged tonight
-and keeps the lock for 4 hours; no hand run merges until it is released or expires. Any
-other refusal is about the PR: stop.
+and keeps the lock for 4 hours; no hand run merges until it is released or expires. A refusal
+starting `the expired live change lock` means that a live merge of the lane ended without a
+proved outcome (OP1575). It is not about this PR, but it does not pass by itself in dry run:
+deliver nothing, and follow [Hand runs](upgrade-night-lane.md#hand-runs). Any other refusal is
+about the PR: stop.
 
 **What the other actors see.**
 

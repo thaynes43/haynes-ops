@@ -1117,6 +1117,71 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   world({ lock: lockOf({ holder: 'upgrade-night/x/2', phase: 'taken', expires_at: '2026-11-11T16:08:00Z' }) });
   const h6 = M.handRun({ pr: 3915, head: HEAD, merge: false, checkOnly: true }, { rules, run, env, now: NOW });
   ok(h6.verdict === 'refused' && has(h6.refusals, /held by upgrade-night\/x\/2 \(taken\)/), "a hand run still refuses a tick's taken lock (the lane's lockStatus is unchanged)");
+
+  // OP1575: an expired live lock that came to a merge. The lane takes it over only with proof from
+  // the history of what that merge did (takeLock); a hand run asks the same question, read-only.
+  {
+    const H = await import(join(RES, 'upgrade-history.mjs'));
+    const PR = 60123, PHEAD = '1'.repeat(40), MC = 'f'.repeat(40), id = `renovate-pr:${'0'.repeat(24)}`;
+    const SLOT_AT = '2026-11-11T10:01:00.000Z', GONE = '2026-11-11T14:00:00.000Z'; // NOW is 16:00Z
+    const lockIn = (phase, extra = {}) => lockOf({ holder: 'upgrade-night/x/9', mode: 'live', phase, pr: String(PR), head: PHEAD, merge_started_at: '2026-11-11T10:01:01.000Z', pilot_reservation_at: SLOT_AT, expires_at: GONE,
+      ...(phase === 'merged-awaiting-verification' ? { merge_commit: MC } : {}), ...extra });
+    const slot = (state, { at = SLOT_AT, head = PHEAD } = {}) => {
+      const d = H.emptyDoc();
+      d.items[id] = { name: 'ghcr.io/fixture/leaf', from: '1.2.3', to: '1.2.4', type: 'patch', pr: PR, pilot: { ks: 'fixture/leaf', workload: { ns: 'fixture', name: 'leaf', uid: 'fixture-uid' }, app: { name: 'leaf', key: 'internal_leaf', sample_at: Date.parse(at) - 30e3 }, pr: PR, head,
+        image: { repo: 'ghcr.io/fixture/leaf', from: { tag: '1.2.3', digest: `sha256:${'b'.repeat(64)}` }, to: { tag: '1.2.4', digest: `sha256:${'c'.repeat(64)}` } } } };
+      d.meta.pilot = { pr: PR, head, item: id, file: 'kubernetes/main/apps/fixture/leaf/app/helmrelease.yaml', at, deadline: '2026-11-11T10:09:00.000Z', state, ...(state === 'merged' ? { sha: MC } : {}) };
+      return d;
+    };
+    const anchored = state => { const d = H.emptyDoc(); d.items[id] = { name: 'ghcr.io/fixture/leaf', from: '1.2.3', to: '1.2.4', pr: PR, base: { state, at: SLOT_AT, seen: SLOT_AT, attempts: 1, by: 'lane', pr: PR, rollback: { pr: PR, sha: MC, at: SLOT_AT } } }; return d; };
+    const marker = { metadata: { name: 'upgrade-ledger-marker', resourceVersion: '6' }, data: H.markerManifest({ schema: H.MARKER_SCHEMA, created_at: SLOT_AT, backfilled_at: SLOT_AT }).data };
+    const saved = doc => [marker, { metadata: { name: 'upgrade-ledger', resourceVersion: '5' }, data: H.renderData(doc) }];
+    // the CLI too, in one phase: a process of its own for each case is slow
+    const both = (w, runner = run) => {
+      world(w);
+      const merge = M.handRun({ pr: 3915, head: HEAD, merge: true }, { rules, run: runner, env, now: NOW, H }), made = calls();
+      return { check: runner === run && w.lock.data.phase === 'merging' ? cli(CHECK, w) : null, merge, merges: made.filter(c => c.cmd === 'gh' && c.argv[1] === 'merge').length, writes: made.filter(c => !L.isReadOnlyCommand(c.cmd, c.argv) && c.argv[1] !== 'merge').length,
+        ledger: made.filter(c => c.argv.includes('metadata.name=upgrade-ledger')).length };
+    };
+    const refusedFor = (r, why) => r.merge.verdict === 'refused' && r.merges === 0 && r.writes === 0 && r.merge.refusals.length === 1 && r.merge.refusals[0].startsWith(M.LOCK_UNPROVED) && why.test(r.merge.refusals[0]) &&
+      (!r.check || (r.check.status === 1 && r.check.writes.length === 0 && r.check.stdout.includes(`refused: ${M.LOCK_UNPROVED}`) && why.test(r.check.stdout)));
+    const goesOn = r => r.merge.verdict === 'merged' && r.merges === 1 && r.writes === 0 && (!r.check || (r.check.status === 0 && r.check.writes.length === 0));
+    const told = r => JSON.stringify({ refusals: r.merge.refusals, merges: r.merges, check: r.check?.stdout, err: r.check?.stderr });
+    // the lane's answer for the same lock and history: does its take go through?
+    const laneTakes = w => { world(w); return M.takeLock({ holder: 'upgrade-night/test/1', purpose: 'p', mode: 'live', now: NOW, leaseSeconds: 600, run, env, priorMergeKnown: H.priorMergeKnown?.(H.readReplay(run), rules) }).taken; };
+    const NO_PROOF = /\(#60123, phase [a-z-]+, holder upgrade-night\/x\/9\): the history holds no proof of that merge\. Do not merge\. Read #60123 on GitHub, let the lane's next live tick record the outcome, then run this again/;
+    const UNREAD = /: the history could not be read\. Do not merge\. Run this again once ConfigMaps upgrade-ledger and upgrade-ledger-marker can be read/;
+    for (const [phase, proofs, not] of [
+      ['merging', [['a slot that proves no merge', slot('no-merge')], ['a slot that proves the merge', slot('merged')]], []],
+      ['merge-unknown', [['a slot that proves no merge', slot('no-merge')], ['a slot that proves the merge', slot('merged')]], []],
+      ['merged-awaiting-verification', [['a slot that proves the merge', slot('merged')], ['the verified merge', anchored('done')], ['the reverted merge', anchored('reverted')]], [['a slot that proves no merge', slot('no-merge')], ['a merge still not verified, without its slot', anchored('merged_unverified')]]],
+    ]) {
+      const lock = lockIn(phase);
+      for (const [name, doc] of proofs) {
+        const w = { lock, cms: saved(doc) }, r = both(w);
+        ok(goesOn(r) && r.ledger === 1 && laneTakes(w), `OP1575: phase ${phase}, ${name}: the hand run goes on, as the lane does`, told(r));
+      }
+      for (const [name, doc] of [['an empty history', H.emptyDoc()], ['a slot nobody resolved', slot('reserved')], ['the slot of another attempt', slot('merged', { at: '2026-11-11T10:00:00.000Z' })], ['the slot of another head', slot('merged', { head: '2'.repeat(40) })], ...not]) {
+        const w = { lock, cms: saved(doc) }, r = both(w);
+        ok(refusedFor(r, NO_PROOF) && !laneTakes(w), `OP1575: phase ${phase}, ${name}: the hand run refuses, as the lane does, and says what to do next`, told(r));
+      }
+      const broken = { metadata: { name: 'upgrade-ledger', resourceVersion: '5' }, data: { events: '', items: '{}', meta: 'not json' } };
+      for (const [name, w, runner] of [['a history that does not parse', { lock, cms: [marker, broken] }], ['a history that was lost (the marker alone)', { lock, cms: [marker] }],
+        ['a history whose read fails', { lock, cms: saved(slot('merged')) }, (cmd, argv, o) => { if (argv.includes('metadata.name=upgrade-ledger')) throw new Error('Error from server (Forbidden)'); return run(cmd, argv, o); }]]) {
+        const r = both(w, runner);
+        ok(refusedFor(r, UNREAD), `OP1575: phase ${phase}, ${name}: the hand run refuses and says that it could not read it`, told(r));
+      }
+    }
+    // no history module at all (a broken checkout): nothing is proved
+    world({ lock: lockIn('merging'), cms: saved(slot('merged')) });
+    const alone = M.handRun({ pr: 3915, head: HEAD, merge: true }, { rules, run, env, now: NOW });
+    ok(alone.verdict === 'refused' && has(alone.refusals, UNREAD), 'OP1575: without the history module the hand run refuses that lock', JSON.stringify(alone.refusals));
+    // the locks that never came to a live merge need no proof, and the history is not read for them
+    for (const [name, lock] of [['a live lock in phase taken', lockIn('taken')], ['a dry-run lock in phase merging', lockIn('merging', { mode: 'dryrun' })]]) {
+      const r = both({ lock });
+      ok(goesOn(r) && r.ledger === 0, `OP1575: ${name}, expired: the hand run goes on without reading the history`, told(r));
+    }
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

@@ -47,6 +47,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fillHistory } from './fixtures/full-history.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -628,7 +629,8 @@ const cmd = path.basename(process.argv[1]); const argv = process.argv.slice(2);
 let stdin = ''; try { if ((cmd === 'kubectl' && ['apply', 'create', 'replace'].includes(argv[0])) || (cmd === 'gh' && argv[0] === 'api' && argv[1] === '--method')) stdin = fs.readFileSync(0, 'utf8'); } catch {}
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ cmd, argv, stdin }) + '\\n');
 const w = JSON.parse(fs.readFileSync(process.env.STUB_WORLD, 'utf8'));
-const out = o => { process.stdout.write(typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
+// written in full before the exit: a history at its limit is larger than a pipe holds (OP1575)
+const out = o => { fs.writeFileSync(1, typeof o === 'string' ? o : JSON.stringify(o)); process.exit(0); };
 const fail = (m = 'Error from server (Forbidden)') => { process.stderr.write(m); process.exit(1); };
 const LOCKF = process.env.STUB_LOCK, MERGED = process.env.STUB_MERGED;
 const ACTF = LOCKF + '.activity';
@@ -2010,6 +2012,24 @@ process.exit(0);
       'OP1245 the same PR and SHA on an unrelated reservation cannot release the expired lock');
     const unknownLocal = await tick({ ...mismatched, historySeed: provedDoc }, DRY, []);
     ok(mismatched.lock.data.phase === 'merge-unknown' && refusedLocally(unknownLocal), 'OP1558: a local run refuses an expired lock in phase merge-unknown when history has no proof for it', JSON.stringify(said(unknownLocal)));
+  }
+
+  // OP1575: the history of a full lane is at its limit after every night. The live pilot must
+  // still be able to reserve its slot in it, and keep every proof through the trim that follows.
+  {
+    const { max_bytes: max, reserve_bytes: reserve = 0 } = rules.night.history, since = '2026-08-20T06:00:00Z'; // ends before this tick
+    const seed = pilotWorld().historySeed, [pilotItem] = Object.keys(seed.items);
+    const bytesNow = () => History.sizeOf(JSON.parse(readFileSync(historyFile, 'utf8')));
+    const ledgerWrites = r => r.writes.filter(x => x.argv.includes('--field-manager=upgrade-night-history')).map(x => JSON.parse(x.stdin)).map(m => ({ bytes: History.sizeOf(m), slot: JSON.parse(m.data.meta).pilot?.state ?? null }));
+    const full = await tick({ ...pilotWorld(), historySeed: fillHistory(History, seed, max, since) }, PILOT_LIVE);
+    const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc, w = ledgerWrites(full);
+    ok(full.status === 0 && full.merges.length === 1 && full.summary.merge_step?.verdict === 'merged' && w[0]?.slot === 'reserved' && w[0].bytes > max && w[0].bytes <= max + reserve,
+      'OP1575: a live tick whose history is at its limit reserves the slot and merges', JSON.stringify({ exit: full.status, v: full.summary.merge_step?.verdict, why: full.summary.merge_step?.lane_refusals, w }));
+    ok(w.at(-1)?.slot === 'merged' && bytesNow() <= max && doc.meta.pilot?.state === 'merged' && doc.items[pilotItem]?.pilot?.pr === PILOT_PR && History.replay(doc).items.get(pilotItem)?.item.rollback?.sha === 'f'.repeat(40) && doc.meta.rotation?.dropped > 0,
+      'OP1575: the same tick trims the history back under max_bytes and keeps the slot, its proof and the merge', JSON.stringify({ w, now: bytesNow(), rotation: doc.meta.rotation }));
+    const none = await tick({ ...pilotWorld(), historySeed: fillHistory(History, seed, max + reserve - 100, since) }, PILOT_LIVE);
+    ok(none.status === 0 && none.merges.length === 0 && /the pilot proof cannot be recorded in history/.test((none.summary.merge_step?.lane_refusals || []).join()) && bytesNow() <= max && !/pilot/.test(readFileSync(historyFile, 'utf8')),
+      'OP1575: with the reserve used up as well the live tick refuses, reserves nothing, and trims', JSON.stringify({ why: none.summary.merge_step?.lane_refusals, now: bytesNow() }));
   }
 
   // ── the independent review of PR 4827: each guard has a test that fails without it ──

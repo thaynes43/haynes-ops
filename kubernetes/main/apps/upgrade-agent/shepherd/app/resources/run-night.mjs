@@ -660,24 +660,6 @@ const strictCheckRefusal = (rec, facts, now, rules) => {
 const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
   packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
 
-// Whether history proves the outcome of the expired live lock `old` (night-merge.mjs takeLock).
-// Live hands this to its merge step; the dry-run shadow asks it of a lock the rehearsal left.
-const priorMergeKnown = (snapshot, H, rules) => old => {
-  const slot = H.pilotSlot(snapshot?.saved.doc).slot;
-  // Legacy locks wrote 'merging' before reserving the slot. The slot must
-  // still fall in that lock's preflight interval to prove its outcome.
-  const start = Date.parse(old.merge_started_at);
-  const reserved = Date.parse(slot?.at);
-  const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
-  const sameAttempt = old.pilot_reservation_at === undefined
-    ? reserved >= start && reserved - start <= bound
-    : slot?.at === old.pilot_reservation_at;
-  return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
-      (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
-    [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
-      item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
-};
-
 async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
   const blockers = [];
   const add = why => { if (why) blockers.push(why); };
@@ -709,7 +691,7 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
   const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
   const guard = {
     pin: { pr, head }, fresh,
-    priorMergeKnown: priorMergeKnown(snapshot, H, rules),
+    priorMergeKnown: H.priorMergeKnown(snapshot, rules),
     recheck(reservation) {
       const ctl = pilotControllerRefusal(run, rules);
       if (ctl) return ctl;
@@ -847,7 +829,7 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
   // so ask as live does, with the proof from history. null: live would take the lock over.
   const expiredLockWhy = () => {
     const read = M.readNamedConfigMap(M.LOCK.name, timed), lock = M.lockStatus(read, now);
-    return lock.why ?? (lock.state === 'expired' && M.lockUnproved(read.cm.data, H && priorMergeKnown(snapshot, H, rules)) ? M.LOCK_UNPROVED : null);
+    return lock.why ?? (lock.state === 'expired' && M.lockUnproved(read.cm.data, H?.priorMergeKnown(snapshot, rules)) ? M.LOCK_UNPROVED : null);
   };
   const lane = { tick: [], activation: [], not_checked: [...NOT_CHECKED], deep_checked: 0, unchecked: [], omitted: 0, error: null };
   const tickWhy = why => { if (why && !lane.tick.includes(cut(why))) lane.tick.push(cut(why)); };
