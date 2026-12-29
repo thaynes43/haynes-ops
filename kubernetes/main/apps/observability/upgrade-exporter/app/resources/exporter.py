@@ -66,7 +66,7 @@ PRACTICE_RESULTS = {"verified": "verified", "failed": "failed", "given-up": "giv
 HELP = {
     "upgrade_items": "Updates that are not finished, by who acts next (lane), kind of update (source) and state.",
     "upgrade_item_age_days": "Days since the lane first saw the pull request of the oldest update in this group. The record starts on 2026-11-14, so this is at least the real age. No series for an empty group.",
-    "upgrade_items_by_age": "The same updates as upgrade_items, by days since the lane first saw the pull request and by size of the version step.",
+    "upgrade_items_by_age": "The updates of upgrade_items with a known date, by days since the lane first saw the pull request and by size of the version step.",
     "upgrade_attempts_recent": "Merges in the last 7 or 30 days, by who merged (lane) and what the lane's check of the merge said (result). Not a counter: old entries leave the ledger.",
     "upgrade_lane_live": "1 when the night lane may merge, 0 in dry run.",
     "upgrade_renovate_pending_approval": "Updates that Renovate holds back until someone ticks its dashboard issue. They have no pull request and are not in upgrade_items.",
@@ -152,7 +152,8 @@ def parse_ledger(data):
             attempt["at"], attempt["result"] = at, "waiting" if attempt["by"] == "lane" else None
         attempt["result"] = EVENT_RESULTS.get(event["type"], attempt["result"])
     for key, item in items.items():
-        item["seen"] = min(first_seen[key], first_seen.get(item["pr"], first_seen[key]))
+        # None when the lane listed the item but its first event was refused.
+        item["seen"] = min((first_seen[one] for one in (key, item["pr"]) if one in first_seen), default=None)
     return {"items": items, "oldest": min(times), "newest": max(times),
             "rotated": meta.get("rotation") is not None}
 
@@ -178,9 +179,11 @@ def item_metrics(ledger, now):
         if not unfinished(item):
             continue
         group = (known(item["lane"] or "unknown", *LANES, *MORE_LANES), known(key.split(":")[0], *SOURCES, *MORE_SOURCES),
-                 known(item["state"], *WAITING, *IN_FLIGHT))
-        days = max(0, now - item["seen"]) / DAY
+                 known(item["state"] or "unknown", *WAITING, *IN_FLIGHT))
         count[group] += 1
+        if item["seen"] is None:
+            continue
+        days = max(0, now - item["seen"]) / DAY
         ages[next(name for name, limit in AGES if days < limit), item["size"]] += 1
         oldest[group] = max(days, oldest.get(group, 0))
     for (lane, source, state), value in sorted(count.items()):

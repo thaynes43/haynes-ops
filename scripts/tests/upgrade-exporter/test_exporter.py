@@ -171,9 +171,6 @@ class Unreadable(unittest.TestCase):
     def test_unknown_mode(self):
         self.no_state({**recorded(X.LANE_STATE), "mode": "paused"})
 
-    def test_an_item_that_no_event_mentions(self):
-        self.no_ledger(with_events())
-
     def test_no_morning_message_leaves_out_one_number(self):
         data = recorded(X.LANE_STATE)
         del data["morning"]
@@ -224,6 +221,15 @@ class Later(unittest.TestCase):
         self.assertEqual(found["upgrade_item_age_days", "A-night", "platform", "needed"], 20)
         for age, more in (("under 1 week", 1), ("1 to 4 weeks", 1), ("over 4 weeks", 0)):
             self.assertEqual(found["upgrade_items_by_age", age, "minor"] - before["upgrade_items_by_age", age, "minor"], more, age)
+
+    def test_an_update_whose_first_event_was_refused(self):
+        """The lane can list an item and still refuse its event. It counts, with nothing known about it."""
+        found = samples(ledger=with_events())
+        self.assertEqual(found["upgrade_source_readable", X.LEDGER], 1)
+        self.assertEqual(found["upgrade_items", "unknown", "renovate-pr", "unknown"], 1)
+        self.assertEqual(sum(of(found, "upgrade_items").values()), 9)
+        self.assertEqual(sum(of(found, "upgrade_items_by_age").values()), 8)
+        self.assertNotIn(("upgrade_item_age_days", "unknown", "renovate-pr", "unknown"), found)
 
     def test_a_merge_of_the_night_lane(self):
         merged = [event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),
