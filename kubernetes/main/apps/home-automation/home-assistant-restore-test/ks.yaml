@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/fluxcd-community/flux2-schemas/main/kustomization-kustomize-v1.json
+# TEMPORARY (OP560): proves that the VolSync backup of the home-assistant volume can be
+# restored. It lives for about an hour and a second PR removes it. Nothing depends on it.
+#   - wait: false. The claim stays Pending until the restore is done, and a Kustomization
+#     that waits for it would be NotReady meanwhile (FluxReconciliationFailure pages).
+#   - prune: true, and no prune-disabled annotation on any object here: removing this
+#     Kustomization must remove the restored copy.
+#   - It must not be suspended when it is removed: Flux does not prune a suspended one.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app home-assistant-restore-test
+  namespace: home-automation
+spec:
+  targetNamespace: home-automation
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  path: ./kubernetes/main/apps/home-automation/home-assistant-restore-test/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: false
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
