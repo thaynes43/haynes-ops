@@ -660,6 +660,24 @@ const strictCheckRefusal = (rec, facts, now, rules) => {
 const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
   packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
 
+// Whether history proves the outcome of the expired live lock `old` (night-merge.mjs takeLock).
+// Live hands this to its merge step; the dry-run shadow asks it of a lock the rehearsal left.
+const priorMergeKnown = (snapshot, H, rules) => old => {
+  const slot = H.pilotSlot(snapshot?.saved.doc).slot;
+  // Legacy locks wrote 'merging' before reserving the slot. The slot must
+  // still fall in that lock's preflight interval to prove its outcome.
+  const start = Date.parse(old.merge_started_at);
+  const reserved = Date.parse(slot?.at);
+  const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
+  const sameAttempt = old.pilot_reservation_at === undefined
+    ? reserved >= start && reserved - start <= bound
+    : slot?.at === old.pilot_reservation_at;
+  return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
+      (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
+    [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
+      item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
+};
+
 async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
   const blockers = [];
   const add = why => { if (why) blockers.push(why); };
@@ -691,21 +709,7 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
   const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
   const guard = {
     pin: { pr, head }, fresh,
-    priorMergeKnown(old) {
-      const slot = H.pilotSlot(snapshot?.saved.doc).slot;
-      // Legacy locks wrote 'merging' before reserving the slot. The slot must
-      // still fall in that lock's preflight interval to prove its outcome.
-      const start = Date.parse(old.merge_started_at);
-      const reserved = Date.parse(slot?.at);
-      const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
-      const sameAttempt = old.pilot_reservation_at === undefined
-        ? reserved >= start && reserved - start <= bound
-        : slot?.at === old.pilot_reservation_at;
-      return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
-          (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
-        [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
-          item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
-    },
+    priorMergeKnown: priorMergeKnown(snapshot, H, rules),
     recheck(reservation) {
       const ctl = pilotControllerRefusal(run, rules);
       if (ctl) return ctl;
@@ -754,24 +758,46 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
 // Which open lane-A PRs the live pilot would accept, read-only. It calls the rule
 // functions of assessPilot in its order, each PR pinned to its own head:
 // pilotRecordRefusal, the PR's gates, strictCheckRefusal, the image pin and its hold,
-// pilotLeaf, the Gatus witness and the revert destination. It keeps no copy of a rule.
+// pilotLeaf, the Gatus witness and the revert destination. A PR that passes them gets what
+// live's merge step reads next: evaluate() and the settle gate (night-merge.mjs), from the
+// tick's own rehearsal when that was of this PR. It keeps no copy of a rule. A PR that has a
+// blocker gets no further check, so refused PRs do not use up the runtime checks.
 // What belongs to the lane, not the PR, is listed once: `tick` (the merge window, the night
-// CronJob, the history slot, the verifier, a pause or rollback stop) and `activation` (what an
-// activation PR sets: live mode, an explicit pin, the class allowlist, verdict and claim
-// writes). The rollback claim (night-claim.mjs pilotClaimRefusal, which runs the coordination
-// library) is not checked here; `not_checked`, would_merge.reason and the evidence line say so.
+// CronJob, the history slot, the verifier, a pause or rollback stop, and what the rehearsal
+// found: a change lock it could not take, a shepherd Job that can merge) and `activation`
+// (what an activation PR sets: live mode, an explicit pin, the class allowlist, verdict and
+// claim writes). NOT_CHECKED is the rest: the rollback claim (night-claim.mjs
+// pilotClaimRefusal; live runs the coordination library for it before the merge step), and what
+// live does once it holds the lock (it writes the history slot and the merging phase, repeats
+// its reads between those writes, and calls GitHub). would_merge.reason and the evidence line
+// say so.
 // Every read goes through the run it is handed (the tick's read-only runner) or getJson, and
-// each gets at most the time left of the shadow's budget: the night CronJob, the head commit,
-// the chart source, a namespace the tick has not read yet, Gatus and the revert destination.
+// each gets at most the time left of the shadow's budget. So does the pause evaluate() makes
+// while GitHub computes a PR's mergeability.
 // It is handed no write function. A failure in one PR becomes that PR's blocker. The tick
 // catches a failure of the whole and records it; it never fails or holds the tick.
 export const SHADOW_LIMITS = Object.freeze({ max_prs: 50, max_deep: 5, budget_ms: 30e3, chars: 200 });
 const SHADOW_READ_MS = 15e3; // the most one read may take; less when less of the budget is left
-const SHADOW_OUT_OF_TIME = 'not checked: the shadow time budget is used this tick';
-const CLAIM_NOT_CHECKED = 'the rollback claim was not checked';
+const UNCHECKED = 'not checked: ';
+const SHADOW_OUT_OF_TIME = `${UNCHECKED}the shadow time budget is used this tick`;
+export const NOT_CHECKED = Object.freeze(['the rollback claim', 'what live writes and reads again once it holds the change lock']);
 const windowGate = b => typeof b === 'string' && b.startsWith('outside the merge window (');
+const LOCK_UNPROVED = 'the expired live change lock still needs a proved outcome from history';
+// What the dry-run rehearsal of the merge step found that holds the tick, not one PR, in the
+// step's own words: a lock it could not take (or a pause it read before the take) and a Job
+// that can merge (F4). Then the two limits live applies to the clock before the call: `at` is
+// when the step ended, and live gets there no earlier.
+export function stepConditions({ step, at, startedAt, windowOpen, rules }) {
+  const { lock, shepherd_jobs: jobs } = step, out = [];
+  if (lock.outcome === 'not-taken' || !['absent', 'free', 'expired'].includes(lock.before?.state)) out.push(lock.why);
+  if (jobs && (!jobs.readable || jobs.active.length)) out.push(`F4 ${jobs.why}`);
+  const win = windowOpen(at), age = Math.round((at - startedAt) / 1000), max = M.lockConfig(rules).max_gate_age_seconds;
+  if (!win.open && windowOpen(startedAt).open) out.push(`the merge window closed during the tick (now ${win.local})`);
+  if (age > max) out.push(`the tick's gates were ${age}s old when the merge step ended, over ${max}s`);
+  return out;
+}
 export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V, H, C, rules, run, clock, token, write, liveClasses, verifier, factsByPr,
-  holdRules, stop = null, getJson = httpGetJson, prom = PROM, repo = REPO, limits = SHADOW_LIMITS, spent = (t0 => () => performance.now() - t0)(performance.now()) }) {
+  holdRules, stop = null, step = null, startedAt = null, windowOpen = null, rereadPause = M.sleepSync, getJson = httpGetJson, prom = PROM, repo = REPO, limits = SHADOW_LIMITS, spent = (t0 => () => performance.now() - t0)(performance.now()) }) {
   const cut = t => (t == null ? null : String(t).slice(0, limits.chars));
   const now = clock();
   // Whole milliseconds: a time limit with a fraction is refused by Node, and 0 means no limit
@@ -794,13 +820,33 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
   const kgetTimed = kgetBy(timed);
   const nsRead = new Map();
   const nsWithin = ns => { if (!nsRead.has(ns)) nsRead.set(ns, nsFacts(ns, kgetTimed)); return nsRead.get(ns); };
-  const lane = { tick: [], activation: [], not_checked: [`${CLAIM_NOT_CHECKED} (night-claim.mjs pilotClaimRefusal; live checks it last)`], deep_checked: 0, capped: [], omitted: 0, error: null };
+  // evaluate() waits for GitHub at most 14 s in all; it does so only when the wait fits.
+  const wait = ms => {
+    if (left() <= ms) { late = true; throw new Error(SHADOW_OUT_OF_TIME); }
+    rereadPause(ms);
+  };
+  // The half of live's merge step that reads the PR: { refusals, settle }.
+  let settleFacts = null; // read once, for every PR the rehearsal was not of
+  const mergeReads = rec => {
+    const v = step?.verdict;
+    if (v?.pr === rec.pr && v.head === rec.head && 'facts' in v) return { refusals: v.pr_refusals.filter(b => b !== step.lock.why), settle: step.settle };
+    return { refusals: M.evaluate({ repo, pr: rec.pr, head: rec.head, rules, now: clock(), run: timed, rereadPause: wait }).refusals,
+      settle: M.settleCheck({ rules, scope: scopes?.get(rec.pr), facts: settleFacts ??= M.readSettleFacts(repo, rules, timed) }) };
+  };
+  // The rehearsal has no proof of what an expired live lock did, so it leaves one that live
+  // would take over when history has the proof.
+  const lockProved = () => {
+    const old = M.readNamedConfigMap(M.LOCK.name, timed)?.cm?.data;
+    return !!old && !!H && priorMergeKnown(snapshot, H, rules)(old);
+  };
+  const lane = { tick: [], activation: [], not_checked: [...NOT_CHECKED], deep_checked: 0, unchecked: [], omitted: 0, error: null };
   const tickWhy = why => { if (why && !lane.tick.includes(cut(why))) lane.tick.push(cut(why)); };
   if (stop) tickWhy(stop);
   if (lanes.length) {
     try { tickWhy(pilotControllerRefusal(timed, rules)); } catch (e) { tickWhy(`unreadable: the night CronJob (${scrubEvidence(M.publicDetail(e?.message), 120)})`); }
     tickWhy(H ? H.pilotHistoryRefusal(snapshot, now, rules) : 'ordinary upgrade held: durable history is unreadable or incomplete');
     tickWhy(pilotVerifierRefusal({ rules, V, verifier }));
+    for (const why of step ? stepConditions({ step, at: now, startedAt, windowOpen, rules }) : []) if (why !== LOCK_UNPROVED || !lockProved()) tickWhy(why);
   }
   lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR and UPGRADE_NIGHT_PILOT_HEAD are required');
   if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) lane.activation.push('live selection requires the stateless-leaf class alone');
@@ -822,7 +868,8 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
         for (const b of rec.gates?.blockers || []) if (windowGate(b)) tickWhy(b); else add(b);
         add(strictCheckRefusal(rec, factsByPr?.get(rec.pr), now, rules));
         if (!holdRules) add('unreadable: .renovate/holds.json5');
-        if (lane.deep_checked >= limits.max_deep) { add(`not checked: at most ${limits.max_deep} PRs get the runtime check per tick`); lane.capped.push(rec.pr); }
+        if (blockers.length) { /* refused already: no runtime check */ }
+        else if (lane.deep_checked >= limits.max_deep) add(`${UNCHECKED}at most ${limits.max_deep} PRs get the runtime check per tick`);
         else if (left() < 1) add(SHADOW_OUT_OF_TIME);
         else {
           lane.deep_checked++;
@@ -845,19 +892,23 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
             }
           }
           if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
+          if (!blockers.length && !late) {
+            const { refusals, settle } = mergeReads(rec);
+            for (const b of [...refusals, ...settle.blockers.map(b => `settle gate: ${b}`)]) add(b);
+          }
         }
       }
     } catch (e) {
       add(`the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`);
     }
     if (late) blockers.push(SHADOW_OUT_OF_TIME);
+    if (blockers[0]?.startsWith(UNCHECKED)) lane.unchecked.push(entry.pr);
     entry.qualifies = blockers.length === 0;
     entry.first_blocker = cut(blockers[0] ?? null);
     entry.blockers = blockers.length;
     prs.push(entry);
   }
   lane.omitted = Math.max(0, lanes.length - limits.max_prs);
-  lane.capped = lane.capped.slice(0, 20);
   return { prs, lane };
 }
 // What the tick calls: never rejects. A failure of the whole shadow is its answer.
@@ -902,7 +953,7 @@ export function githubWritesByKind(parts = {}) {
 }
 export function tickEvidence(summary, extra = {}) {
   try {
-    const s = summary || {}, v = s.verify || {}, h = s.history || {}, o = s.owed_work || {}, ms = s.merge_step || {};
+    const s = summary || {}, v = s.verify || {}, h = s.history || {}, o = s.owed_work || {}, ms = s.merge_step || {}, ps = s.pilot_shadow, sl = s.pilot_shadow_lane;
     const by = githubWritesByKind(s.github_writes_by_kind);
     const line = {
       schema: TICK_SCHEMA, at: scrubEvidence(s.at, 40), mode: scrubEvidence(s.mode, 10),
@@ -911,14 +962,15 @@ export function tickEvidence(summary, extra = {}) {
       ...('would_merge_broad' in s ? { would_merge_broad: evPr(s.would_merge_broad) } : {}),
       why_none: scrubEvidence(s.why_none),
       merge_step: { pr: evPr(ms), verdict: scrubEvidence(ms.verdict, 24), chosen: typeof ms.chosen === 'boolean' ? ms.chosen : null,
-        merge_call: scrubEvidence(ms.merge_call, 40), why: scrubEvidence(ms.why) },
+        merge_call: scrubEvidence(ms.merge_call, 40), why: scrubEvidence(ms.why), pr_refusal: scrubEvidence(ms.pr_refusals?.[0]), lane_refusal: scrubEvidence(ms.lane_refusals?.[0]) },
       owed_work: { paused: o.paused === true, control: scrubEvidence(o.control, 16), outstanding: evLen(o.outstanding),
         revert: scrubEvidence(o.revert?.outcome ?? s.revert?.outcome ?? null) },
       activity: s.activity ? { action: scrubEvidence(s.activity.action, 16), pr: evPr(s.activity) } : null,
       pilot_first_blocker: scrubEvidence(s.pilot?.blockers?.[0] ?? null),
-      ...(Array.isArray(s.pilot_shadow) || s.pilot_shadow_lane ? { pilot_shadow: {
-        checked: evLen(s.pilot_shadow), qualifying: evPrs((s.pilot_shadow || []).filter(x => x?.qualifies === true)),
-        first_lane_blocker: scrubEvidence(s.pilot_shadow_lane?.tick?.[0] ?? null), not_checked: scrubEvidence(s.pilot_shadow_lane?.not_checked?.[0] ?? null), error: scrubEvidence(s.pilot_shadow_lane?.error ?? null) } } : {}),
+      ...(Array.isArray(ps) || sl ? { pilot_shadow: {
+        checked: Array.isArray(ps) ? ps.length - (evLen(sl?.unchecked) ?? 0) : null, unchecked: Array.isArray(sl?.unchecked) ? sl.unchecked.length + (sl.omitted || 0) : null,
+        qualifying: evPrs((ps || []).filter(x => x?.qualifies === true)),
+        first_lane_blocker: scrubEvidence(sl?.tick?.[0]), not_checked: scrubEvidence(sl?.not_checked?.join('; ')), error: scrubEvidence(sl?.error) } } : {}),
       verifier: v.error ? { error: scrubEvidence(v.error) } : {
         candidates: Number.isSafeInteger(v.candidates) ? v.candidates : null, evaluated: evLen(v.evaluated),
         verified: evLen(v.verdicts?.verified), failed: evLen(v.verdicts?.failed), not_yet: evLen(v.verdicts?.['not-yet']),
@@ -1448,8 +1500,9 @@ async function tick() {
   // OP1544: in dry-run, which lane-A PRs the live pilot rule would accept (read-only, bounded;
   // summary.pilot_shadow). It runs after the merge step, so it cannot age the step's gates or
   // hold the lock. Live mode does not run it. Its failure is recorded, never raised.
-  const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes, scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts: (ns, get) => nsCache.get(ns) ?? readNs(ns, get), snapshot, V, H, C, rules, run, clock, token,
-    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, factsByPr, holdRules, stop: noSelection ?? null }) : null;
+  const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes: [...lanes].sort(order), scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts: (ns, get) => nsCache.get(ns) ?? readNs(ns, get), snapshot, V, H, C, rules, run, clock, token,
+    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, factsByPr, holdRules, stop: noSelection ?? null,
+    step, startedAt: now, windowOpen }) : null;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
@@ -1478,9 +1531,11 @@ async function tick() {
     summary.would_merge_broad = summary.would_merge;
     summary.why_none_broad = summary.why_none;
     summary.would_merge = livePick ? { pr: livePick.pr, head: livePick.head, class: livePick.class, live_class: M.PILOT_CLASS,
-      reason: `DRY-RUN: the live rule would accept it once pinned and switched on; ${CLAIM_NOT_CHECKED}; nothing was merged` } : null;
+      reason: `DRY-RUN: the live rule would accept it once pinned and switched on; not checked: ${NOT_CHECKED.join('; ')}; nothing was merged` } : null;
+    const unchecked = (shadow?.lane?.unchecked?.length ?? 0) + (shadow?.lane?.omitted ?? 0);
     summary.why_none = livePick ? null : noSelection ?? (shadow?.lane?.error ? 'the pilot shadow did not finish (see pilot_shadow_lane.error)'
-      : shadow?.lane?.tick?.[0] ?? (lanes.length ? 'no lane-A PR passes the live pilot rule (see pilot_shadow)' : 'no lane-A candidate'));
+      : shadow?.lane?.tick?.[0] ?? (!lanes.length ? 'no lane-A candidate'
+        : unchecked ? `no lane-A PR that was checked passes the live rule; ${unchecked} of ${lanes.length} not checked this tick (see pilot_shadow_lane.unchecked)` : 'no lane-A PR passes the live rule (see pilot_shadow)'));
     summary.pilot_shadow = shadow?.prs ?? null;
     summary.pilot_shadow_lane = shadow?.lane ?? null;
   }

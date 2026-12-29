@@ -485,6 +485,8 @@ ok(threw, 'runReadOnly throws before running a refused command');
   'OP1544: the evidence line is one JSON object with mode, window, would-merge, merge step, owed work, verifier counts, history and writes', line);
   ok(!leak.test(line) && /\[redacted\]/.test(line) && /\[url\]/.test(line) && /\[address\]/.test(line), 'OP1544: the evidence line carries no token, header, URL or address', line);
   ok(typeof j?.pilot_first_blocker === 'string' && typeof j.why_none === 'string' && [...j.pilot_first_blocker].length <= 160 && [...j.why_none].length <= 160, 'OP1544: each string in the line is cut to 160 characters');
+  const refused = JSON.parse(N.tickEvidence({ mode: 'live', merge_step: { pr: 7, verdict: 'refused', pr_refusals: ['merge state BLOCKED', 'second'], lane_refusals: ['F4 a Job that can merge is running', 'second'] } })).merge_step;
+  ok(refused.pr_refusal === 'merge state BLOCKED' && refused.lane_refusal === 'F4 a Job that can merge is running' && j.merge_step.pr_refusal === null && j.merge_step.lane_refusal === null, 'OP1544: a merge step that refuses gives its first reason of each kind in the line', JSON.stringify(refused));
   ok(JSON.stringify(j.github_writes_by_kind) === '{"records":2,"retries":1,"mirrors":0,"rollback":0}' &&
     Object.values(j.github_writes_by_kind).reduce((a, b) => a + b, 0) === j.github_writes, 'OP1544: the writes by kind add up to the total');
   ok(JSON.stringify(N.githubWritesByKind({ records: -1, retries: 1.5, mirrors: '2', rollback: 3, merge: 9 })) === '{"records":0,"retries":0,"mirrors":0,"rollback":3}',
@@ -1618,9 +1620,9 @@ process.exit(0);
     ok(q.evidence[0]?.would_merge === PILOT_PR && q.evidence[0].would_merge_broad === PILOT_PR && JSON.stringify(q.evidence[0].pilot_shadow?.qualifying) === `[${PILOT_PR}]` &&
       /would merge this tick \(live rule\): #60123 \(cluster-change\); broad class comparison: #60123/.test(q.stdout) && /upgrade-night dryrun: pilot shadow: 1 lane-A PR\(s\); qualifying #60123; lane: open/.test(q.stderr),
     'OP1544: the evidence line, stdout and the log say the same', JSON.stringify(q.evidence[0]?.pilot_shadow));
-    ok(/; the rollback claim was not checked; nothing was merged$/.test(q.summary.would_merge?.reason || '') && /^the rollback claim was not checked \(/.test(q.evidence[0]?.pilot_shadow?.not_checked || '') &&
-      q.evidence[0].pilot_shadow.not_checked === q.summary.pilot_shadow_lane?.not_checked?.[0],
-    'OP1544: would_merge.reason and the evidence line say that the rollback claim was not checked', JSON.stringify({ why: q.summary.would_merge?.reason, line: q.evidence[0]?.pilot_shadow }));
+    const open = 'the rollback claim; what live writes and reads again once it holds the change lock';
+    ok(q.summary.would_merge?.reason?.endsWith(`; not checked: ${open}; nothing was merged`) && q.evidence[0]?.pilot_shadow?.not_checked === open && q.summary.pilot_shadow_lane?.not_checked?.join('; ') === open,
+      'OP1544: would_merge.reason, the evidence line and the state name the same two things a dry run cannot check', JSON.stringify({ why: q.summary.would_merge?.reason, line: q.evidence[0]?.pilot_shadow }));
     const qm = morningOf(q);
     ok(qm?.facts?.pilot_shadow?.some(x => x.pr === PILOT_PR && x.qualifies === true && x.qualified_head === PILOT_HEAD), 'OP1544: the morning facts carry the shadow\'s answer', JSON.stringify(qm?.facts?.pilot_shadow));
     // each refusal, through the tick: the PR's first blocker, and no would_merge under the live rule
@@ -1675,6 +1677,104 @@ process.exit(0);
       ok(l.merges.length === 0 && l.lockWrites.length === 0 && /rollback is unavailable/.test(l.summary.why_none || ''), 'OP1544: and live refuses the same configuration', JSON.stringify(l.summary.pilot));
     }
 
+    // Two qualifying updates in one tick, each a leaf of its own. #60123 is first in the live
+    // order, so the dry-run merge step rehearses it and the shadow takes that answer; #60124 is
+    // the one the shadow reads itself.
+    const PR_B = 60124, HEAD_B = '6'.repeat(40), PATH_B = PILOT_PATH.replaceAll('leaf', 'leafb');
+    const revertPulls = pr => PILOT_REVERT_PULLS.replace(String(PILOT_PR), String(pr));
+    const twin = o => JSON.parse(JSON.stringify(o).replaceAll('leaf', 'leafb').replaceAll(String(PILOT_PR), String(PR_B)).replaceAll(PILOT_HEAD, HEAD_B)
+      .replaceAll('fixture-pod', 'fixture-pod-b').replaceAll('fixture-deployment', 'fixture-deployment-b'));
+    const pair = (mutate = () => {}) => {
+      const w = pilotWorld(), k = w.k8s;
+      w.prs[PR_B] = twin(w.prs[PILOT_PR]);
+      w.list.unshift({ number: PR_B, author: { login: 'app/renovate' } }); // listed first, so the list order is not the pick order
+      for (const kind of ['kustomizations.kustomize.toolkit.fluxcd.io', 'helmreleases.helm.toolkit.fluxcd.io', 'deployments.apps']) k[kind].items.push(twin(k[kind].items.at(-1)));
+      k['pods@fixture'].items.push(twin(k['pods@fixture'].items[0]));
+      w.pilotGatus = health(healthRow(), healthRow('1', 30, 'internal', 'fixture-leafb'));
+      w.commitFiles[HEAD_B] = twin(w.commitFiles[PILOT_HEAD]);
+      w.revertApi[revertPulls(PR_B)] = [];
+      const item = History.laneItem(w.prs[PR_B], M.REPO, rules, PRIOR_AT);
+      w.historySeed.items[item.id] = item.desc;
+      w.historySeed.events.push(History.makeEvent({ item_id: item.id, type: 'observed', from: null, to: 'needed', at: PRIOR_AT, actor: { kind: 'lane' }, recorded_by: 'lane',
+        carrier: { repo: M.REPO, pr: PR_B, head: HEAD_B }, lane: 'A-night', class: 'cluster-change', reason: 'isolated leaf fixture' }));
+      mutate(w);
+      return w;
+    };
+    const pinned = pr => (pr === PILOT_PR ? PILOT_LIVE : { ...PILOT_LIVE, UPGRADE_NIGHT_PILOT_PR: String(PR_B), UPGRADE_NIGHT_PILOT_HEAD: HEAD_B });
+    const liveTick = (pr, mutate) => tick({ ...pair(mutate), pilotPr: pr }, pinned(pr));
+    const refusalsOf = r => [...(r.summary.merge_step?.pr_refusals || []), ...(r.summary.merge_step?.lane_refusals || [])];
+    const two = await tick(pair(), DRY);
+    ok(two.status === 0 && sh(two).qualifies === true && sh(two, PR_B).qualifies === true && two.summary.would_merge?.pr === PILOT_PR && JSON.stringify(two.evidence[0]?.pilot_shadow?.qualifying) === `[${PILOT_PR},${PR_B}]` &&
+      JSON.stringify(two.summary.pilot_shadow.map(x => x.pr)) === `[${PILOT_PR},${PR_B}]`,
+    'OP1544: of two qualifying PRs would_merge names the first in the live order, not in the order GitHub listed them', JSON.stringify({ s: two.summary.pilot_shadow, w: two.summary.would_merge }));
+    ok(two.summary.merge_step?.pr === PILOT_PR && [PILOT_PR, PR_B].every(n => two.calls.filter(c => c.cmd === 'gh' && c.argv[1] === 'view' && c.argv[2] === String(n) && c.argv.at(-1).includes('mergeStateStatus')).length === 1) &&
+      JSON.stringify(writeShape(two).filter(x => !x.includes(`/issues/${PR_B}/comments `))) === JSON.stringify(writeShape(q)) && writeShape(two).length === writeShape(q).length + 1,
+    'OP1544: each PR gets live\'s merge reads once (the first from the rehearsal); the second PR adds its own record comment and no other write', JSON.stringify(writeShape(two)));
+    for (const pr of [PILOT_PR, PR_B]) {
+      const l = await liveTick(pr);
+      ok(l.merges.length === 1 && l.merges[0].argv[2] === String(pr), `OP1544: and live, pinned to #${pr}, merges it in the same world`, JSON.stringify({ p: l.summary.pilot, m: refusalsOf(l) }));
+    }
+
+    // THE NINE CASES of the independent review: what live's merge step refuses after the pilot
+    // rule passed. One input, a dry tick and a live tick pinned to the same PR. The first PR is
+    // answered from the rehearsal, the second by the shadow's own reads: both must say what live
+    // says, and the untouched PR must stay the one would_merge names.
+    const HELD = { apiVersion: 'v1', kind: 'ConfigMap', metadata: { name: 'upgrade-change-lock', namespace: 'upgrade-agent', resourceVersion: '50' },
+      data: { schema: M.LOCK_SCHEMA, holder: 'hand/fixture', purpose: 'a hand run', mode: 'live', pr: '1', taken_at: NOW, expires_at: '2026-11-02T08:00:00Z', phase: 'taken' } };
+    const view = (w, pr, o) => { w.mergeViews = { ...w.mergeViews, [pr]: o }; };
+    const cases = [ // name, the change for one PR, what both must say
+      ['a PR that conflicts with main', (w, pr) => view(w, pr, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), /CONFLICTING/],
+      ['a merge state of BLOCKED', (w, pr) => view(w, pr, { mergeStateStatus: 'BLOCKED' }), /BLOCKED/],
+      ['a head behind main', (w, pr) => { const sha = (pr === PR_B ? 'd' : 'c').repeat(40); w.mainNewest = { ...w.mainNewest, [pr === PR_B ? PATH_B : PILOT_PATH]: [{ sha, at: '2026-11-01T12:00:00Z' }] }; w.contains = { ...w.contains, [sha]: false }; }, /head is behind main/],
+      ['a pending commit status', (w, pr) => w.prs[pr].statusCheckRollup.push({ __typename: 'StatusContext', context: 'ci/external', state: 'PENDING' }), /ci\/external/],
+      ['a failed check outside the check map', (w, pr) => w.prs[pr].statusCheckRollup.push({ __typename: 'CheckRun', workflowName: 'Other', name: 'Other check', status: 'COMPLETED', conclusion: 'FAILURE', startedAt: PRIOR_AT, completedAt: '2026-11-02T06:40:00Z' }), /Other check/],
+      ['an unsigned commit', (w, pr) => { w.restCommits = { ...w.restCommits, [pr]: [{ sha: w.prs[pr].headRefOid, author: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, committer: { login: 'web-flow' }, commit: { verification: { verified: false, reason: 'unsigned' } } }] }; }, /not the Renovate app's .*unsigned/],
+      ['a PR view that cannot be read', (w, pr) => view(w, pr, 'FAIL'), /^unreadable: the pull request \(gh pr view\)/],
+    ];
+    for (const [name, change, want] of cases) for (const [pr, other, path] of [[PILOT_PR, PR_B, 'from the rehearsal'], [PR_B, PILOT_PR, 'read by the shadow']]) {
+      const d = await tick(pair(w => change(w, pr)), DRY), l = await liveTick(pr, w => change(w, pr));
+      const why = sh(d, pr).first_blocker, says = refusalsOf(l).filter(x => want.test(x));
+      ok(d.status === 0 && sh(d, pr).qualifies === false && want.test(why || '') && l.merges.length === 0 && says.some(x => x.slice(0, 200) === why),
+        `OP1544: ${name} (${path}): the dry run refuses the PR in the words live refuses it with`, JSON.stringify({ dry: sh(d, pr), live: refusalsOf(l), pilot: l.summary.pilot?.blockers }));
+      ok(sh(d, other).qualifies === true && d.summary.would_merge?.pr === other && d.merges.length === 0 && JSON.stringify(writeShape(d)) === JSON.stringify(writeShape(two)),
+        `OP1544: ${name} (${path}): would_merge names the other PR, and no write is added`, JSON.stringify({ w: d.summary.would_merge, o: sh(d, other) }));
+    }
+    for (const [name, change, want] of [
+      ['a held change lock', w => { w.lock = structuredClone(HELD); }, /^the change lock is held by hand\/fixture /],
+      ['a shepherd Job that is running', w => { w.k8s['jobs@upgrade-agent'] = { items: [{ metadata: { name: 'upgrade-shepherd-29907120', labels: { 'app.kubernetes.io/controller': 'upgrade-shepherd' }, ownerReferences: [{ kind: 'CronJob', name: 'upgrade-shepherd' }] }, status: { active: 1, startTime: NOW } }] }; }, /^F4 .*upgrade-shepherd-29907120/],
+    ]) {
+      const d = await tick(pair(change), DRY), lanesWhy = d.summary.pilot_shadow_lane?.tick?.[0];
+      const live = [await liveTick(PILOT_PR, change), await liveTick(PR_B, change)];
+      ok(d.status === 0 && d.summary.would_merge === null && want.test(lanesWhy || '') && d.summary.why_none === lanesWhy && d.evidence[0]?.pilot_shadow?.first_lane_blocker === N.scrubEvidence(lanesWhy) && sh(d).qualifies === true && sh(d, PR_B).qualifies === true,
+        `OP1544: ${name} is a condition of the tick: both PRs qualify, would_merge is empty and why_none says it`, JSON.stringify({ why: d.summary.why_none, lane: d.summary.pilot_shadow_lane, s: d.summary.pilot_shadow }));
+      ok(live.every(l => l.merges.length === 0 && refusalsOf(l).some(x => x.slice(0, 200) === lanesWhy)), `OP1544: ${name}: live refuses with the same words, whichever PR is pinned`, JSON.stringify(live.map(refusalsOf)));
+    }
+
+    // the night's one attempt is used: the history holds both ways
+    {
+      const used = await liveTick(PILOT_PR), doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+      const d = await tick(pair(w => { w.historySeed = doc; }), DRY), l = await liveTick(PR_B, w => { w.historySeed = doc; });
+      const why = 'ordinary upgrade held: the nightly pilot slot was already used';
+      ok(used.merges.length === 1 && sh(d, PR_B).qualifies === true && d.summary.would_merge === null && d.summary.why_none === why && d.evidence[0]?.pilot_shadow?.first_lane_blocker === why && l.merges.length === 0 && l.summary.why_none === why,
+        'OP1544: with the night\'s slot used, dry run and live both hold the tick with the history\'s words', JSON.stringify({ d: d.summary.why_none, l: l.summary.why_none, s: d.summary.pilot_shadow }));
+
+      // rollback writes are counted: a live tick that owes this merge a revert, and whose first
+      // revert write GitHub refuses (the stub answers no POST but a comment)
+      const [id, { at }] = [doc.meta.pilot.item, doc.meta.pilot];
+      const failed = structuredClone(doc), [cand] = Verify.candidatesOf(doc, { practice: false }).list;
+      failed.events.push(History.makeEvent({ item_id: id, type: 'verification-failed', from: 'merged_unverified', to: 'failed', class: 'wrong-image', at, actor: { kind: 'lane' }, recorded_by: 'lane',
+        attempt: cand.attempt, carrier: { repo: M.REPO, pr: PILOT_PR }, reason: 'fixture', evidence: { merge_commit: 'f'.repeat(40) } }));
+      const owed = await liveTick(PILOT_PR, w => {
+        w.historySeed = failed;
+        w.revertApi[`repos/${M.REPO}/pulls/${PILOT_PR}`] = { number: PILOT_PR, title: 'fixture', state: 'closed', merged: true, merge_commit_sha: 'f'.repeat(40), base: { ref: 'main', repo: { full_name: M.REPO } } };
+        w.revertApi[`repos/${M.REPO}/git/matching-refs/heads/night/revert-${PILOT_PR}`] = [];
+        w.revertApi[`repos/${M.REPO}/git/ref/heads/main`] = { object: { sha: 'f'.repeat(40) } };
+      });
+      const posts = owed.ghWrites.filter(c => c.argv[3] === `repos/${M.REPO}/git/trees`).length, by = owed.summary.github_writes_by_kind;
+      ok(posts === 1 && owed.summary.revert?.outcome === 'write-stopped' && by?.rollback === 1 && owed.evidence[0]?.github_writes_by_kind?.rollback === 1 && Object.values(by).reduce((a, b) => a + b, 0) === owed.summary.github_writes && owed.summary.github_writes === owed.ghWrites.length,
+        'OP1544: a revert\'s write counts under rollback, in the state and in the evidence line', JSON.stringify({ by, n: owed.summary.github_writes, r: owed.summary.revert, w: owed.ghWrites.map(c => c.argv.slice(2, 4)) }));
+    }
+
     // slow reads (no real waiting: FAKE_SLOW_READS in test-fake-clock.mjs). The shadow ends inside
     // its 30 s, the PR reads as not checked rather than as refused, and the tick writes its state.
     const slowTick = async (name, reads, wantReads) => {
@@ -1686,6 +1786,8 @@ process.exit(0);
         `OP1544: ${name}: the tick still writes its state and everything else it writes`, JSON.stringify(r.evidence));
       ok(sh(r).qualifies === false && sh(r).first_blocker === 'not checked: the shadow time budget is used this tick' && sh(r).blockers === 1 && r.summary.would_merge === null,
         `OP1544: ${name}: the PR reads as not checked, not as refused by a rule`, JSON.stringify(sh(r)));
+      ok(JSON.stringify(r.summary.pilot_shadow_lane?.unchecked) === `[${PILOT_PR}]` && r.evidence[0].pilot_shadow?.checked === 0 && r.evidence[0].pilot_shadow.unchecked === 1 && (r.summary.pilot_shadow_lane.tick.length > 0 || /1 of 1 not checked this tick/.test(r.summary.why_none)),
+        `OP1544: ${name}: the state and the line count it as not checked`, JSON.stringify({ lane: r.summary.pilot_shadow_lane, why: r.summary.why_none, line: r.evidence[0].pilot_shadow }));
     };
     const HEAD_READ = `gh api repos/${M.REPO}/commits/${PILOT_HEAD}`;
     await slowTick('every shadow read hangs', [['cronjobs -n upgrade-agent', 120e3], [HEAD_READ, 120e3], [SOURCE_KIND, 120e3], ['gatus_results_endpoint_success', 120e3], ['night%2Frevert-', 120e3], ['matching-refs', 120e3]], 2);
@@ -1710,8 +1812,16 @@ process.exit(0);
       ['volume claims', 'get persistentvolumeclaims -n fixture', { items: [] }],
       ['Gatus', 'gatus_results_endpoint_success', w.pilotGatus],
       ['the revert PR', '/pulls?', []], ['the revert branch', '/matching-refs/', []],
+      // live's merge step: evaluate(), then the settle gate
+      ['the PR', 'pr view', { ...w.prs[PILOT_PR], author: { login: 'app/renovate', is_bot: true }, isCrossRepository: false, state: 'OPEN', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }],
+      ['the PR commits', `/pulls/${PILOT_PR}/commits`, [{ sha: PILOT_HEAD, author: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, committer: { login: 'web-flow', type: 'User', id: 19864447 }, commit: { verification: { verified: true, reason: 'valid' } } }]],
+      ['main since the checks', '&since=', []], ['main at the file', '/commits?sha=main&path', [{ sha: K8S0.sha, commit: { committer: { date: PRIOR_AT } } }]],
+      ['the head against main', `/compare/${PILOT_HEAD}...`, { ahead_by: 0 }],
+      ['Kustomizations', 'get kustomizations.', ks], ['HelmReleases', 'get helmreleases.', hr], ['the Flux source', 'get gitrepositories.', w.k8s['gitrepositories.source.toolkit.fluxcd.io']],
+      ['main against the Flux source', '...main', { status: 'identical', ahead_by: 0, behind_by: 0, total_commits: 0, commits: [] }],
+      ...['deployments', 'statefulsets', 'daemonsets'].map(kind => [kind, `get ${kind}.apps`, w.k8s[`${kind}.apps`]]),
     ];
-    const shadowWith = async need => {
+    const shadowWith = async (need, { answer = {}, ...o } = {}) => {
       let at = 0.4; // the real clock gives fractions; a time limit must be a whole number
       const seen = [];
       const read = (line, limit) => {
@@ -1720,23 +1830,33 @@ process.exit(0);
         const left = N.SHADOW_LIMITS.budget_ms - at, ms = need(i);
         seen.push({ what: answers[i][0], limit, bounded: Number.isInteger(limit) && limit >= 1 && limit <= left });
         at += Math.min(ms, limit);
-        return ms > limit ? null : answers[i][2];
+        return ms > limit ? null : answer[answers[i][0]]?.(seen.filter(x => x.what === answers[i][0]).length) ?? answers[i][2];
       };
       const run = (cmd, argv, o = {}) => { const a = read(argv.join(' '), o.timeoutMs ?? L.READ_TIMEOUT_MS); return a === null ? null : JSON.stringify(a); };
       const out = await N.pilotShadow({ lanes: [rec], scopes: new Map([[PILOT_PR, M.settleScope(rec, ks, hr)]]), initial, snapshot: null, V: Verify, H: { pilotHistoryRefusal: () => null }, C: null, rules, run, clock: () => T(NOW),
         nsFacts: (ns, get) => ({ pods: get(['pods', '-n', ns]), cronjobs: get(['cronjobs', '-n', ns]), jobs: get(['jobs', '-n', ns]), pvcs: get(['persistentvolumeclaims', '-n', ns]) }),
         token: null, write: false, liveClasses: [], verifier: { completed: true }, factsByPr: new Map([[PILOT_PR, { checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })) }]]),
-        holdRules: [], getJson: async (url, timeoutMs = 15e3) => read(url, timeoutMs), prom: 'http://prometheus.invalid', spent: () => at });
-      return { ...out.prs[0], tick: out.lane.tick, seen, at };
+        holdRules: [], getJson: async (url, timeoutMs = 15e3) => read(url, timeoutMs), prom: 'http://prometheus.invalid', spent: () => at,
+        rereadPause: ms => { seen.push({ what: 'pause', limit: ms, bounded: at + ms < N.SHADOW_LIMITS.budget_ms }); at += ms; }, ...o });
+      return { ...out.prs[0], tick: out.lane.tick, unchecked: out.lane.unchecked, seen, at };
     };
     const quick = await shadowWith(() => 100);
     ok(quick.qualifies && quick.tick.length === 0 && quick.seen.map(x => x.what).join() === answers.map(([name]) => name).join() && quick.seen.every(x => x.bounded),
-      'OP1544: with quick reads the PR qualifies, and the shadow made each of its ten reads once, all bounded', JSON.stringify(quick));
+      'OP1544: with quick reads the PR qualifies, and the shadow made each of its reads once, all bounded', JSON.stringify(quick));
     for (const [i, [name]] of answers.entries()) {
-      const r = await shadowWith(n => (n === i ? 120e3 : 2900));
+      const r = await shadowWith(n => (n === i ? 120e3 : 1200));
       ok(r.at <= N.SHADOW_LIMITS.budget_ms && r.seen.some(x => x.what === name) && r.seen.every(x => x.bounded) && (i === 0 ? r.tick.length === 1 : !r.qualifies),
         `OP1544: ${name} hangs: the shadow ends inside its budget, every time limit a whole number within what is left`, JSON.stringify({ at: r.at, seen: r.seen, why: r.first_blocker }));
     }
+    const pinHeld = await shadowWith(() => 100, { holdRules: [{ matchPackageNames: [IMAGE], allowedVersions: '<1.2.4', description: 'fixture hold' }] });
+    ok(!pinHeld.qualifies && pinHeld.first_blocker === 'the pinned image tag is held: 1.2.4 is outside <1.2.4', 'OP1544: a hold on the pinned tag refuses the PR (the classifier may see only a digest)', JSON.stringify(pinHeld));
+    // GitHub has not computed the mergeability yet: the shadow waits as live does, when it fits
+    const pending = { 'the PR': n => (n < 3 ? { ...answers.find(([name]) => name === 'the PR')[2], mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' } : undefined) };
+    const waited = await shadowWith(() => 100, { answer: pending });
+    ok(waited.qualifies && waited.seen.filter(x => x.what === 'pause').map(x => x.limit).join() === '2000,4000' && waited.seen.every(x => x.bounded), 'OP1544: while GitHub computes the mergeability the shadow reads again after 2 s and 4 s, as live does', JSON.stringify(waited));
+    const cannotWait = await shadowWith(() => 2300, { answer: pending });
+    ok(cannotWait.at <= N.SHADOW_LIMITS.budget_ms && cannotWait.seen.every(x => x.bounded) && cannotWait.first_blocker === 'not checked: the shadow time budget is used this tick' && cannotWait.blockers === 1 && cannotWait.unchecked.join() === String(PILOT_PR),
+      'OP1544: a wait that does not fit in the budget is not made, and the PR reads as not checked', JSON.stringify(cannotWait));
     const worn = await shadowWith(() => 4e3);
     ok(worn.at <= N.SHADOW_LIMITS.budget_ms && worn.seen.at(-1).limit < 4e3 && worn.first_blocker === 'not checked: the shadow time budget is used this tick' && worn.blockers === 1,
       'OP1544: reads that are all slow use the budget up: the last one is cut to what is left, and the PR reads as not checked', JSON.stringify(worn));
@@ -1763,6 +1883,10 @@ process.exit(0);
     const noProof = await tick(orphan, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
     ok(noProof.merges.length === 0 && noProof.lockWrites.length === 0 && /needs a proved outcome/.test(noProof.summary.change_lock.why),
       'OP1245 an expired legacy merging lease without matching proof cannot be taken over on absence alone');
+    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken };
+    const noProofDry = await tick(orphan, { ...DRY, FAKE_NOW: later(afterLease) });
+    ok(noProofDry.summary.would_merge === null && noProofDry.summary.why_none === noProof.summary.change_lock.why && noProofDry.lockWrites.length === 0 && noProofDry.summary.pilot_shadow?.[0]?.qualifies === true,
+      'OP1544: a dry run holds the tick for that lock in live\'s words, and leaves it alone', JSON.stringify({ why: noProofDry.summary.why_none, s: noProofDry.summary.pilot_shadow }));
     const retry = await tick(retryWorld, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
     ok(retry.merges.length === 1 && retry.summary.change_lock.took_over_phase === 'taken' && historyNow().meta.pilot?.state === 'merged',
       'OP1245 the expired pre-call lease can be taken over because no slot was reserved and no merge could have started');
@@ -1800,6 +1924,9 @@ process.exit(0);
     const nextNight = await tick({ ...priorWorld, historySeed: provedDoc }, PILOT_LIVE);
     ok(nextNight.merges.length === 1 && nextNight.summary.change_lock.took_over_phase === 'merge-unknown',
       'OP1245 on the next night a matching durable outcome permits takeover of the expired unknown lock');
+    const nextDry = await tick({ ...priorWorld, historySeed: provedDoc }, DRY);
+    ok(nextDry.summary.would_merge?.pr === PILOT_PR && nextDry.lockWrites.length === 0 && nextDry.summary.change_lock.outcome === 'not-taken' && nextDry.summary.pilot_shadow_lane.tick.length === 0,
+      'OP1544: a dry run leaves that lock alone too, and says that live would merge: history has the proof', JSON.stringify({ w: nextDry.summary.would_merge, why: nextDry.summary.why_none, lane: nextDry.summary.pilot_shadow_lane }));
     const mismatched = structuredClone(priorWorld);
     mismatched.lock.data.pilot_reservation_at = older(priorSlot.at);
     const unmatched = await tick({ ...mismatched, historySeed: provedDoc }, PILOT_LIVE);
@@ -2052,8 +2179,9 @@ process.exit(0);
     ok(rj.merges.length === 0 && (rj.summary.merge_step?.lane_refusals || []).some(x => /^F4 a Job that can merge is running: upgrade-shepherd-29907120 \(the shepherd\)$/.test(x)) && /F4 shepherd Jobs: a Job that can merge is running/.test(rj.stderr), 'live: a running shepherd Job holds the merge (F4), logged', JSON.stringify(rj.summary.merge_step?.lane_refusals));
     const rd = await tick(wj);
     ok(rd.merges.length === 0 && rd.summary.merge_step_shepherd_jobs?.active?.length === 1, 'dry-run: F4 is recorded like the other facts (summary.merge_step_shepherd_jobs)');
-    // static: one settle read per tick, judged per candidate
-    ok(count(night, /M\.readSettleFacts\(/g) === 2 && count(night, /M\.settleVerdict\(/g) === 2 && /blockers\.push\(\.\.\.sv\.blockers\.map\(b => `settle gate: \$\{b\}`\)\);/.test(night), 'run-night.mjs: one shared initial settle read and a separate pilot boundary read');
+    // static: one settle read per tick, judged per candidate (the dry-run shadow has its own, one per tick)
+    const shadowSrc = night.slice(night.indexOf('export async function pilotShadow('), night.indexOf('export async function safePilotShadow('));
+    ok(count(shadowSrc, /M\.readSettleFacts\(/g) === 1 && /settleFacts \?\?= M\.readSettleFacts\(/.test(shadowSrc) && count(night.replace(shadowSrc, ''), /M\.readSettleFacts\(/g) === 2 && count(night, /M\.settleVerdict\(/g) === 2 && /blockers\.push\(\.\.\.sv\.blockers\.map\(b => `settle gate: \$\{b\}`\)\);/.test(night), 'run-night.mjs: one shared initial settle read and a separate pilot boundary read');
   }
   // ── 6. story 549 through the tick: one record per PR, one retry per head ─────────
   {

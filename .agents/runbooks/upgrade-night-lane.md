@@ -692,36 +692,49 @@ The outcome of the call:
 
 ### The pilot shadow in dry-run (OP1544)
 
-A dry-run tick asks of every open lane-A PR what the live pilot would answer if that PR
-were pinned at its own head. It calls the same rule functions as the live preflight, in
+A dry-run tick asks of every open lane-A PR what a live tick would answer if that PR were
+pinned at its own head, up to live's first write. It calls the functions live calls, in
 the same order: the record rule (`pilotRecordRefusal`), the PR's gates, the exact-head
 checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), the Gatus
-witness and the revert destination. It keeps no copy of a rule. Live mode does not run it.
+witness, the revert destination, and then what live's merge step reads: `evaluate()` (the
+PR's state and mergeability, its commit, every check and status, whether the head is behind
+main) and the settle gate. For the PR that the tick's own rehearsal was of
+(`summary.merge_step`), it takes the rehearsal's answer. It keeps no copy of a rule. A PR
+that has a blocker gets no further check. Live mode does not run the shadow.
 
 - `summary.pilot_shadow` is a list of `{pr, head, qualifies, first_blocker, blockers}`, at
   most 50 entries, each blocker cut to 200 characters.
 - `summary.pilot_shadow_lane` lists what belongs to the lane, once: `tick` (the merge
   window, the night CronJob, the history slot, a verifier that did not complete or whose
-  configuration is invalid, a pause or rollback stop), `activation` (what an activation PR
-  sets: live mode with an explicit `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`,
-  `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone, verdict and claim writes with a token
-  that can merge), `not_checked` (the rollback claim, which live checks last),
-  `deep_checked`, `capped`, `omitted` and `error`.
+  configuration is invalid, a pause or rollback stop, a change lock the rehearsal could not
+  take, a shepherd Job that can merge (F4), gates older than live accepts at the merge
+  call), `activation` (what an activation PR sets: live mode with an explicit
+  `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
+  verdict and claim writes with a token that can merge), `not_checked` (below), `deep_checked` (PRs that got the runtime reads),
+  `unchecked` (the PRs that did not get every check this tick, because of the limit of 5 or
+  of the time), `omitted` (PRs past the 50th) and `error`.
+- `not_checked` names what a dry run cannot answer. **The rollback claim:** live runs the
+  coordination library and asks whether it may write the claim; it does so before the merge
+  step. **What live writes and reads again once it holds the change lock:** the history slot
+  and the `merging` phase, the reads it repeats between those writes, and GitHub's answer to
+  the merge call. Live can still refuse a PR for one of these.
 - `summary.would_merge` in dry-run is the live rule: the first PR in the tick's order that
-  qualifies, when no `tick` condition holds. Its `reason` says that the rollback claim was
-  not checked, so live can still refuse that PR. `summary.would_merge_broad` and
-  `summary.why_none_broad` keep the broad class comparison dry-run made before. That one
-  still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
+  qualifies, when no `tick` condition holds. Its `reason` ends with `not_checked`.
+  `summary.why_none` says how many PRs were not checked, when there are any.
+  `summary.would_merge_broad` and `summary.why_none_broad` keep the broad class comparison
+  dry-run made before. That one still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
 - The morning facts carry `pilot_shadow` for the night: each PR's last answer, and when and
   at which head it last qualified (at most 40 entries). The text does not change.
 
 It only reads. Every command goes through the tick's read-only runner. It is handed no
 write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
-source, the leaf's namespace when the tick has not read it, one Prometheus query and the
-revert destination). The whole shadow has a 30-second budget. Each read gets at most 15
-seconds and never more than what is left, so with a slow API server the shadow adds about
-30 seconds to the tick and no more (the Job is killed at 600). When the budget runs out,
-the PR reads `not checked: the shadow time budget is used this tick`. The shadow runs after
+source, the leaf's namespace when the tick has not read it, one Prometheus query, the
+revert destination and the merge step's reads), in the order the tick would pick them. A PR
+that is refused before them does not count. While GitHub computes a PR's mergeability the
+shadow waits and reads again as live does, if the wait fits in its budget. The whole
+shadow has a 30-second budget. Each read gets at most 15 seconds and never more than what is
+left, so with a slow API server the shadow adds about 30 seconds to the tick and no more
+(the Job is killed at 600). When the budget runs out, the PR reads `not checked: the shadow time budget is used this tick`. The shadow runs after
 the merge step, so it cannot age that step's gates or hold the change lock. A failure in one
 PR is that PR's `first_blocker` (`the shadow check failed: …`). A failure of the whole goes
 to `pilot_shadow_lane.error`; the tick goes on.
