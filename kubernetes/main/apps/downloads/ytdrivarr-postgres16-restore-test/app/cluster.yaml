@@ -1,0 +1,63 @@
+---
+# yaml-language-server: $schema=https://gist.githubusercontent.com/thaynes43/21ef53eace2d3c6c8f00c8ee0fe4ec24/raw/b0fd8341723eee62b8a47127d40cb75f00056b67/empty-json-schema.json
+# Recovers the newest base backup of ytdrivarr-postgres16 plus all archived WAL into a
+# cluster of its own.
+#
+# NEVER ADD A `backup:` SECTION HERE. Without one, CloudNativePG archives no WAL, takes no
+# backup and applies no retention, so nothing is written to the bucket. With one, this
+# cluster could write into the live cluster's archive and damage it. There is no
+# ScheduledBackup for it either.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: ytdrivarr-postgres16-restore-test
+spec:
+  instances: 1
+  enablePDB: false
+  # Same image and settings as the live cluster (ytdrivarr/app/cluster.yaml).
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.4-34
+  storage:
+    size: 10Gi
+    storageClass: openebs-hostpath
+  postgresql:
+    parameters:
+      max_connections: "100"
+      shared_buffers: 128MB
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+  # No PodMonitor: the CNPG alert rules never see this cluster.
+  monitoring:
+    enablePodMonitor: false
+  # Only the -rw Service, which cannot be turned off. No app knows its name.
+  managed:
+    services:
+      disabledDefaultServices: ["r", "ro"]
+  bootstrap:
+    recovery:
+      source: ytdrivarr-postgres16
+      # Without these the operator would add an extra `app` database and role.
+      database: ytdrivarr
+      owner: ytdrivarr
+  # Where to READ the backup from. This block is never used for writing.
+  externalClusters:
+    - name: ytdrivarr-postgres16
+      barmanObjectStore:
+        destinationPath: s3://cnpg-haynesops/
+        endpointURL: https://s3.us-east-2.amazonaws.com
+        serverName: ytdrivarr-postgres16-v1
+        s3Credentials:
+          accessKeyId:
+            name: ytdrivarr-postgres16-backup-secret
+            key: aws-access-key-id
+          secretAccessKey:
+            name: ytdrivarr-postgres16-backup-secret
+            key: aws-secret-access-key
+          region:
+            name: ytdrivarr-postgres16-backup-secret
+            key: aws-region
+        wal:
+          maxParallel: 8
