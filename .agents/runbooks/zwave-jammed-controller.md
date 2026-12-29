@@ -21,9 +21,8 @@ Assistant token out of another pod with `pod exec`. Put the step from this table
 | The alert text says | It means | `FIX` |
 |---|---|---|
 | `got 'jammed'` | The checker is older than hass-sandbox 1.37.0 and does not ping | Press the ping button of a range extender (below) |
-| `Auto-repair is off, so no ping goes out` | Someone switched auto-repair off | Press the button the text names, or Repair on the health card |
+| `Auto-repair is off, so no ping goes out` | Someone switched auto-repair off | Press the button the text names. Not Repair on the health card: that restarts the ESP32 |
 | `Pinged without success: …` | The simple step failed. It is a real jam, or the driver hangs in another way | Read the driver log (below), then decide on a restart of the driver |
-| `Next: ping to …` | A long jam gets one more round of pings. The first round is over before this alert can fire, so it failed | As for `Pinged without success` |
 | `limit of 6 pings an hour` | Pings work, but it jams again and again | Find the device that sends without a pause (below) |
 
 Say `ACTION: none` only when `ALERTS{alertname="ZWaveUnhealthy",alertstate="firing"}`
@@ -40,9 +39,11 @@ ping is ordinary traffic. Any of these works:
 - `button.upstairs_laundry_range_extender_ping`
 
 The status returns to `ready` within a second or two. Try a second one after 30 seconds.
-From hass-sandbox 1.37.0 the checker does this by itself 60 seconds after the start,
-at most 6 times an hour, before it restarts anything. The Repair button on the health
-card sends the same pings at once.
+From hass-sandbox 1.37.0 the checker does this by itself: the first ping 60 seconds
+after the start, one for each extender, 30 seconds apart, at most 6 an hour. When the
+outage began with the jam, the pings are over before the checker restarts anything and
+before this alert can fire. They delay neither. The Repair button on the health card
+sends no ping. It restarts the ESP32.
 
 ## Is it this deadlock or a real jam?
 
@@ -143,9 +144,8 @@ by design: no Home Assistant access, no `pod exec`, and the driver log is not in
 No runbook matched, so it named a PoE power cycle, which is the one thing never to do.
 This file closes that gap. Two further steps would need the owner's decision:
 
-- **A narrow way to send `start_repair` for the Z-Wave checker** from the `rem-*` lane.
-  It keeps every limit of the checker. Home Assistant has no tokens for a single
-  action, so this needs its own small endpoint. From 1.37.0 the checker pings by
-  itself, so the gain is small.
+- **A narrow way to press one of the three ping buttons** from the `rem-*` lane. Home
+  Assistant has no tokens for a single action, so this needs its own small endpoint.
+  From 1.37.0 the checker pings by itself, so the gain is small.
 - **The driver's own warnings in Loki**, so that the responder can tell the two cases
   apart without a person.
