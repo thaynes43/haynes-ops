@@ -36,7 +36,7 @@ spec:
               # The shepherd image (claude + kubectl + flux + git + jq); no bot
               # initContainer here — the responder holds NO repo-write credential.
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:a4f9373e8425c173ffe5e663280835ed049d530bfca9ffd17049fb4201e2d287
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command: ["/bin/bash", "/opt/responder/respond.sh"]
             env:
               ALERTMANAGER_URL: http://kube-prometheus-stack-alertmanager.observability.svc.cluster.local:9093

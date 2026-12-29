@@ -32,7 +32,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
+              tag: 0.6.8@sha256:fac6253ec391929947e8619f6767673867942a64069bc847808a5e286e836b51
             command: ["/bin/bash", "-c"]
             args:
               # ops-init links config into $HOME, tmux hosts the sessions
@@ -151,7 +151,7 @@ spec:
           gh-refresher:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
+              tag: 0.6.8@sha256:fac6253ec391929947e8619f6767673867942a64069bc847808a5e286e836b51
             command: ["/bin/bash", "/opt/dev-env-ops/gh-token-refresh.sh"]
             env:
               # The shepherd's down-scope plus issues:write (see its HR for the
@@ -199,7 +199,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/dev-env
-              tag: 0.6.8@sha256:224ffbdfaca3c827ab830c16d0399fe6d6fe0d16366457f1c7476871821758fc
+              tag: 0.6.8@sha256:fac6253ec391929947e8619f6767673867942a64069bc847808a5e286e836b51
             command: ["/bin/bash", "-c"]
             args:
               - >-
