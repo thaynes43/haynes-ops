@@ -627,6 +627,7 @@ const liveBody = readFileSync(join(dashboardFixtures, 'renovate-dashboard-202612
       'bold text for a heading and renamed rows': marks(liveBody.replace(heading, `**${title}**\n`)),
       'missing heading': liveBody.replace(heading, ''),
       'heading twice': liveBody.replace('## Open\n', `${heading}\n${row}\n## Open\n`),
+      'heading again, without rows': liveBody.replace('## Open\n', `${heading}\n## Open\n`),
       'a row in another section': liveBody.replace('## Open\n', `## Open\n\n${row}`),
       'renamed rows': marks(liveBody),
       'a row without its marker': liveBody.replace(row, row.replace(/<!--.*?-->/, '')),
