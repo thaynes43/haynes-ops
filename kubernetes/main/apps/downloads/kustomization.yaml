@@ -20,5 +20,4 @@ resources:
   - ./slskd/ks.yaml
   - ./soularr/ks.yaml
   - ./ytdrivarr/ks.yaml
-  - ./ytdrivarr-postgres16-restore-test/ks.yaml
   - ./ytdl-sub/ks.yaml
