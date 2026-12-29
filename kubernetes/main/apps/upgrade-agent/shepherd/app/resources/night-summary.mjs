@@ -130,8 +130,10 @@ function shortReason(klass, reason) {
 // verifier's records, data.verify items), doc (the history document or null), historyNote
 // ({ needs_person, line } from the history phase), claims (summary.claims), and workOrders
 // ({ inWindow, claimed } from the tick's work-order gate), and pendingApproval (names
-// from this tick, or null for unknown) }.
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval }) {
+// from this tick, or null for unknown), and pilotShadow (OP1544, dry-run only: { prs, error }
+// from the tick's pilot shadow; undefined adds nothing) }.
+export const SHADOW_FACTS_MAX = 40;
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, pilotShadow }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -200,6 +202,22 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     }
   }
   facts.work_orders = orders;
+
+  // OP1544: the night's pilot shadow, facts only (the text does not change). Each lane-A PR's
+  // last answer, and, carried through the night's ticks, when and at which head it last
+  // qualified. At most SHADOW_FACTS_MAX entries, the most recently seen first.
+  if (pilotShadow !== undefined) {
+    const valid = x => x && Number.isSafeInteger(x.pr) && x.pr > 0;
+    const prior = same && Array.isArray(prev.facts?.pilot_shadow) ? prev.facts.pilot_shadow.filter(valid) : [];
+    const byPr = new Map(prior.map(x => [x.pr, x]));
+    for (const x of (Array.isArray(pilotShadow?.prs) ? pilotShadow.prs : []).filter(valid)) {
+      const old = byPr.get(x.pr), head = /^[0-9a-f]{40}$/.test(x.head || '') ? x.head : null, yes = x.qualifies === true;
+      byPr.set(x.pr, { pr: x.pr, head, qualifies: yes, first_blocker: yes ? null : clean(x.first_blocker, R * 2), at: iso(now),
+        qualified_at: yes ? iso(now) : old?.qualified_at ?? null, qualified_head: yes ? head : old?.qualified_head ?? null, ticks: (Number.isSafeInteger(old?.ticks) ? old.ticks : 0) + 1 });
+    }
+    facts.pilot_shadow = [...byPr.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.pr - b.pr).slice(0, SHADOW_FACTS_MAX);
+    if (pilotShadow?.error || !Array.isArray(pilotShadow?.prs)) facts.pilot_shadow_error = clean(pilotShadow?.error || 'the pilot shadow gave no answer this tick', R * 2);
+  }
   return facts;
 }
 
@@ -427,12 +445,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, pilotShadow }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, pilotShadow });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.
