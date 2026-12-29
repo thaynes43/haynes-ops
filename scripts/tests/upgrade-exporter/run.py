@@ -139,6 +139,8 @@ def dashboard_tests(panels):
                                                                 "Is anyone watching?": [areas(*AREAS[1:4])]})
     cases["the lane state is from before OP595, or Awaiting Schedule is unknown"] = (
         without("upgrade_renovate_awaiting", "upgrade_renovate_issue"), {**expected, "Not opened by Renovate yet": [4, NAN, None]})
+    cases["the lane is paused"] = ({**everything, "upgrade_lane_paused{}": 1}, {**expected, "Night lane": [AT, 2]})
+    cases["the last run failed and did not say whether the lane is paused"] = (without("upgrade_lane_paused"), expected)
     for hours, shown in ((47, None), (49, 49 * 3600)):
         cases[f"the Renovate issue last changed {hours} hours ago"] = (
             {**everything, "upgrade_renovate_issue_updated_timestamp_seconds{}": AT - hours * 3600},

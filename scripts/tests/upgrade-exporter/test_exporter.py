@@ -69,6 +69,20 @@ RENOVATE = {"renovate_awaiting_schedule": {"count": 7, "names": ["esphome to v20
             "renovate_issue_updated_at": "2026-12-28T08:54:57.000Z"}
 
 
+# The lane's note of a pause, and what a paused run with nothing owed writes: a short summary
+# without "history". "verify" and "morning" stay as the last full run left them. The lane's
+# side is pinned by scripts/upgrade-agent/lane-night-dryrun-selftest.mjs (OP754 and OP1558).
+PAUSED_AT = "2026-12-28T11:30:00.000Z"
+PAUSED = {"built": True, "mode": "dryrun", "paused": True, "revert": None, "ran": [], "note": "pause stops new upgrades",
+          "outstanding": [], "control": "paused"}
+
+
+def paused(**more):
+    summary = {"mode": "dryrun", "at": PAUSED_AT, "owed_work": PAUSED, "activity": None, "would_merge": None,
+               "why_none": "paused at the start of the tick: data.pause is set", "github_writes": 0, **more}
+    return {**recorded(X.LANE_STATE), "updated": PAUSED_AT, "summary": json.dumps(summary)}
+
+
 def with_events(*events, item="renovate-pr:new", about=None):
     """The recorded ledger and one more item with these events."""
     data = edited(X.LEDGER, "items", lambda items: items.update({item: {"name": "x", "type": "minor", "pr": 9001, **(about or {})}}))
@@ -119,6 +133,7 @@ class Normal(unittest.TestCase):
     def test_the_rest(self):
         found = samples()
         self.assertEqual(found["upgrade_lane_live",], 0)
+        self.assertEqual(found["upgrade_lane_paused",], 0)
         self.assertEqual(found["upgrade_renovate_pending_approval",], 4)
         for name in (X.LEDGER, X.LANE_STATE):
             self.assertEqual(found["upgrade_source_readable", name], 1)
@@ -156,14 +171,14 @@ class Unreadable(unittest.TestCase):
         found = samples(ledger=data)
         self.assertEqual(found["upgrade_source_readable", X.LEDGER], 0)
         self.assertEqual({key[0] for key in found}, {"upgrade_source_readable", "upgrade_source_data_timestamp_seconds",
-                                                     "upgrade_lane_live", "upgrade_renovate_pending_approval"})
+                                                     "upgrade_lane_live", "upgrade_lane_paused", "upgrade_renovate_pending_approval"})
         self.assertNotIn(("upgrade_source_data_timestamp_seconds", X.LEDGER), found)
 
     def no_state(self, data):
         found = samples(state=data)
         self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 0)
         self.assertEqual(sum(of(found, "upgrade_items").values()), 8)
-        for name in ("upgrade_attempts_recent", "upgrade_lane_live", "upgrade_renovate_pending_approval"):
+        for name in ("upgrade_attempts_recent", "upgrade_lane_live", "upgrade_lane_paused", "upgrade_renovate_pending_approval"):
             self.assertNotIn(name, {key[0] for key in found})
         self.assertNotIn(("upgrade_source_data_timestamp_seconds", X.LANE_STATE), found)
 
@@ -193,6 +208,10 @@ class Unreadable(unittest.TestCase):
         self.no_state(edited(X.LANE_STATE, "verify", lambda verify: verify.update(schema="haynes.upgrade-verify/v2")))
         data = recorded(X.LEDGER)
         self.no_ledger({**data, "events": data["events"].replace('"to":', '"state":')})
+
+    def test_a_run_without_a_pause_that_says_nothing_of_the_ledger(self):
+        self.no_state(edited(X.LANE_STATE, "summary", lambda summary: summary.pop("history")))
+        self.no_state(edited(X.LANE_STATE, "summary", lambda summary: summary["owed_work"].update(paused="yes")))
 
     def test_unknown_mode(self):
         self.no_state({**recorded(X.LANE_STATE), "mode": "paused"})
@@ -323,6 +342,40 @@ class Later(unittest.TestCase):
             for name in ("upgrade_items", "upgrade_items_by_age", "upgrade_item_age_days"):
                 self.assertEqual(of(found, name), of(whole, name), (name, since))
             self.assertEqual({key[3] for key in found if key[0] == "upgrade_attempts_recent"}, windows, since)
+
+
+class Paused(unittest.TestCase):
+    """data.pause is set: the lane runs and takes up nothing new. That is no fault (OP1558)."""
+
+    def test_a_pause_reads_as_a_pause(self):
+        found, before = samples(state=paused()), samples()
+        self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 1)
+        self.assertEqual(found["upgrade_lane_paused",], 1)
+        self.assertEqual(found["upgrade_source_data_timestamp_seconds", X.LANE_STATE], X.stamp(PAUSED_AT))
+        same = [key for key in before if key[0] not in ("upgrade_lane_paused", "upgrade_source_data_timestamp_seconds")]
+        self.assertEqual({key: found.get(key) for key in same}, {key: before[key] for key in same})
+
+    def test_it_does_not_bring_the_ledger_up_to_date(self):
+        self.assertAlmostEqual(samples(state=paused())["upgrade_source_data_timestamp_seconds", X.LEDGER],
+                               X.stamp("2026-12-28T06:00:00Z"), delta=60)
+
+    def test_a_paused_run_that_still_owes_work_writes_the_ledger(self):
+        found = samples(state=edited(X.LANE_STATE, "summary", lambda summary: summary.update(owed_work={**PAUSED, "outstanding": [{"pr": 1}]})))
+        self.assertEqual(found["upgrade_lane_paused",], 1)
+        self.assertEqual(found["upgrade_source_data_timestamp_seconds", X.LEDGER], LAST_RUN)
+
+    def test_a_paused_run_that_could_not_read_the_ledger_is_no_good_run(self):
+        state = paused(error="paused with unreadable history: owed verification and rollback are unknown")
+        found = samples(state=state)
+        self.assertEqual(found["upgrade_lane_paused",], 1)
+        self.assertEqual(found["upgrade_source_data_timestamp_seconds", X.LANE_STATE], X.stamp(json.loads(state["verify"])["at"]))
+
+    def test_a_run_that_failed_does_not_say(self):
+        """An error record has no word about a pause: the number is left out, not 0."""
+        summary = json.dumps({"mode": "dryrun", "at": PAUSED_AT, "error": "boom", "would_merge": None})
+        found = samples(state={**recorded(X.LANE_STATE), "error": "boom", "updated": PAUSED_AT, "summary": summary})
+        self.assertNotIn(("upgrade_lane_paused",), found)
+        self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 1)
 
 
 class Age(unittest.TestCase):

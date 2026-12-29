@@ -760,8 +760,10 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
 // pilotRecordRefusal, the PR's gates, strictCheckRefusal, the image pin and its hold,
 // pilotLeaf, the Gatus witness and the revert destination. A PR that passes them gets what
 // live's merge step reads next: evaluate() and the settle gate (night-merge.mjs), from the
-// tick's own rehearsal when that was of this PR. It keeps no copy of a rule. A PR that has a
-// blocker gets no further check, so refused PRs do not use up the runtime checks.
+// tick's own rehearsal when that was of this PR, and last what live asks as it reserves the
+// night's slot: is this exact change in the history, ready (pilotItem). It keeps no copy of a
+// rule. A PR that has a blocker gets no further check, so refused PRs do not use up the runtime
+// checks. When more PRs need a runtime check than one tick makes, the next tick starts after them.
 // What belongs to the lane, not the PR, is listed once: `tick` (the merge window, the night
 // CronJob, the history slot, the verifier, a pause or rollback stop, and what the rehearsal
 // found: a change lock it could not take, a shepherd Job that can merge) and `activation`
@@ -778,18 +780,26 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
 // catches a failure of the whole and records it; it never fails or holds the tick.
 export const SHADOW_LIMITS = Object.freeze({ max_prs: 50, max_deep: 5, budget_ms: 30e3, chars: 200 });
 const SHADOW_READ_MS = 15e3; // the most one read may take; less when less of the budget is left
+// The schedule of the lane (every 15 minutes). A tick's own time says whose turn it is, so the
+// rotation of the runtime checks needs no memory: no ConfigMap key holds it (OP1558).
+export const SHADOW_TURN_MS = 900e3;
+// Of n PRs that need a runtime check, the place where the tick of time `at` starts: `max` further
+// than the tick before, so ticks in a row reach all of them. In order when one tick can do all.
+export const shadowStart = (at, n, max) => (n > max ? (Math.floor(at / SHADOW_TURN_MS) * max) % n : 0);
 const UNCHECKED = 'not checked: ';
 const SHADOW_OUT_OF_TIME = `${UNCHECKED}the shadow time budget is used this tick`;
 export const NOT_CHECKED = Object.freeze(['the rollback claim', 'what live writes and reads again once it holds the change lock']);
 const windowGate = b => typeof b === 'string' && b.startsWith('outside the merge window (');
-const LOCK_UNPROVED = 'the expired live change lock still needs a proved outcome from history';
 // What the dry-run rehearsal of the merge step found that holds the tick, not one PR, in the
 // step's own words: a lock it could not take (or a pause it read before the take) and a Job
-// that can merge (F4). Then the two limits live applies to the clock before the call: `at` is
-// when the step ended, and live gets there no earlier.
+// that can merge (F4). A local run (no --write-state) takes no lock and so never asks what an
+// expired one did: M.LOCK_UNPROVED then stands for the question, and pilotShadow answers it.
+// Then the two limits live applies to the clock before the call: `at` is when the step ended,
+// and live gets there no earlier.
 export function stepConditions({ step, at, startedAt, windowOpen, rules }) {
   const { lock, shepherd_jobs: jobs } = step, out = [];
   if (lock.outcome === 'not-taken' || !['absent', 'free', 'expired'].includes(lock.before?.state)) out.push(lock.why);
+  else if (lock.before.state === 'expired' && lock.outcome.startsWith('not-taken')) out.push(M.LOCK_UNPROVED);
   if (jobs && (!jobs.readable || jobs.active.length)) out.push(`F4 ${jobs.why}`);
   const win = windowOpen(at), age = Math.round((at - startedAt) / 1000), max = M.lockConfig(rules).max_gate_age_seconds;
   if (!win.open && windowOpen(startedAt).open) out.push(`the merge window closed during the tick (now ${win.local})`);
@@ -833,11 +843,11 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
     return { refusals: M.evaluate({ repo, pr: rec.pr, head: rec.head, rules, now: clock(), run: timed, rereadPause: wait }).refusals,
       settle: M.settleCheck({ rules, scope: scopes?.get(rec.pr), facts: settleFacts ??= M.readSettleFacts(repo, rules, timed) }) };
   };
-  // The rehearsal has no proof of what an expired live lock did, so it leaves one that live
-  // would take over when history has the proof.
-  const lockProved = () => {
-    const old = M.readNamedConfigMap(M.LOCK.name, timed)?.cm?.data;
-    return !!old && !!H && priorMergeKnown(snapshot, H, rules)(old);
+  // The rehearsal has no proof of what an expired live lock did (a local run did not even ask),
+  // so ask as live does, with the proof from history. null: live would take the lock over.
+  const expiredLockWhy = () => {
+    const read = M.readNamedConfigMap(M.LOCK.name, timed), lock = M.lockStatus(read, now);
+    return lock.why ?? (lock.state === 'expired' && M.lockUnproved(read.cm.data, H && priorMergeKnown(snapshot, H, rules)) ? M.LOCK_UNPROVED : null);
   };
   const lane = { tick: [], activation: [], not_checked: [...NOT_CHECKED], deep_checked: 0, unchecked: [], omitted: 0, error: null };
   const tickWhy = why => { if (why && !lane.tick.includes(cut(why))) lane.tick.push(cut(why)); };
@@ -846,7 +856,7 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
     try { tickWhy(pilotControllerRefusal(timed, rules)); } catch (e) { tickWhy(`unreadable: the night CronJob (${scrubEvidence(M.publicDetail(e?.message), 120)})`); }
     tickWhy(H ? H.pilotHistoryRefusal(snapshot, now, rules) : 'ordinary upgrade held: durable history is unreadable or incomplete');
     tickWhy(pilotVerifierRefusal({ rules, V, verifier }));
-    for (const why of step ? stepConditions({ step, at: now, startedAt, windowOpen, rules }) : []) if (why !== LOCK_UNPROVED || !lockProved()) tickWhy(why);
+    for (const why of step ? stepConditions({ step, at: now, startedAt, windowOpen, rules }) : []) tickWhy(why === M.LOCK_UNPROVED ? expiredLockWhy() : why);
   }
   lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR and UPGRADE_NIGHT_PILOT_HEAD are required');
   if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) lane.activation.push('live selection requires the stateless-leaf class alone');
@@ -854,12 +864,12 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
   if (writes) lane.activation.push(writes);
   const cfg = V.verifyConfig(rules);
   let gatus = null;
-  const prs = [];
-  for (const rec of lanes.slice(0, limits.max_prs)) {
-    const entry = { pr: rec?.pr ?? null, head: rec?.head ?? null, qualifies: false, first_blocker: null, blockers: 0 };
+  const failed = e => `the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`;
+  // First what needs no read, of every PR. The PRs that pass it need a runtime check, and take
+  // turns when they are more than one tick checks.
+  const asked = lanes.slice(0, limits.max_prs).map(rec => {
     const blockers = [];
-    late = false;
-    const add = why => { if (why && !late) blockers.push(why); };
+    const add = why => { if (why) blockers.push(why); };
     try {
       const shape = pilotRecordRefusal(rec, { pr: rec.pr, head: rec.head });
       if (shape) add(shape);
@@ -868,46 +878,53 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
         for (const b of rec.gates?.blockers || []) if (windowGate(b)) tickWhy(b); else add(b);
         add(strictCheckRefusal(rec, factsByPr?.get(rec.pr), now, rules));
         if (!holdRules) add('unreadable: .renovate/holds.json5');
-        if (blockers.length) { /* refused already: no runtime check */ }
-        else if (lane.deep_checked >= limits.max_deep) add(`${UNCHECKED}at most ${limits.max_deep} PRs get the runtime check per tick`);
-        else if (left() < 1) add(SHADOW_OUT_OF_TIME);
-        else {
-          lane.deep_checked++;
-          const image = V.pilotImageChange(rec, L.githubJson(repo, `commits/${rec.head}`, timed), rules);
-          if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
-          const pinHold = image && holdRules && imagePinHold(rec, image, holdRules);
-          if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
-          const scope = scopes?.get(rec.pr);
-          const leaf = image ? pilotLeaf(rec, scope, initial, nsWithin, rules, V, image, ns => kgetTimed(pilotChartSourceArgs(ns))) : null;
-          add(leaf?.why);
-          if (leaf && !leaf.why) {
-            if (!cfg.ok) add(VERIFIER_INVALID);
-            else {
-              if (!gatus) {
-                const at = clock(), timeoutMs = share();
-                gatus = { at, answer: await getJson(V.gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds), timeoutMs) };
-                if (!gatus.answer && left() < 1) late = true;
-              }
-              add(V.pilotAppWitness(scope, initial.ks, gatus.answer, gatus.at, cfg.gatus_sample_max_age_seconds).why);
+      }
+    } catch (e) { add(failed(e)); }
+    return { rec, blockers };
+  });
+  const passed = asked.filter(x => !x.blockers.length), start = shadowStart(startedAt ?? now, passed.length, limits.max_deep);
+  for (const { rec, blockers } of [...passed.slice(start), ...passed.slice(0, start)]) {
+    late = false;
+    const add = why => { if (why && !late) blockers.push(why); };
+    try {
+      if (lane.deep_checked >= limits.max_deep) add(`${UNCHECKED}at most ${limits.max_deep} PRs get the runtime check per tick`);
+      else if (left() < 1) add(SHADOW_OUT_OF_TIME);
+      else {
+        lane.deep_checked++;
+        const image = V.pilotImageChange(rec, L.githubJson(repo, `commits/${rec.head}`, timed), rules);
+        if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
+        const pinHold = image && holdRules && imagePinHold(rec, image, holdRules);
+        if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
+        const scope = scopes?.get(rec.pr);
+        const leaf = image ? pilotLeaf(rec, scope, initial, nsWithin, rules, V, image, ns => kgetTimed(pilotChartSourceArgs(ns))) : null;
+        add(leaf?.why);
+        if (leaf && !leaf.why) {
+          if (!cfg.ok) add(VERIFIER_INVALID);
+          else {
+            if (!gatus) {
+              const at = clock(), timeoutMs = share();
+              gatus = { at, answer: await getJson(V.gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds), timeoutMs) };
+              if (!gatus.answer && left() < 1) late = true;
             }
-          }
-          if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
-          if (!blockers.length && !late) {
-            const { refusals, settle } = mergeReads(rec);
-            for (const b of [...refusals, ...settle.blockers.map(b => `settle gate: ${b}`)]) add(b);
+            add(V.pilotAppWitness(scope, initial.ks, gatus.answer, gatus.at, cfg.gatus_sample_max_age_seconds).why);
           }
         }
+        if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
+        if (!blockers.length && !late) {
+          const { refusals, settle } = mergeReads(rec);
+          for (const b of [...refusals, ...settle.blockers.map(b => `settle gate: ${b}`)]) add(b);
+        }
+        // a history that could not be read is the tick's condition above
+        if (!blockers.length && snapshot?.history) add(H.pilotItem({ history: snapshot.history, rec, repo, at: new Date(now).toISOString() }).why);
       }
-    } catch (e) {
-      add(`the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`);
-    }
+    } catch (e) { add(failed(e)); }
     if (late) blockers.push(SHADOW_OUT_OF_TIME);
-    if (blockers[0]?.startsWith(UNCHECKED)) lane.unchecked.push(entry.pr);
-    entry.qualifies = blockers.length === 0;
-    entry.first_blocker = cut(blockers[0] ?? null);
-    entry.blockers = blockers.length;
-    prs.push(entry);
   }
+  const prs = asked.map(({ rec, blockers }) => {
+    const pr = rec?.pr ?? null;
+    if (blockers[0]?.startsWith(UNCHECKED)) lane.unchecked.push(pr);
+    return { pr, head: rec?.head ?? null, qualifies: blockers.length === 0, first_blocker: cut(blockers[0] ?? null), blockers: blockers.length };
+  });
   lane.omitted = Math.max(0, lanes.length - limits.max_prs);
   return { prs, lane };
 }
@@ -941,7 +958,7 @@ export function scrubEvidence(text, cap = EVIDENCE_CHARS) {
     .replace(/\b(?:authorization|proxy-authorization|cookie|x-[a-z-]*token)\\*["']?\s*[:=]\s*\S+(?:\s+\S+)?/gi, '[redacted]')
     .replace(/\b(?:bearer|basic)\s+\S+/gi, '[redacted]')
     .replace(SECRET_QUERY, '[url]').replace(SECRET_PAIR, '[redacted]')
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+)/g, '[redacted]')
+    .replace(/\b(?:gh[pousr]_[\w.-]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+)/g, '[redacted]')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
     .replace(/(?<![\w.%+-])[\w.%+-]+:[^\s/@"'\\]+@(?!sha\d+:)[\w.-]+/g, '[redacted]') // user:password@host, not tag@sha256:
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[address]')

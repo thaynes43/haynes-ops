@@ -340,6 +340,17 @@ export function pilotHistoryRefusal(snapshot, now, rules, reservation = null) {
   return null;
 }
 
+// The history's own entry for exactly this change, ready to merge: { id, why }. Pure. Live asks
+// it when it reserves the slot (reservePilot); the dry-run shadow asks it too (OP1558). A PR the
+// lane sees for the first time has no entry until its tick has written the history.
+export function pilotItem({ history, rec, repo, at }) {
+  const { id } = RF.fromLaneRecord(rec, { repo, observed_at: at });
+  const prior = history.items.get(id);
+  const ready = prior?.item.state === 'needed' && prior.item.carrier?.pr === rec.pr && !prior.item.rollback &&
+    prior.desc?.from === rec.from && prior.desc?.to === rec.to && prior.desc?.type === rec.update_type;
+  return { id, why: ready ? null : 'ordinary upgrade held: the exact proposed change has no ready history item' };
+}
+
 export function reservePilot({ snapshot, rec, proof, repo, now, startedAt = now, rules, env, apply = applyHistory }) {
   const why = pilotHistoryRefusal(snapshot, now, rules);
   if (why) return { why };
@@ -349,12 +360,8 @@ export function reservePilot({ snapshot, rec, proof, repo, now, startedAt = now,
   }
   const { saved, history } = snapshot;
   const at = iso(now);
-  const item = RF.fromLaneRecord(rec, { repo, observed_at: at });
-  const prior = history.items.get(item.id);
-  if (prior?.item.state !== 'needed' || prior.item.carrier?.pr !== rec.pr || prior.item.rollback ||
-      prior.desc?.from !== rec.from || prior.desc?.to !== rec.to || prior.desc?.type !== rec.update_type) {
-    return { why: 'ordinary upgrade held: the exact proposed change has no ready history item' };
-  }
+  const item = pilotItem({ history, rec, repo, at });
+  if (item.why) return { why: item.why };
   const doc = structuredClone(saved.doc);
   doc.items[item.id].pilot = { ...proof, pr: rec.pr, head: rec.head };
   const deadline = iso(startedAt + lock.max_gate_age_seconds * 1000 + M.MERGE_CALL_TIMEOUT_MS);
