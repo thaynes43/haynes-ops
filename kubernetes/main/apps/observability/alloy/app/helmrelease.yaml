@@ -249,7 +249,7 @@ spec:
             }
 
             loki.process "pods" {
-              forward_to = [loki.relabel.compare.receiver]
+              forward_to = [loki.write.loki.receiver]
 
               stage.cri { }
 
@@ -445,32 +445,6 @@ spec:
                   expression = `(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key)(?:=|%3d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)`
                   replace    = "REDACTED"
                 }
-              }
-            }
-
-            // COMPARISON PHASE (OP578), removed by the next change. Promtail still ships every
-            // line, so Alloy's copy must not match any existing selector: one extra label on top of
-            // the normal ones would count each line twice, in the rules that have a threshold
-            // (MamGovernorActuationFailing, McpConnectorAuthRejectionBurst, ...) and on the
-            // sigoalumni dashboard. So every label is renamed: namespace -> alloy_namespace,
-            // app -> alloy_app, and so on. Read the copy with {agent="alloy"}.
-            loki.relabel "compare" {
-              forward_to = [loki.write.loki.receiver]
-
-              rule {
-                action      = "labelmap"
-                regex       = "(.+)"
-                replacement = "alloy_$1"
-              }
-
-              rule {
-                action = "labelkeep"
-                regex  = "alloy_.+"
-              }
-
-              rule {
-                target_label = "agent"
-                replacement  = "alloy"
               }
             }
 
