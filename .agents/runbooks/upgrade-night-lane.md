@@ -2361,10 +2361,10 @@ opened by Renovate yet" of the Grafana page Updates. From 2 days on the panel sh
   run, not as it is now.
 - **The total number of dependencies is unknown.** Renovate shortens "Detected Dependencies"
   until the issue fits, and the numbers behind the managers count what is left. It gives no
-  total. Looked at on 2026-12-29: Renovate's job log on developer.mend.io needs a login that
-  the lane does not have; GitHub's dependency graph has Go, Python and Actions packages but no
-  container images or charts; a Renovate run of our own would be a new heavy job. So "5. Out of
-  date" on the page says Unknown for haynes-ops.
+  total. Looked at on 2026-12-29: Renovate's portal, developer.mend.io, which may have it, needs
+  a login that the lane does not have; GitHub's dependency graph has Go, Python and Actions
+  packages but no container images or charts; a Renovate run of our own would be a new heavy
+  job. So "5. Out of date" on the page says Unknown for haynes-ops.
 
 **Fixed phone template (story 890, Tom's ruling Q-548-08, 2026-11-18).** Summary first,
 then the punch list, then the upgrades. Empty sections have no heading. The five-PR
