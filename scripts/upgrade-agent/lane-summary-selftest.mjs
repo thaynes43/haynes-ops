@@ -347,6 +347,41 @@ section('4. reverts and fixed section order');
   ok(headings.join(' ') === 'NEED YOU: FAILED: REVERTED: PR CHECKS: UPGRADED:', 'verification failures and reverts precede routine PR checks and upgrades');
 }
 
+section('4a. a failed merge that stays in place, and the pilot of the night (OP556)');
+{
+  const items = { k: { name: 'ghcr.io/home-operations/kromgo', to: '1.0.1', pr: 5617 } };
+  const gaveUp = (cls, more = [], o = {}) => compose({ mode: 'live', doc: { events: [ev('escalated', '2026-11-13T06:00:00Z', 'k', 5617, { class: cls }), ...more], items }, ...o }).morning.text;
+  for (const [cls, words] of [['revert-time-box', ': the lane ran out of time'], ['cannot-tell-which-change', ': cause unclear'], ['revert-pr-closed', ': its revert PR was closed'], ['revert-write-denied', ': GitHub refused the revert'], ['new-class', '']]) {
+    const t = gaveUp(cls);
+    ok(lines(t)[0].includes(' 1 need you') && lines(t).slice(1).join('\n') === `NEED YOU:\n- #5617 kromgo: failed, NOT taken back${words}`, `a given-up revert (${cls}) needs the reader`, t);
+  }
+  ok(gaveUp('revert-time-box', [ev('resolved', '2026-11-13T07:00:00Z', 'k', 5617)]) === `Updates 13 Nov: ${quietCounts}`, 'settled by a person since: nothing is left to say');
+  ok(compose({ mode: 'live', doc: { events: [ev('escalated', '2026-11-11T06:00:00Z', 'k', 5617, { class: 'revert-time-box' })], items } }).morning.text === `Updates 13 Nov: ${quietCounts}`, 'one given up before the message\'s span is not repeated');
+  const sick = compose({ mode: 'live', doc: { events: [ev('revert-merged', '2026-11-13T06:00:00Z', 'k', 5617), ev('recovery-failed', '2026-11-13T07:00:00Z', 'k', 5617, { reason: 'not-ready' })], items } }).morning.text;
+  ok(sick.includes('1 reverted') && sick.includes('NEED YOU:\n- #5617 kromgo: taken back, but still not healthy') && !/NOT taken back/.test(sick), 'a revert that did not help needs the reader too, and is not called missing', sick);
+  for (const [state, open] of [['failed', true], ['reverting', true], ['reverted_unverified', false], ['merged_unverified', false], ['awaiting_pin', false]]) {
+    const t = compose({ mode: 'live', doc: { events: [], items }, owed: [{ pr: 5617, state }] }).morning.text;
+    ok(t.includes('- #5617 kromgo: failed, NOT taken back yet') === open && lines(t)[0].includes(`${open ? 1 : 0} need you`), `the lane's merge in state ${state} ${open ? 'needs' : 'does not need'} the reader`, t);
+  }
+  ok(lines(gaveUp('revert-time-box', [], { owed: [{ pr: 5617, state: 'failed' }] })).filter(l => l.includes('#5617')).length === 1, 'one change, one line');
+  const long = gaveUp('revert-time-box', [], { records: Array.from({ length: 60 }, (_, n) => ({ pr: 4000 + n, lane: 'LANE-B-OWNER', class: 'major', package: `package-${n}` })) });
+  ok(bytes(long) <= 1000 && long.includes('- #5617 kromgo: failed, NOT taken back') && lines(long)[0].includes('61 need you'), 'a long message keeps it: it is the first line of NEED YOU');
+
+  const night = (pilotNight, o = {}) => compose({ mode: 'live', doc: { events: [], items, meta: {} }, prevText: null, pilotNight, ...o });
+  const pilot = (o = {}) => ({ pr: 5617, name: items.k.name, in_time: true, late: false, why: 'settle gate: cilium is settling', ...o });
+  const line = m => lines(m.morning.text).find(l => l.startsWith('Pilot ')) ?? null;
+  const early = night(pilot()), next = o => night(pilot(o), { prevText: JSON.stringify({ ...early.morning, night: '2026-11-13' }) });
+  ok(line(early) === 'Pilot #5617 kromgo: not merged; settle gate: cilium is settling' && lines(early.morning.text)[0].includes('0 need you'), 'a pilot that did not merge: one line with the reason, no action asked', early.morning.text);
+  ok(line(next({ in_time: false, why: 'outside the merge window (01:30-04:45)' })) === line(early) && line(next({ late: true, why: 'too late' })) === line(early) && line(next({ why: 'checks failed' })) === 'Pilot #5617 kromgo: not merged; checks failed', 'only a later reason from the pilot\'s time replaces it');
+  ok(line(night(pilot({ in_time: false, why: 'outside' }))) === 'Pilot #5617 kromgo: not merged; no run checked it in its time' && line(night(pilot({ late: true, why: 'too late' }))) === 'Pilot #5617 kromgo: not merged; too late', 'no run in its time, and a run that only came too late');
+  ok(line(night(pilot({ name: null }))) === line(early), 'a pilot no longer in the open list keeps its name from the history');
+  ok(line(night(pilot(), { doc: null })) === 'Pilot #5617 kromgo: not known whether it merged', 'with the history unreadable it claims nothing');
+  const slot = (state, at = '2026-11-13T07:00:00.000Z') => ({ events: [], items, meta: { pilot: { pr: 5617, at, state } } });
+  ok(line(night(pilot(), { doc: slot('reserved') })) === 'Pilot #5617 kromgo: the answer to its merge call is not known yet' && line(night(pilot(), { doc: slot('merged') })) === null && line(night(pilot(), { doc: slot('no-merge') })) === line(early), 'the night\'s slot decides: unknown, merged, not merged');
+  ok(line(night(pilot(), { doc: { events: [ev('merged', '2026-11-13T08:00:00Z', 'k', 5617)], items, meta: {} } })) === null, 'merged by anyone: no such line');
+  ok(line(night(undefined)) === null && !('pilot_night' in night(undefined).morning.facts), 'no pilot this night: no line and no fact');
+}
+
 section('5. finish by the last local tick, including DST');
 {
   const start = compose({ prevText: JSON.stringify(PREV), now: at('2026-11-13T06:00:00Z') });

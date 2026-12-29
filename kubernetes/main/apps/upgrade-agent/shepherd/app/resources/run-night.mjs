@@ -637,6 +637,12 @@ export function pilotControllerRefusal(run, rules) {
     c.spec?.concurrencyPolicy === 'Forbid' && c.spec.suspend === false ? null : 'the night CronJob is suspended or its controller state is unreadable';
 }
 
+// The least time of night.claim.time_budget_seconds (counted from the run's start) that must be
+// left when the pilot reserves the night's one slot (OP556). The checks after the reservation
+// read the rollback claim within that budget, about 40 s later; past it they refuse, and the
+// night's slot is used for nothing.
+export const PILOT_RESERVE_MIN_LEFT_SECONDS = 60;
+
 // Live asks for both halves at once (pilotRecoveryRefusal). The dry-run shadow asks for them
 // apart (OP1544): the verifier's half is about this tick, the other is what an activation sets.
 const NO_RECOVERY = 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
@@ -735,6 +741,8 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
       } catch { return 'the ordinary pilot preflight could not be read at the merge boundary'; }
     },
     reserve() {
+      const left = Math.floor((claimDeps?.budget.left() ?? 0) / 1000);
+      if (left < PILOT_RESERVE_MIN_LEFT_SECONDS) return { why: `this run was too slow: ${left}s of its time budget are left, under the ${PILOT_RESERVE_MIN_LEFT_SECONDS}s the last checks need; the night's slot stays unused` };
       return H.reservePilot({ snapshot: H.readReplay(run), rec, proof: { ...leaf, app, image }, repo: REPO, now: clock(), startedAt, rules, env: childEnv });
     },
   };
@@ -1444,6 +1452,7 @@ async function tick() {
   const eligible = lanes.filter(r => r.gates.would_be_eligible).sort(order);
   const holder = `upgrade-night/${process.env.HOSTNAME || 'local'}/${randomBytes(4).toString('hex')}`;
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
+  const pilotOpen = M.pilotWindow(windowOpen);
 
   // Judge earlier merges before selecting an upgrade. Rollback work can span ticks
   // while CI or recovery runs, so the history takes priority over the ordinary queue.
@@ -1482,7 +1491,7 @@ async function tick() {
   let pilotGuard = null;
   if (noSelection) pilot.blockers.push(noSelection);
   else {
-    const reason = pilotRecordRefusal(candidate, PILOT) ?? M.pilotNightRefusal(PILOT_NIGHT, now, rules.night.timezone);
+    const reason = pilotRecordRefusal(candidate, PILOT) ?? M.pilotNightRefusal(PILOT_NIGHT, now, rules.night.timezone) ?? pilotOpen(now).why;
     if (reason) pilot.blockers.push(reason);
     else {
       pilot.blockers.push(...candidate.gates.blockers);
@@ -1511,7 +1520,7 @@ async function tick() {
   const stepHold = noSelection ?? (MODE === 'live' && !pick ? pilot.blockers[0] : null);
   const step = rollback?.step ?? (stepHold
     ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: stepHold }, verdict: { verdict: 'not-run', why: stepHold } }
-    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
+    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen: MODE === 'live' && pick ? pilotOpen : windowOpen, tickStartedAt: now,
       pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
   const verdict = step.verdict;
   // OP1544: in dry-run, which lane-A PRs the live pilot rule would accept (read-only, bounded;
@@ -1520,6 +1529,10 @@ async function tick() {
   const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes: [...lanes].sort(order), scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts: (ns, get) => nsCache.get(ns) ?? readNs(ns, get), snapshot, V, H, C, rules, run, clock, token,
     write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, memory: ver.memory, factsByPr, holdRules, stop: noSelection ?? null,
     step, startedAt: now, windowOpen }) : null;
+  // OP556: what this run says about the pilot, for the morning message of its one night. late:
+  // the run began in the pilot's time and ran past it, so its answer is about the clock.
+  const pilotNight = MODE === 'live' && PILOT && !M.pilotNightRefusal(PILOT_NIGHT, now, night.timezone) ? { pr: PILOT.pr, name: candidate?.package ?? null, in_time: pilotOpen(now).open,
+    late: !!pick && !pilotOpen(clock()).open, why: pilot.blockers[0] ?? [...(verdict.pr_refusals || []), ...(verdict.lane_refusals || [])][0] ?? verdict.why ?? verdict.merge_call ?? null } : undefined;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
@@ -1728,6 +1741,7 @@ async function tick() {
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
         workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
+        owed: summary.owed_work.outstanding, pilotNight,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
