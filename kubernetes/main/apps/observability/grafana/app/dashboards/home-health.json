@@ -609,7 +609,8 @@
           "refId": "A",
           "legendFormat": "{{result}}"
         }
-      ]
+      ],
+      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 11,
@@ -678,7 +679,7 @@
           "legendFormat": "p95"
         }
       ],
-      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
+      "description": "Includes the length of a Z-Wave jam that a ping ended (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 12,
