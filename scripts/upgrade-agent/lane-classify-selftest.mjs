@@ -210,9 +210,13 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
   q.files = ['kubernetes/main/apps/downloads/qbittorrent/app/helmrelease.yaml'];
   q.packages = [{ name: 'ghcr.io/home-operations/qbittorrent', update: 'minor', from: '5.2.4', to: '5.3.0' }];
   q.labels = ['type/minor'];
-  const qr = expectLane('qBittorrent 5.3 is held (holds.json5 <5.3.0)', q, 'LANE-B-OWNER', 'hold');
+  const qr = expectLane('qBittorrent 5.3.0 is held (the tracker lists 5.3.1 and newer)', q, 'LANE-B-OWNER', 'hold');
   ok(qr.rules.includes('qbittorrent-allowed-client'), 'qBittorrent rule recorded');
-  q.packages[0].to = '5.2.5'; q.packages[0].update = 'minor';
+  for (const to of ['5.2.5', '5.4.0', '6.0.0', '5.30.1']) {
+    q.packages[0].to = to;
+    expectLane(`qBittorrent ${to} is held (not on the tracker's list)`, q, 'LANE-B-OWNER', 'hold');
+  }
+  q.packages[0].to = '5.3.1';
   expectLane('qBittorrent minor inside the hold still needs the MAM list (not evaluated in step 1)', q, 'LANE-B-AGENT', 'rule-not-evaluated');
   const pr = fact(4477);
   pr.packages = [{ name: 'docker.io/alpine/kubectl', update: 'patch', from: '1.37.1', to: '1.38.0-rc.1' }];

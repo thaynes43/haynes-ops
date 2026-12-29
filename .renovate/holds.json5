@@ -271,15 +271,16 @@
     // The four holds below constrain 4-part image tags (e.g. 4.0.20.3012) with a plain range, like the other docker holds here. Docker versioning has no ranges, so Renovate falls back to npm semver and coerces the tag (4.0.21.3030 -> 4.0.21) before comparing; checked against Renovate 44.224.2 filterVersions.
     {
       description: [
-        'HELD ghcr.io/home-operations/qbittorrent 5.3.0 and newer: the private tracker\'s approved-client list stops at the 5.2.x line. 5.2.x patches stay allowed.',
-        'Reason: MyAnonaMouse approves clients per minor line and says not to auto-update. Its public page https://www.myanonamouse.net/tor/allowed_clients.php read 2026-11-09T23:51Z says "qBittorrent latest 5.2.x recommended from 5.0.1 to latest 5.2.x line" and "do not auto update clients, as new versions not listed below are not automatically allowed". The 5.3.0 image also moves libtorrent from the 2.0 line to the 2.1 line.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4150 (5.3.0, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift (widen to the newly listed line) when https://www.myanonamouse.net/tor/allowed_clients.php lists the 5.3.x line; an agent can read the page without a login. Then merge the bump by hand per the autoMerge.json5 qBittorrent carve-out.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
+        'HELD ghcr.io/home-operations/qbittorrent to 5.3.1 and newer inside the 5.3 line. Everything else (5.2.5, 5.3.0, 5.4 and up) is not on the private tracker\'s approved-client list.',
+        'Reason: MyAnonaMouse approves clients by version. Its public page https://www.myanonamouse.net/tor/allowed_clients.php read 2026-12-29T00:20Z lists for qBittorrent "5.3.1 to latest 5.3.x line" and "from 5.0.1 to 5.2.4", and says "do not auto update clients, as new versions not listed below are not automatically allowed". An unlisted client is refused as "Unauthorized Client". On 2026-11-09 the page still said "5.0.1 to latest 5.2.x line", so it can close a line later.',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4150 (5.3.0, closed under the first form of this hold).',
+        'Resume: MANUAL — change the pattern when the page lists a newer line (5.4), and also when it closes the 5.3 line at a version; an agent can read the page without a login. Then merge the bump by hand per the autoMerge.json5 qBittorrent carve-out. Going back to 5.2.4 needs no change here: put the old tag back and keep this rule.',
+        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Amended: 2026-12-29 under story 677 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/677), was <5.3.0.',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/qbittorrent'],
-      allowedVersions: '<5.3.0',
+      // A regex, unlike its neighbours: this hold needs a lower and an upper bound, and lane-classify.mjs reads one comparison or a regex, not '>=5.3.1 <5.4.0'.
+      allowedVersions: '/^5\\.3\\.[1-9]\\d*$/',
     },
     {
       description: [
