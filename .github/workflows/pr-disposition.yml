@@ -111,6 +111,9 @@ jobs:
               // comfyui — automerge:false (our own image; a restart is a cold model load and a
               // new ComfyUI version needs a render check) → supervised merge.
               { re: /^kubernetes\/[^/]+\/apps\/ai\/stable-diffusion\/comfyui\//, dispo: 'disposition:manual-only' },
+              // whisper — automerge:false (our own GPU image; CI has no GPU, so a new image
+              // needs a real transcription on the card first) → supervised merge.
+              { re: /^kubernetes\/[^/]+\/apps\/ai\/wyoming-protocol\/whisper\//, dispo: 'disposition:manual-only' },
               // qbittorrent — PATCH auto-merges within the MAM-approved minor line (let the
               // path-tier prediction handle it); MINOR/MAJOR/digest are automerge:false → manual.
               { re: /^kubernetes\/[^/]+\/apps\/downloads\/qbittorrent\//, dispo: 'disposition:manual-only', patchAuto: true },

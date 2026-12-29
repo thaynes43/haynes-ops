@@ -20,7 +20,7 @@ spec:
         #
         # Routing (kube-prometheus-stack alertmanager.yaml): severity=critical
         # -> Pushover; everything else -> "null" (visible in the
-        # Alertmanager/Grafana UI only). Both rules here are deliberately
+        # Alertmanager/Grafana UI only). Every rule here is deliberately
         # warning: pending firmware is housekeeping, not an incident, and the
         # whole point of disabling auto_upgrade was to keep switch reboots on a
         # human's schedule. Do NOT promote them to critical without a ruling —
@@ -51,29 +51,130 @@ spec:
           labels:
             severity: warning
             scope: host
-        # The blind spot the rule above cannot see on its own. unpoller serves
+        # The slow half of the rule above (OP659): the same version now as 90 days
+        # ago, and a newer one on offer. 90 days is the limit the story set. The
+        # 6h window only bridges a gap in the old data. A device that is offline
+        # is offered nothing, so it shows up in UniFiDeviceOffline instead.
+        - alert: UniFiDeviceFirmwareOld
+          annotations:
+            summary: >-
+              UniFi {{ $labels.name }} ({{ $labels.type }}) has run firmware {{ $labels.version }} for over 90 days and a newer one is offered.
+            description: >-
+              {{ $labels.name }} ({{ $labels.type }}) runs the same firmware,
+              {{ $labels.version }}, as 90 days ago, and the controller offers a newer
+              version. Update it by hand in the order given in UniFiDeviceFirmwareAvailable,
+              which fires for the same device. Clears by itself once the device runs
+              another version.
+          expr: |-
+            max by (name, type, site_name, version) (unpoller_device_info)
+              and on (name, type, site_name, version)
+                last_over_time(unpoller_device_info[6h] offset 90d)
+              and on (name, type, site_name)
+                unpoller_device_upgradable == 1
+          for: 6h
+          labels:
+            severity: warning
+            scope: host
+        # Why this exists (OP659): the access point "Garage U7 Outdoor" was
+        # offline from before 2026-08-07, the first unpoller data, until at least
+        # 2026-12-28, and nothing said so.
+        #
+        # The signal is uptime 0. The controller keeps an adopted device in its
+        # list while it is offline and reports no uptime for it, so unpoller
+        # exports 0 and the series stays. Access points, switches, power units
+        # and the cable modem are all exported this way. The gateway cannot be
+        # seen offline: it runs the controller, so a dead gateway is
+        # UniFiExporterNoData. A device that is removed from the controller loses
+        # its series and its alert.
+        #
+        # From August to December 2026 a restart or firmware install of an access
+        # point, switch or power unit read 0 for 5 minutes at most. The modem once
+        # read 0 for 2h18m (2026-11-09) while its own uptime kept counting: the
+        # controller had lost it and found it again after a controller restart.
+        #
+        # The two "unless" lines hold it back when the reading says nothing about
+        # one device:
+        #   - unpoller serves an old snapshot (see UniFiExporterNoData);
+        #   - half of the devices or more read 0 at once, which is the controller
+        #     or a whole-site fault (see UniFiMostDevicesOffline).
+        #
+        # keep_firing_for carries a firing alert over the short breaks that an
+        # unpoller or gateway restart makes. Without it, each one would clear the
+        # alert and start a new hour. The price: it clears 15 minutes after the
+        # device is back.
+        - alert: UniFiDeviceOffline
+          annotations:
+            summary: >-
+              UniFi {{ $labels.name }} ({{ $labels.type }}) has been offline for over an hour.
+            description: >-
+              {{ $labels.name }} ({{ $labels.type }}) is still adopted in the UniFi
+              controller but has not been connected for over an hour. Check its power,
+              then its cable and the switch port that feeds it (PoE for access points),
+              then Devices -> {{ $labels.name }} in the UniFi controller. Clears by itself
+              about 15 minutes after the device is back, or after it is removed from the
+              controller.
+          expr: |-
+            max by (name, type, site_name) (unpoller_device_uptime_seconds) == 0
+              unless on () max(unpoller_prometheus_cache_age_seconds) > 300
+              unless on () avg(max by (name, type, site_name) (unpoller_device_uptime_seconds) == bool 0) >= 0.5
+          for: 1h
+          keep_firing_for: 15m
+          labels:
+            severity: warning
+            scope: host
+        # One alert in place of one for each device. On 2026-08-14 the controller
+        # stalled for a day, still answered unpoller, and reported all 25 devices
+        # at uptime 0. Since then only short controller restarts did this, for 1
+        # or 2 minutes each.
+        - alert: UniFiMostDevicesOffline
+          annotations:
+            summary: >-
+              UniFi reports {{ $value | humanizePercentage }} of its devices offline for over an hour.
+            description: >-
+              Half of the UniFi devices or more read as offline at the same time for over
+              an hour, so UniFiDeviceOffline is held back. If the network still works, the
+              controller is at fault, not the devices: check the UDM SE at
+              https://192.168.0.1 (load, storage, Network application). If it does not,
+              look for one shared cause, such as power or an aggregation switch.
+          expr: |-
+            avg(max by (name, type, site_name) (unpoller_device_uptime_seconds) == bool 0) >= 0.5
+          for: 1h
+          keep_firing_for: 15m
+          labels:
+            severity: warning
+            scope: host
+        # The blind spot the rules above cannot see on their own. unpoller serves
         # /metrics happily (up == 1, and the Gatus check stays green) even when
-        # its controller login fails or the UDM stops answering the API — it
-        # simply stops exporting per-device series, and "no device is
-        # upgradable" looks exactly like "no devices". So this watches the
-        # METRIC, not the target.
+        # its controller login fails or the UDM stops answering the API. So this
+        # watches the METRICS, not the target, in both ways they can go bad:
+        #   - no per-device series at all: unpoller is down, or has not had one
+        #     good poll since it started. "No device is upgradable" then looks
+        #     exactly like "no devices".
+        #   - old series: once it has had a good poll, unpoller keeps serving that
+        #     snapshot while later polls fail, so every device looks frozen
+        #     (seen 2026-11-12, 15 min). It polls every 60s; the cache age is the
+        #     only honest signal. Do not use unpoller_controller_up: it comes from
+        #     the same snapshot and stayed 1 through every failed poll.
         #
         # Not a duplicate of the stock TargetDown (general.rules, warning, 10m)
         # or of the unpoller Gatus endpoint: both of those only catch the
         # scrape failing. Neither fires in the case this one exists for.
         - alert: UniFiExporterNoData
           annotations:
-            summary: No UniFi device metrics from unpoller for 15 min.
+            summary: No fresh UniFi device metrics from unpoller for 15 min.
             description: >-
-              unpoller has not exported unpoller_device_upgradable for 15 minutes, so
-              UniFiDeviceFirmwareAvailable is blind and pending firmware will go unnoticed.
-              The exporter can be up and serving while this is true — it means the poll of
-              the controller is failing, not that the pod is down. Check
+              unpoller has exported no device metrics, or only an old snapshot, for 15
+              minutes, so the other UniFi rules are blind: pending firmware and offline
+              devices will go unnoticed. The exporter can be up and serving while this is
+              true — it means the poll of the controller is failing, not that the pod is
+              down. Check
               `kubectl logs -n observability deploy/unpoller --tail=50` for UniFi login /
               API errors, the UDM SE itself at https://192.168.0.1, and the
               UP_UNIFI_DEFAULT_USER / _PASS credentials in the unpoller ExternalSecret
               (1Password). A wedged UDM that is still "up" has form (2026-09-13).
-          expr: absent(unpoller_device_upgradable)
+          expr: |-
+            absent(unpoller_device_upgradable)
+              or max(unpoller_prometheus_cache_age_seconds) > 300
           for: 15m
           labels:
             severity: warning

@@ -477,6 +477,13 @@ function installExitRelease() {
   process.once('SIGTERM', () => { releaseOnExit('SIGTERM'); process.exit(143); });
 }
 
+// Whether an expired lock is a live merge whose outcome nobody has proved: `old` is the lock's
+// data, `known` answers from history. Live asks it here; the dry-run shadow asks it of a lock
+// its rehearsal did not take (OP1558).
+export const LOCK_UNPROVED = 'the expired live change lock still needs a proved outcome from history';
+export const lockUnproved = (old, known) => old.mode === 'live' &&
+  ['merging', 'merge-unknown', 'merged-awaiting-verification'].includes(old.phase) && !known?.(old);
+
 export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, run, env, revert = null, priorMergeKnown = null }) {
   const read = readNamedConfigMap(LOCK.name, run);
   const before = lockStatus(read, now);
@@ -485,10 +492,7 @@ export function takeLock({ holder, purpose, mode, pr, head, now, leaseSeconds, r
     old.holder.startsWith('upgrade-night/') && old.phase === 'merged-awaiting-verification' &&
     old.pr === String(revert.pr) && old.merge_commit === revert.sha;
   if (!own && !['absent', 'free', 'expired'].includes(before.state)) return { taken: false, before, why: before.why };
-  if (!revert && before.state === 'expired' && old.mode === 'live' &&
-      ['merging', 'merge-unknown', 'merged-awaiting-verification'].includes(old.phase) && !priorMergeKnown?.(old)) {
-    return { taken: false, before, why: 'the expired live change lock still needs a proved outcome from history' };
-  }
+  if (!revert && before.state === 'expired' && lockUnproved(old, priorMergeKnown)) return { taken: false, before, why: LOCK_UNPROVED };
   const data = own ? { ...old, holder, expires_at: iso(Math.max(Date.parse(old.expires_at), now + leaseSeconds * 1000)) } : {
     schema: LOCK_SCHEMA, holder, purpose, mode, phase: 'taken', pr: pr ? String(pr) : '', head: head || '',
     taken_at: iso(now), expires_at: iso(now + leaseSeconds * 1000), lease_seconds: String(leaseSeconds),
@@ -1204,7 +1208,8 @@ export function parseRecord(body, cfg) {
 // lane's own wording; any of these shapes means something else got in, and the record is
 // refused (not written) with the reason.
 const SECRET_SHAPES = Object.freeze([
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}/, 'a GitHub token'], [/\bgithub_pat_[A-Za-z0-9_]{20,}/, 'a GitHub token'],
+  // both shapes: ghs_<36 letters and digits>, and since 2026 ghs_<number>_<JSON web token> (OP1558)
+  [/\bgh[pousr]_(?:[A-Za-z0-9]{20,}|[A-Za-z0-9]+_eyJ)/, 'a GitHub token'], [/\bgithub_pat_[A-Za-z0-9_]{20,}/, 'a GitHub token'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key'], [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./, 'a JSON web token'],
   [/\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i, 'a URL with credentials'], [/\bbearer\s+[A-Za-z0-9._~+/-]{12,}/i, 'a bearer credential'],
   [/\b(?:password|passwd|secret|api[_-]?key|client[_-]?secret)\s*["']?\s*[:=]\s*\S/i, 'a credential assignment'],

@@ -58,9 +58,15 @@
 # replaced under the same name, such as the rescue hold pod with a smaller limit, then
 # never has the old pod's peak divided by the new pod's limit. An id without a uid
 # matches no limit and gives no warning. max by (pod, uid) keeps
-# one series across a container restart in the same pod. A kill between two 15s
-# samples, or in the 60 to 90 seconds between the first high sample and the warning,
-# comes first.
+# one series across a container restart in the same pod. It has no "for" (OP1556): the
+# peak stays in the window for 5 minutes, so a wait mostly delays the warning. On
+# 2026-12-28 a wait of 1 minute left 117 seconds before a kill. A kill between two 15s
+# samples, or before the next evaluation (every 30s), still comes first. The window
+# keeps the peak and not the limit. So three cases warn, for 30 minutes, that the wait
+# kept silent, because the limit in use is reported for under a minute. Two are real
+# peaks: one just before a pod ends, whose warning also shows after a resume under the
+# same name; and one whose limit was missing and comes back for a moment. One is false:
+# after a raise in place, memory jumps while the old limit is still reported (up to 60s).
 #
 # DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow (OP1480): a claim
 # home-<session> has under 15% of its bytes, or under 10% of its inodes, free for 15
@@ -196,7 +202,6 @@ spec:
                 "session", "$1", "pod", "(.+)"
               )
             ) > 0.85
-          for: 1m
           keep_firing_for: 30m
           labels:
             severity: warning

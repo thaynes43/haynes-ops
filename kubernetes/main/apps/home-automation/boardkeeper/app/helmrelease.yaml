@@ -28,7 +28,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/boardkeeper
-              tag: 0.1.0-8d9cb4dc7fbf697d22d351a9f2db78228d90abdf@sha256:423a26089aea789f0909474c9bf594b31c4cab268989d62c37a8152436c1f4d7
+              tag: 0.1.0-791f9c71cf23429d12b2045e14086e1c314bfaf5@sha256:1e5057cd46e15d34b8fc5e63dc218a828998739967dd89ffe1878a98fe2d13a7
             env:
               BOARD_PLAN: /run/board/plan.toml
               BOARD_FILE: /data/board.db

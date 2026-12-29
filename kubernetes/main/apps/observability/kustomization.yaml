@@ -20,3 +20,4 @@ resources:
   - ./unpoller/ks.yaml
   - ./prometheus-pve-exporter/ks.yaml
   - ./dns-canary/ks.yaml
+  - ./upgrade-exporter/ks.yaml

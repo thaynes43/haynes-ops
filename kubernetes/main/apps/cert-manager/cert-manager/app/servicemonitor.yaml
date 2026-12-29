@@ -1,0 +1,23 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/servicemonitor_v1.json
+# The certificate expiry dates that prometheusrule.yaml reads (OP564).
+#
+# Not the chart value prometheus.servicemonitor.enabled: that also changes the pod
+# annotations of all three Deployments and restarts cert-manager.
+#
+# Only the leader of the three controller pods serves certmanager_certificate_*. The
+# other two answer without those series, so every rule takes the max over the pods.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cert-manager
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cert-manager
+      app.kubernetes.io/component: controller
+  endpoints:
+    - port: http-metrics
+      # Keeps the certificate's own namespace label. Without this every certificate
+      # gets namespace="cert-manager", the namespace of the pod that was read.
+      honorLabels: true

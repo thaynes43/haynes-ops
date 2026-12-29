@@ -92,6 +92,16 @@
 // read of its own) and the tick writes it to data.morning (field manager upgrade-night-summary)
 // and a delivery copy, morning_* keys only, to ConfigMap upgrade-orphan-report, which the health
 // gate's 06:30 CronJob sends at Pushover priority -1.
+//
+// OP1544 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1544):
+// every tick ends with one JSON evidence line on stderr (tickEvidence(), schema
+// haynes.upgrade-night-tick/v1), built from the summary alone, scrubbed and capped, so each
+// tick of a night stays in the log, not only the last one in the state.
+// summary.github_writes_by_kind splits summary.github_writes into records, retries, mirrors
+// (story 593's terminal record edits, which now have a log line too) and rollback. In dry-run,
+// pilotShadow() asks of every lane-A PR, read-only, what the live pilot would answer with that
+// PR pinned (summary.pilot_shadow); dry-run's would_merge reports that rule, and the broad class
+// comparison moves to would_merge_broad. Live mode runs no shadow and decides as before.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -137,14 +147,15 @@ const permFile = process.env.GH_TOKEN_PERMISSIONS_FILE || '/creds/gh_token_permi
 const tokenPerms = () => M.tokenPermissions(existsSync(permFile) ? readFileSync(permFile, 'utf8') : null);
 const run = (cmd, argv, o = {}) => L.runReadOnly(cmd, argv, { env: childEnv, ...o });
 // null = unreadable (the command failed, or the output is not a list). Never [] on error.
-const kget = (args) => {
-  const out = run('kubectl', ['get', ...args, '-o', 'json'], { allowFail: true });
+const kgetBy = runner => args => {
+  const out = runner('kubectl', ['get', ...args, '-o', 'json'], { allowFail: true });
   try { const j = out ? JSON.parse(out) : null; return Array.isArray(j?.items) ? j : null; } catch { return null; }
 };
+const kget = kgetBy(run);
 
-async function httpGetJson(url) {
+async function httpGetJson(url, timeoutMs = 15000) {
   try {
-    const r = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(15000) });
+    const r = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
     return r.ok ? await r.json() : null;
   } catch { return null; }
 }
@@ -548,7 +559,8 @@ function leafInventory(k, h, ns, V, readChartSource) {
   return { chartSource: { uid: m.uid, generation: m.generation, revision } };
 }
 
-const readPilotChartSource = ns => kget([`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`]);
+const pilotChartSourceArgs = ns => [`ocirepositories.${sourceGroup}`, '-n', ns, '--field-selector', `metadata.name=${appTemplateName}`];
+const readPilotChartSource = ns => kget(pilotChartSourceArgs(ns));
 const transientVolumes = new Set(['name', 'emptyDir', 'configMap', 'secret', 'downwardAPI', 'projected']);
 const ephemeralOnly = spec => Array.isArray(spec?.containers) && spec.containers.length > 0 &&
   (spec.volumes || []).every(v => Object.keys(v).length === 2 && Object.keys(v).every(k => transientVolumes.has(k)));
@@ -624,12 +636,20 @@ export function pilotControllerRefusal(run, rules) {
     c.spec?.concurrencyPolicy === 'Forbid' && c.spec.suspend === false ? null : 'the night CronJob is suspended or its controller state is unreadable';
 }
 
-export function pilotRecoveryRefusal({ rules, V, C, token, write, verifier }) {
-  if (!write || !V?.verifyConfig(rules).ok || rules.night.verify.write_history_events !== true ||
-      !C?.claimConfig(rules).write || !token?.can_merge || !token.names?.includes('checks:read') || verifier?.completed !== true) {
-    return 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
-  }
-  return null;
+// Live asks for both halves at once (pilotRecoveryRefusal). The dry-run shadow asks for them
+// apart (OP1544): the verifier's half is about this tick, the other is what an activation sets.
+const NO_RECOVERY = 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
+const VERIFIER_INVALID = 'the verifier configuration (night.verify) is invalid';
+export function pilotVerifierRefusal({ rules, V, verifier }) {
+  if (!V?.verifyConfig(rules).ok) return VERIFIER_INVALID;
+  return verifier?.completed === true ? null : 'the verifier did not complete this tick';
+}
+export function pilotWritesRefusal({ rules, C, token, write }) {
+  return !write || rules.night.verify?.write_history_events !== true || !C?.claimConfig(rules).write ||
+    !token?.can_merge || !token.names?.includes('checks:read') ? NO_RECOVERY : null;
+}
+export function pilotRecoveryRefusal(facts) {
+  return pilotVerifierRefusal(facts) || pilotWritesRefusal(facts) ? NO_RECOVERY : null;
 }
 
 const strictCheckRefusal = (rec, facts, now, rules) => {
@@ -639,6 +659,24 @@ const strictCheckRefusal = (rec, facts, now, rules) => {
 
 const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
   packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
+
+// Whether history proves the outcome of the expired live lock `old` (night-merge.mjs takeLock).
+// Live hands this to its merge step; the dry-run shadow asks it of a lock the rehearsal left.
+const priorMergeKnown = (snapshot, H, rules) => old => {
+  const slot = H.pilotSlot(snapshot?.saved.doc).slot;
+  // Legacy locks wrote 'merging' before reserving the slot. The slot must
+  // still fall in that lock's preflight interval to prove its outcome.
+  const start = Date.parse(old.merge_started_at);
+  const reserved = Date.parse(slot?.at);
+  const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
+  const sameAttempt = old.pilot_reservation_at === undefined
+    ? reserved >= start && reserved - start <= bound
+    : slot?.at === old.pilot_reservation_at;
+  return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
+      (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
+    [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
+      item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
+};
 
 async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
   const blockers = [];
@@ -671,21 +709,7 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
   const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
   const guard = {
     pin: { pr, head }, fresh,
-    priorMergeKnown(old) {
-      const slot = H.pilotSlot(snapshot?.saved.doc).slot;
-      // Legacy locks wrote 'merging' before reserving the slot. The slot must
-      // still fall in that lock's preflight interval to prove its outcome.
-      const start = Date.parse(old.merge_started_at);
-      const reserved = Date.parse(slot?.at);
-      const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
-      const sameAttempt = old.pilot_reservation_at === undefined
-        ? reserved >= start && reserved - start <= bound
-        : slot?.at === old.pilot_reservation_at;
-      return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
-          (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
-        [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
-          item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
-    },
+    priorMergeKnown: priorMergeKnown(snapshot, H, rules),
     recheck(reservation) {
       const ctl = pilotControllerRefusal(run, rules);
       if (ctl) return ctl;
@@ -728,6 +752,268 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
     },
   };
   return { blockers, leaf, app, guard };
+}
+
+// ── OP1544: the pilot shadow (dry-run only) ──────────────────────────────────
+// Which open lane-A PRs the live pilot would accept, read-only. It calls the rule
+// functions of assessPilot in its order, each PR pinned to its own head:
+// pilotRecordRefusal, the PR's gates, strictCheckRefusal, the image pin and its hold,
+// pilotLeaf, the Gatus witness and the revert destination. A PR that passes them gets what
+// live's merge step reads next: evaluate() and the settle gate (night-merge.mjs), from the
+// tick's own rehearsal when that was of this PR, and last what live asks as it reserves the
+// night's slot: is this exact change in the history, ready (pilotItem). It keeps no copy of a
+// rule. A PR that has a blocker gets no further check, so refused PRs do not use up the runtime
+// checks. When more PRs need a runtime check than one tick makes, the next tick starts after them.
+// What belongs to the lane, not the PR, is listed once: `tick` (the merge window, the night
+// CronJob, the history slot, the verifier, a pause or rollback stop, and what the rehearsal
+// found: a change lock it could not take, a shepherd Job that can merge) and `activation`
+// (what an activation PR sets: live mode, an explicit pin, the class allowlist, verdict and
+// claim writes). NOT_CHECKED is the rest: the rollback claim (night-claim.mjs
+// pilotClaimRefusal; live runs the coordination library for it before the merge step), and what
+// live does once it holds the lock (it writes the history slot and the merging phase, repeats
+// its reads between those writes, and calls GitHub). would_merge.reason and the evidence line
+// say so.
+// Every read goes through the run it is handed (the tick's read-only runner) or getJson, and
+// each gets at most the time left of the shadow's budget. So does the pause evaluate() makes
+// while GitHub computes a PR's mergeability.
+// It is handed no write function. A failure in one PR becomes that PR's blocker. The tick
+// catches a failure of the whole and records it; it never fails or holds the tick.
+export const SHADOW_LIMITS = Object.freeze({ max_prs: 50, max_deep: 5, budget_ms: 30e3, chars: 200 });
+const SHADOW_READ_MS = 15e3; // the most one read may take; less when less of the budget is left
+// The schedule of the lane (every 15 minutes). A tick's own time says whose turn it is, so the
+// rotation of the runtime checks needs no memory: no ConfigMap key holds it (OP1558).
+export const SHADOW_TURN_MS = 900e3;
+// Of n PRs that need a runtime check, the place where the tick of time `at` starts: `max` further
+// than the tick before, so ticks in a row reach all of them. In order when one tick can do all.
+export const shadowStart = (at, n, max) => (n > max ? (Math.floor(at / SHADOW_TURN_MS) * max) % n : 0);
+const UNCHECKED = 'not checked: ';
+const SHADOW_OUT_OF_TIME = `${UNCHECKED}the shadow time budget is used this tick`;
+export const NOT_CHECKED = Object.freeze(['the rollback claim', 'what live writes and reads again once it holds the change lock']);
+const windowGate = b => typeof b === 'string' && b.startsWith('outside the merge window (');
+// What the dry-run rehearsal of the merge step found that holds the tick, not one PR, in the
+// step's own words: a lock it could not take (or a pause it read before the take) and a Job
+// that can merge (F4). A local run (no --write-state) takes no lock and so never asks what an
+// expired one did: M.LOCK_UNPROVED then stands for the question, and pilotShadow answers it.
+// Then the two limits live applies to the clock before the call: `at` is when the step ended,
+// and live gets there no earlier.
+export function stepConditions({ step, at, startedAt, windowOpen, rules }) {
+  const { lock, shepherd_jobs: jobs } = step, out = [];
+  if (lock.outcome === 'not-taken' || !['absent', 'free', 'expired'].includes(lock.before?.state)) out.push(lock.why);
+  else if (lock.before.state === 'expired' && lock.outcome.startsWith('not-taken')) out.push(M.LOCK_UNPROVED);
+  if (jobs && (!jobs.readable || jobs.active.length)) out.push(`F4 ${jobs.why}`);
+  const win = windowOpen(at), age = Math.round((at - startedAt) / 1000), max = M.lockConfig(rules).max_gate_age_seconds;
+  if (!win.open && windowOpen(startedAt).open) out.push(`the merge window closed during the tick (now ${win.local})`);
+  if (age > max) out.push(`the tick's gates were ${age}s old when the merge step ended, over ${max}s`);
+  return out;
+}
+export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V, H, C, rules, run, clock, token, write, liveClasses, verifier, factsByPr,
+  holdRules, stop = null, step = null, startedAt = null, windowOpen = null, rereadPause = M.sleepSync, getJson = httpGetJson, prom = PROM, repo = REPO, limits = SHADOW_LIMITS, spent = (t0 => () => performance.now() - t0)(performance.now()) }) {
+  const cut = t => (t == null ? null : String(t).slice(0, limits.chars));
+  const now = clock();
+  // Whole milliseconds: a time limit with a fraction is refused by Node, and 0 means no limit
+  // to a command, so a read starts only with at least 1 ms left.
+  const left = () => Math.floor(limits.budget_ms - spent());
+  // late: a read of this PR was refused, or failed, with the budget used. The rules turn a
+  // failed read into a refusal of their own, which would blame the PR for the clock, so what
+  // they say after that is dropped and the PR reads as not checked.
+  let late = false;
+  const share = () => {
+    if (left() >= 1) return Math.min(SHADOW_READ_MS, left());
+    late = true;
+    throw new Error(SHADOW_OUT_OF_TIME);
+  };
+  const timed = (cmd, argv, o = {}) => {
+    const timeoutMs = Math.min(o.timeoutMs ?? SHADOW_READ_MS, share());
+    let out = null;
+    try { out = run(cmd, argv, { ...o, timeoutMs }); return out; } finally { if (out === null && left() < 1) late = true; }
+  };
+  const kgetTimed = kgetBy(timed);
+  const nsRead = new Map();
+  const nsWithin = ns => { if (!nsRead.has(ns)) nsRead.set(ns, nsFacts(ns, kgetTimed)); return nsRead.get(ns); };
+  // evaluate() waits for GitHub at most 14 s in all; it does so only when the wait fits.
+  const wait = ms => {
+    if (left() <= ms) { late = true; throw new Error(SHADOW_OUT_OF_TIME); }
+    rereadPause(ms);
+  };
+  // The half of live's merge step that reads the PR: { refusals, settle }.
+  let settleFacts = null; // read once, for every PR the rehearsal was not of
+  const mergeReads = rec => {
+    const v = step?.verdict;
+    if (v?.pr === rec.pr && v.head === rec.head && 'facts' in v) return { refusals: v.pr_refusals.filter(b => b !== step.lock.why), settle: step.settle };
+    return { refusals: M.evaluate({ repo, pr: rec.pr, head: rec.head, rules, now: clock(), run: timed, rereadPause: wait }).refusals,
+      settle: M.settleCheck({ rules, scope: scopes?.get(rec.pr), facts: settleFacts ??= M.readSettleFacts(repo, rules, timed) }) };
+  };
+  // The rehearsal has no proof of what an expired live lock did (a local run did not even ask),
+  // so ask as live does, with the proof from history. null: live would take the lock over.
+  const expiredLockWhy = () => {
+    const read = M.readNamedConfigMap(M.LOCK.name, timed), lock = M.lockStatus(read, now);
+    return lock.why ?? (lock.state === 'expired' && M.lockUnproved(read.cm.data, H && priorMergeKnown(snapshot, H, rules)) ? M.LOCK_UNPROVED : null);
+  };
+  const lane = { tick: [], activation: [], not_checked: [...NOT_CHECKED], deep_checked: 0, unchecked: [], omitted: 0, error: null };
+  const tickWhy = why => { if (why && !lane.tick.includes(cut(why))) lane.tick.push(cut(why)); };
+  if (stop) tickWhy(stop);
+  if (lanes.length) {
+    try { tickWhy(pilotControllerRefusal(timed, rules)); } catch (e) { tickWhy(`unreadable: the night CronJob (${scrubEvidence(M.publicDetail(e?.message), 120)})`); }
+    tickWhy(H ? H.pilotHistoryRefusal(snapshot, now, rules) : 'ordinary upgrade held: durable history is unreadable or incomplete');
+    tickWhy(pilotVerifierRefusal({ rules, V, verifier }));
+    for (const why of step ? stepConditions({ step, at: now, startedAt, windowOpen, rules }) : []) tickWhy(why === M.LOCK_UNPROVED ? expiredLockWhy() : why);
+  }
+  lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR and UPGRADE_NIGHT_PILOT_HEAD are required');
+  if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) lane.activation.push('live selection requires the stateless-leaf class alone');
+  const writes = pilotWritesRefusal({ rules, C, token, write });
+  if (writes) lane.activation.push(writes);
+  const cfg = V.verifyConfig(rules);
+  let gatus = null;
+  const failed = e => `the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`;
+  // First what needs no read, of every PR. The PRs that pass it need a runtime check, and take
+  // turns when they are more than one tick checks.
+  const asked = lanes.slice(0, limits.max_prs).map(rec => {
+    const blockers = [];
+    const add = why => { if (why) blockers.push(why); };
+    try {
+      const shape = pilotRecordRefusal(rec, { pr: rec.pr, head: rec.head });
+      if (shape) add(shape);
+      else {
+        if (!Array.isArray(rec.gates?.blockers)) add('unreadable: the gates of this PR');
+        for (const b of rec.gates?.blockers || []) if (windowGate(b)) tickWhy(b); else add(b);
+        add(strictCheckRefusal(rec, factsByPr?.get(rec.pr), now, rules));
+        if (!holdRules) add('unreadable: .renovate/holds.json5');
+      }
+    } catch (e) { add(failed(e)); }
+    return { rec, blockers };
+  });
+  const passed = asked.filter(x => !x.blockers.length), start = shadowStart(startedAt ?? now, passed.length, limits.max_deep);
+  for (const { rec, blockers } of [...passed.slice(start), ...passed.slice(0, start)]) {
+    late = false;
+    const add = why => { if (why && !late) blockers.push(why); };
+    try {
+      if (lane.deep_checked >= limits.max_deep) add(`${UNCHECKED}at most ${limits.max_deep} PRs get the runtime check per tick`);
+      else if (left() < 1) add(SHADOW_OUT_OF_TIME);
+      else {
+        lane.deep_checked++;
+        const image = V.pilotImageChange(rec, L.githubJson(repo, `commits/${rec.head}`, timed), rules);
+        if (!image) add('the exact head must edit only one third-party tag and digest pin with a known previous digest');
+        const pinHold = image && holdRules && imagePinHold(rec, image, holdRules);
+        if (pinHold) add(`the pinned image tag is held: ${pinHold.why}`);
+        const scope = scopes?.get(rec.pr);
+        const leaf = image ? pilotLeaf(rec, scope, initial, nsWithin, rules, V, image, ns => kgetTimed(pilotChartSourceArgs(ns))) : null;
+        add(leaf?.why);
+        if (leaf && !leaf.why) {
+          if (!cfg.ok) add(VERIFIER_INVALID);
+          else {
+            if (!gatus) {
+              const at = clock(), timeoutMs = share();
+              gatus = { at, answer: await getJson(V.gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds), timeoutMs) };
+              if (!gatus.answer && left() < 1) late = true;
+            }
+            add(V.pilotAppWitness(scope, initial.ks, gatus.answer, gatus.at, cfg.gatus_sample_max_age_seconds).why);
+          }
+        }
+        if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
+        if (!blockers.length && !late) {
+          const { refusals, settle } = mergeReads(rec);
+          for (const b of [...refusals, ...settle.blockers.map(b => `settle gate: ${b}`)]) add(b);
+        }
+        // a history that could not be read is the tick's condition above
+        if (!blockers.length && snapshot?.history) add(H.pilotItem({ history: snapshot.history, rec, repo, at: new Date(now).toISOString() }).why);
+      }
+    } catch (e) { add(failed(e)); }
+    if (late) blockers.push(SHADOW_OUT_OF_TIME);
+  }
+  const prs = asked.map(({ rec, blockers }) => {
+    const pr = rec?.pr ?? null;
+    if (blockers[0]?.startsWith(UNCHECKED)) lane.unchecked.push(pr);
+    return { pr, head: rec?.head ?? null, qualifies: blockers.length === 0, first_blocker: cut(blockers[0] ?? null), blockers: blockers.length };
+  });
+  lane.omitted = Math.max(0, lanes.length - limits.max_prs);
+  return { prs, lane };
+}
+// What the tick calls: never rejects. A failure of the whole shadow is its answer.
+export async function safePilotShadow(args) {
+  try { return await pilotShadow(args); } catch (e) { return { prs: null, lane: { error: `the pilot shadow did not finish: ${scrubEvidence(M.publicDetail(e?.message), 150)}` } }; }
+}
+
+// ── OP1544: one evidence line per tick ───────────────────────────────────────
+// The state keeps only the last tick of a night. This line keeps every tick in the
+// log (Loki): `{namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json`.
+// It is built from the summary alone, every string is cut and scrubbed (no token,
+// header, URL or address), every list is capped, and building it never throws.
+export const TICK_SCHEMA = 'haynes.upgrade-night-tick/v1';
+const EVIDENCE_CHARS = 160, EVIDENCE_ITEMS = 10;
+const SCRUB_CHARS = 640; // what the scrub reads of a text: the patterns are slow on a long one
+// A name that ends in one of these words (not onepassword alone, an app here), then : or =, then
+// its value (quoted, to the closing quote or the end, or one word). The quotes may be escaped, as
+// in JSON inside a string. And the same pair in a query string, whose whole address goes, with or
+// without a scheme.
+const SECRET_NAME = '(?!onepassword\\\\*["\']?\\s*[:=])[\\w.-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|x-amz-(?:signature|credential))';
+const SECRET_PAIR = new RegExp(`(?<![\\w.-])${SECRET_NAME}\\\\*["']?\\s*[:=]\\s*(?:\\\\*"[^"]*(?:"|$)|\\\\*'[^']*(?:'|$)|\\S+)`, 'gi');
+const SECRET_QUERY = new RegExp(`(?<![^\\s"'])[^\\s"']*[?&;]${SECRET_NAME}=[^\\s"']*`, 'gi');
+export const WRITE_KINDS = Object.freeze(['records', 'retries', 'mirrors', 'rollback']);
+export function scrubEvidence(text, cap = EVIDENCE_CHARS) {
+  if (text === null || text === undefined) return null;
+  let t = String(text);
+  // cut first, and drop the word the cut went through: half a token has no shape to recognise
+  if (t.length > SCRUB_CHARS) t = `${t.slice(0, SCRUB_CHARS).replace(/\S*$/, '')}...`;
+  t = t.toWellFormed().replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\b(?:authorization|proxy-authorization|cookie|x-[a-z-]*token)\\*["']?\s*[:=]\s*\S+(?:\s+\S+)?/gi, '[redacted]')
+    .replace(/\b(?:bearer|basic)\s+\S+/gi, '[redacted]')
+    .replace(SECRET_QUERY, '[url]').replace(SECRET_PAIR, '[redacted]')
+    .replace(/\b(?:gh[pousr]_[\w.-]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+)/g, '[redacted]')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+    .replace(/(?<![\w.%+-])[\w.%+-]+:[^\s/@"'\\]+@(?!sha\d+:)[\w.-]+/g, '[redacted]') // user:password@host, not tag@sha256:
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[address]')
+    .replace(/\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b/gi, '[address]')
+    .replace(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?![\w:])/gi, '[address]') // fe80::1, ::1
+    .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.svc(?:\.cluster\.local)?\b(?::\d+)?/gi, '[address]')
+    .replace(/\s+/g, ' ').trim();
+  if ([...t].length > cap) t = `${[...t].slice(0, cap - 3).join('')}...`;
+  return t;
+}
+const evPr = x => (Number.isSafeInteger(x?.pr) ? x.pr : null);
+const evLen = x => (Array.isArray(x) ? x.length : null);
+const evPrs = list => (Array.isArray(list) ? list.map(x => (Number.isSafeInteger(x) ? x : evPr(x))).filter(n => n !== null).slice(0, EVIDENCE_ITEMS) : []);
+export function githubWritesByKind(parts = {}) {
+  return Object.fromEntries(WRITE_KINDS.map(k => [k, Number.isSafeInteger(parts[k]) && parts[k] > 0 ? parts[k] : 0]));
+}
+export function tickEvidence(summary, extra = {}) {
+  try {
+    const s = summary || {}, v = s.verify || {}, h = s.history || {}, o = s.owed_work || {}, ms = s.merge_step || {}, ps = s.pilot_shadow, sl = s.pilot_shadow_lane;
+    const by = githubWritesByKind(s.github_writes_by_kind);
+    const line = {
+      schema: TICK_SCHEMA, at: scrubEvidence(s.at, 40), mode: scrubEvidence(s.mode, 10),
+      window: s.window ? { local: scrubEvidence(s.window.local, 10), open: s.window.open === true } : null,
+      would_merge: evPr(s.would_merge),
+      ...('would_merge_broad' in s ? { would_merge_broad: evPr(s.would_merge_broad) } : {}),
+      why_none: scrubEvidence(s.why_none),
+      merge_step: { pr: evPr(ms), verdict: scrubEvidence(ms.verdict, 24), chosen: typeof ms.chosen === 'boolean' ? ms.chosen : null,
+        merge_call: scrubEvidence(ms.merge_call, 40), why: scrubEvidence(ms.why), pr_refusal: scrubEvidence(ms.pr_refusals?.[0]), lane_refusal: scrubEvidence(ms.lane_refusals?.[0]) },
+      owed_work: { paused: o.paused === true, control: scrubEvidence(o.control, 16), outstanding: evLen(o.outstanding),
+        revert: scrubEvidence(o.revert?.outcome ?? s.revert?.outcome ?? null) },
+      activity: s.activity ? { action: scrubEvidence(s.activity.action, 16), pr: evPr(s.activity) } : null,
+      pilot_first_blocker: scrubEvidence(s.pilot?.blockers?.[0] ?? null),
+      ...(Array.isArray(ps) || sl ? { pilot_shadow: {
+        checked: Array.isArray(ps) ? ps.length - (evLen(sl?.unchecked) ?? 0) : null, unchecked: Array.isArray(sl?.unchecked) ? sl.unchecked.length + (sl.omitted || 0) : null,
+        qualifying: evPrs((ps || []).filter(x => x?.qualifies === true)),
+        first_lane_blocker: scrubEvidence(sl?.tick?.[0]), not_checked: scrubEvidence(sl?.not_checked?.join('; ')), error: scrubEvidence(sl?.error) } } : {}),
+      verifier: v.error ? { error: scrubEvidence(v.error) } : {
+        candidates: Number.isSafeInteger(v.candidates) ? v.candidates : null, evaluated: evLen(v.evaluated),
+        verified: evLen(v.verdicts?.verified), failed: evLen(v.verdicts?.failed), not_yet: evLen(v.verdicts?.['not-yet']),
+        cannot_tell: evLen(v.verdicts?.['cannot-tell']), needs_person: evLen(v.needs_person) },
+      history: h.error ? { error: scrubEvidence(h.error), write: scrubEvidence(h.write, 16) }
+        : { write: scrubEvidence(h.write, 16), written: h.written === true, events: Number.isSafeInteger(h.events) ? h.events : null },
+      github_writes: Number.isSafeInteger(s.github_writes) ? s.github_writes : null, github_writes_by_kind: by,
+      counts: s.counts && typeof s.counts === 'object' ? Object.fromEntries(Object.entries(s.counts).slice(0, 12).map(([k, n]) => [scrubEvidence(k, 24), Number.isSafeInteger(n) ? n : null])) : null,
+      error: scrubEvidence(s.error ?? null),
+      state: scrubEvidence(extra.state ?? null, 40), exit: Number.isSafeInteger(extra.exit) ? extra.exit : null,
+    };
+    return JSON.stringify(line);
+  } catch (e) {
+    return JSON.stringify({ schema: TICK_SCHEMA, error: `the evidence line could not be built: ${scrubEvidence(e?.message, 80)}`, exit: Number.isSafeInteger(extra?.exit) ? extra.exit : null });
+  }
+}
+// One JSON object on one stderr line, no timestamp prefix, so `| json` parses it whole.
+function logTickEvidence(summary, extra) {
+  try { console.error(tickEvidence(summary, extra)); } catch { /* the line is evidence, never a reason to fail the tick */ }
 }
 
 // ── the tick ─────────────────────────────────────────────────────────────────
@@ -1005,7 +1291,11 @@ async function tick() {
   const stateCm = cms ? cm(night.state_configmap) : named?.cm;
   const control = cms || named ? M.pauseState(stateCm) : null;
   const hold = M.pauseRefusal(control, 'at the start of the tick');
-  if (!control) { log(`ERROR upgrade-night: ${hold}`); return 1; }
+  if (!control) {
+    log(`ERROR upgrade-night: ${hold}`);
+    logTickEvidence({ mode: MODE, at: new Date(now).toISOString(), error: hold }, { state: 'not written', exit: 1 });
+    return 1;
+  }
   if (hold) log(`upgrade-night: PAUSED; ${hold}`);
 
   let H = null, snapshot = null, savedHistory = null, history = null, historyItems = [];
@@ -1023,11 +1313,13 @@ async function tick() {
     const at = new Date(now).toISOString();
     const owed_work = { ...M.owedWork({ mode: MODE, paused: true }), outstanding, control: 'paused' };
     const error = outstanding ? null : 'paused with unreadable history: owed verification and rollback are unknown';
-    const summary = { mode: MODE, at, owed_work, activity: existingActivity, would_merge: null, why_none: hold, github_writes: 0, ...(error ? { error } : {}) };
+    const summary = { mode: MODE, at, owed_work, activity: existingActivity, would_merge: null, why_none: hold, github_writes: 0, github_writes_by_kind: githubWritesByKind(), ...(error ? { error } : {}) };
     if (error) log(`ERROR upgrade-night: ${error}`);
     const { table = '', records = '[]' } = stateCm?.data || {};
     const ok = !WRITE_STATE || writeLaneState(stateManifest({ mode: MODE, updated: at, summary: JSON.stringify(summary), table, records })).ok;
-    return !ok || activity.failed ? 2 : error ? 1 : 0;
+    const code = !ok || activity.failed ? 2 : error ? 1 : 0;
+    logTickEvidence(summary, { state: !WRITE_STATE ? 'not written (local run)' : ok ? 'written' : 'failed', exit: code });
+    return code;
   }
 
   let holdRules = null;
@@ -1079,7 +1371,8 @@ async function tick() {
   // facts under the lock; caching that re-read would weaken the settle gate.
   const settleFacts = cluster ? M.readSettleFacts(REPO, rules, run) : null;
   const nsCache = new Map();
-  const nsFacts = ns => { if (!nsCache.has(ns)) nsCache.set(ns, { pods: kget(['pods', '-n', ns]), cronjobs: kget(['cronjobs', '-n', ns]), jobs: kget(['jobs', '-n', ns]), ...M.controllersIn(settleFacts?.controllers, ns), pvcs: kget(['persistentvolumeclaims', '-n', ns]) }); return nsCache.get(ns); };
+  const readNs = (ns, get) => ({ pods: get(['pods', '-n', ns]), cronjobs: get(['cronjobs', '-n', ns]), jobs: get(['jobs', '-n', ns]), ...M.controllersIn(settleFacts?.controllers, ns), pvcs: get(['persistentvolumeclaims', '-n', ns]) });
+  const nsFacts = ns => { if (!nsCache.has(ns)) nsCache.set(ns, readNs(ns, kget)); return nsCache.get(ns); };
   const win = inWindow(now, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
   const scopes = new Map();
   const orders = cm(night.work_orders_configmap);
@@ -1232,6 +1525,12 @@ async function tick() {
     : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
       pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
   const verdict = step.verdict;
+  // OP1544: in dry-run, which lane-A PRs the live pilot rule would accept (read-only, bounded;
+  // summary.pilot_shadow). It runs after the merge step, so it cannot age the step's gates or
+  // hold the lock. Live mode does not run it. Its failure is recorded, never raised.
+  const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes: [...lanes].sort(order), scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts: (ns, get) => nsCache.get(ns) ?? readNs(ns, get), snapshot, V, H, C, rules, run, clock, token,
+    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, factsByPr, holdRules, stop: noSelection ?? null,
+    step, startedAt: now, windowOpen }) : null;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
@@ -1251,6 +1550,23 @@ async function tick() {
     would_merge: pick ? { pr: pick.pr, head: pick.head, class: pick.class, reason: MODE === 'live' ? `LIVE: merge step ${verdict.verdict}` : 'DRY-RUN: nothing was merged' } : null,
     why_none: pick ? null : noSelection ?? (MODE === 'live' ? pilot.blockers[0] : lanes.length ? 'every lane-A candidate has a blocker (see records[].gates.blockers)' : 'no lane-A candidate'),
   };
+  // OP1544: a dry run's would_merge is the live rule (the pilot shadow); the broad class
+  // comparison it reported before moves to would_merge_broad and why_none_broad, and still
+  // picks the PR the dry-run merge step rehearses (summary.merge_step).
+  if (MODE === 'dryrun') {
+    const qualifying = new Set((shadow?.prs || []).filter(x => x.qualifies).map(x => x.pr));
+    const livePick = !noSelection && !rollback?.stop && shadow?.prs && !shadow.lane.tick.length ? lanes.filter(r => qualifying.has(r.pr)).sort(order)[0] ?? null : null;
+    summary.would_merge_broad = summary.would_merge;
+    summary.why_none_broad = summary.why_none;
+    summary.would_merge = livePick ? { pr: livePick.pr, head: livePick.head, class: livePick.class, live_class: M.PILOT_CLASS,
+      reason: `DRY-RUN: the live rule would accept it once pinned and switched on; not checked: ${NOT_CHECKED.join('; ')}; nothing was merged` } : null;
+    const unchecked = (shadow?.lane?.unchecked?.length ?? 0) + (shadow?.lane?.omitted ?? 0);
+    summary.why_none = livePick ? null : noSelection ?? (shadow?.lane?.error ? 'the pilot shadow did not finish (see pilot_shadow_lane.error)'
+      : shadow?.lane?.tick?.[0] ?? (!lanes.length ? 'no lane-A candidate'
+        : unchecked ? `no lane-A PR that was checked passes the live rule; ${unchecked} of ${lanes.length} not checked this tick (see pilot_shadow_lane.unchecked)` : 'no lane-A PR passes the live rule (see pilot_shadow)'));
+    summary.pilot_shadow = shadow?.prs ?? null;
+    summary.pilot_shadow_lane = shadow?.lane ?? null;
+  }
   for (const r of records) { r.updated = summary.at; r.preapproval = {}; r.schedule = {}; r.last_attempt = {}; }
   if (subjectRec) subjectRec.last_attempt = { at: summary.at, mode: MODE, chosen: subject.chosen, verdict: verdict.verdict, pr_refusals: verdict.pr_refusals || [], lane_refusals: verdict.lane_refusals || [], merge_call: verdict.merge_call || null };
 
@@ -1362,6 +1678,8 @@ async function tick() {
   const halt = retryHalt || prRecords.halt;
   if (halt && ledger) ledger.halt = { at: new Date(clock()).toISOString(), ...halt };
   summary.github_writes = retryWrites + (prRecords.github_writes || 0) + (rollback?.writes ?? 0);
+  // OP1544: the same writes by kind; the terminal mirrors below add theirs to both
+  summary.github_writes_by_kind = githubWritesByKind({ records: prRecords.github_writes || 0, retries: retryWrites, rollback: rollback?.writes ?? 0 });
   summary.pr_records = { written: phaseLive, why_not: phaseWhy, identity: rcd.author?.login ?? null, ...prRecords };
   // STORY 593 (d), after the open-PR records: the terminal mirrors on PRs that left the open
   // list, owed until the record carries the event (the history marks it). Their own stop:
@@ -1381,10 +1699,18 @@ async function tick() {
         if (c.raw) log(`upgrade-night ${MODE}: marking the mirrored terminals failed: ${c.raw}`);
         delete c.raw;
         summary.github_writes += w.github_writes || 0;
+        summary.github_writes_by_kind.mirrors += w.github_writes || 0;
         summary.history.mirrors = { owed, updated: w.updated, current: w.current, no_record: w.no_record, refused: w.refused, failed: w.failed, not_attempted: w.not_attempted, skipped: t.skipped, deferred: t.deferred, halt: w.halt, marked: c };
         if (w.halt) log(`ERROR upgrade-night ${MODE}: TERMINAL MIRRORS HALTED: ${w.halt.why} (the open-PR records are not affected)`);
       } catch (e) { summary.history.mirrors = { owed, error: String(e.message).slice(0, 300) }; log(`ERROR upgrade-night ${MODE}: terminal mirrors failed: ${String(e.message).slice(0, 300)}`); }
     }
+  }
+  // OP1544: the terminal mirrors had no log line of their own; their writes were only in the total
+  const mi = summary.history?.mirrors;
+  if (mi && !mi.error) {
+    const prs = a => (Array.isArray(a) ? a : []).map(x => `#${x?.pr ?? x}`).join(', ');
+    log(`upgrade-night ${MODE}: terminal mirrors: ${mi.why_not ? `owed ${prs(mi.owed) || 'none'}, not tried (${mi.why_not})`
+      : `${summary.github_writes_by_kind.mirrors} GitHub write(s); updated ${prs(mi.updated) || 'none'}; current ${(mi.current || []).length}${(mi.failed || []).length ? `; FAILED ${prs(mi.failed)}` : ''}${(mi.refused || []).length ? `; refused ${prs(mi.refused)}` : ''}${(mi.deferred || []).length ? `; deferred ${prs(mi.deferred)}` : ''}`}`);
   }
   summary.retry = { ledger: hold || (!ledger ? lg.why : lg.absent ? 'absent (a new ledger)' : 'read'), limits: rcfg.ok ? { per_head: rcfg.per_head, per_pr: rcfg.per_pr, window_days: rcfg.window_days, per_tick: rcfg.per_tick } : rcfg.why,
     eligible: retryEligible.map(r => r.pr), tried: attempts.map(a => a.pr), attempts, github_writes: retryWrites, max_preflights_per_tick: rcfg.max_preflights_per_tick ?? null,
@@ -1397,7 +1723,7 @@ async function tick() {
     let S = null;
     try {
       S = await import('./night-summary.mjs');
-      let pendingApproval = null;
+      let pendingApproval = null, awaitingSchedule = null, dashboardAt = null;
       try {
         // gh api defaults to GET with no fields. Keep failures and the issue body out of logs.
         const issue = JSON.parse(run('gh', ['api', `repos/${REPO}/issues/1`], { allowFail: true, timeoutMs: 10_000 }));
@@ -1405,12 +1731,15 @@ async function tick() {
           && issue.title === 'Renovate Dashboard 🤖' && issue.user?.type === 'Bot'
           && issue.user.login === M.RENOVATE.commit_login && issue.user.id === M.RENOVATE.commit_id) {
           pendingApproval = S.parsePendingApproval(issue.body);
+          awaitingSchedule = S.parseAwaitingSchedule(issue.body);
+          dashboardAt = issue.updated_at ?? null;
         }
       } catch { /* Unknown dashboard evidence still allows the morning summary. */ }
       const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
-        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval });
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
+        ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
   summary.morning = morning.ok ? { night: morning.morning.night, ticks_completed: morning.morning.ticks_completed, finished: morning.morning.finished, bytes: morning.morning.bytes, lines_cut: morning.morning.lines_cut } : { error: morning.why };
@@ -1434,7 +1763,12 @@ async function tick() {
   process.stdout.write(`settle gate: ${settleFacts ? lanes.filter(r => r.cluster_effect === 'immediate').map(r => `#${r.pr} ${r.gates.settle.settled ? 'settled' : `NOT settled (${r.gates.settle.blockers.length} blocker${r.gates.settle.blockers.length === 1 ? '' : 's'})`}`).join(', ') : 'not read'}\n`);
   process.stdout.write(`change lock: ${lk.outcome}\n`);
   process.stdout.write(`merge step: ${stepLine}\n`);
-  process.stdout.write(`would merge this tick: ${pick ? `#${pick.pr} (${pick.class})` : `none (${summary.why_none})`}\n`);
+  if (MODE === 'dryrun') {
+    const sw = summary.would_merge, sb = summary.would_merge_broad;
+    process.stdout.write(`would merge this tick (live rule): ${sw ? `#${sw.pr} (${sw.class})` : `none (${summary.why_none})`}; broad class comparison: ${sb ? `#${sb.pr} (${sb.class})` : `none (${summary.why_none_broad})`}\n`);
+    const ps = summary.pilot_shadow;
+    log(`upgrade-night dryrun: pilot shadow: ${!ps ? `NOT RUN: ${summary.pilot_shadow_lane?.error ?? 'unknown'}` : `${ps.length} lane-A PR(s); qualifying ${ps.filter(x => x.qualifies).map(x => `#${x.pr}`).join(', ') || 'none'}${ps.filter(x => !x.qualifies).slice(0, 5).map(x => `; #${x.pr} ${x.first_blocker}`).join('')}; lane: ${summary.pilot_shadow_lane?.tick?.[0] ?? 'open'}`}`);
+  } else process.stdout.write(`would merge this tick: ${pick ? `#${pick.pr} (${pick.class})` : `none (${summary.why_none})`}\n`);
   // story 549: what the PR-write phase did (summary.pr_records, summary.retry)
   const pr = summary.pr_records, list = a => (a || []).map(x => `#${x.pr ?? x}`).join(', ');
   const recLine = pr.written
@@ -1444,12 +1778,13 @@ async function tick() {
   const rt = summary.retry;
   const rtLine = `${rt.attempts.length ? rt.attempts.map(a => `#${a.pr} ${String(a.head).slice(0, 8)} ${String(a.outcome).toUpperCase()}${a.why ? ` (${a.why})` : ''}`).join('; ') : 'none attempted'}; eligible ${list(rt.eligible) || 'none'}; blocked after a retry ${list([...(rt.by_state['failed-again'] || []), ...(rt.by_state['no-new-head'] || [])]) || 'none'}; waiting for Renovate ${list(rt.by_state['waiting-for-renovate']) || 'none'}; ledger ${rt.ledger}`;
   log(`upgrade-night ${MODE}: retry: ${rtLine}`);
-  log(`upgrade-night ${MODE}: GitHub writes this tick: ${summary.github_writes} (no merge in dry-run)`);
+  const byKind = summary.github_writes_by_kind;
+  log(`upgrade-night ${MODE}: GitHub writes this tick: ${summary.github_writes} (no merge in dry-run; records ${byKind.records}, retries ${byKind.retries}, mirrors ${byKind.mirrors}, rollback ${byKind.rollback})`);
   process.stdout.write(`PR records: ${recLine}\nretry: ${rtLine}\n`);
   process.stdout.write(`history: ${hLine}\n`);
   process.stdout.write(`verifier: ${V && !ver.summary.error ? V.verifyLine(ver.summary) : `FAILED: ${ver.summary.error}`}\n`);
 
-  if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); return 0; }
+  if (!WRITE_STATE) { log('state not written (no --write-state); this was a local run'); logTickEvidence(summary, { state: 'not written (local run)', exit: 0 }); return 0; }
   const finalState = M.readNamedConfigMap(night.state_configmap, run);
   const finalControl = finalState ? M.pauseState(finalState.cm) : null;
   if (finalControl?.pause && !summary.owed_work.paused) {
@@ -1487,7 +1822,9 @@ async function tick() {
     try { verifyOK = writeLaneState(verifyManifest(ver.memory, ver.table), VERIFY_MANAGER).ok; }
     catch (e) { verifyOK = false; log(`ERROR upgrade-night ${MODE}: the verifier's memory was not written: ${String(e.message).slice(0, 300)}`); }
   }
-  return ok && verifyOK && !activity.failed ? 0 : 2;
+  const code = ok && verifyOK && !activity.failed ? 0 : 2;
+  logTickEvidence(summary, { state: ok ? (verifyOK ? 'written' : 'written; the verifier memory failed') : 'failed', exit: code });
+  return code;
 }
 
 const stateManifest = data => ({ apiVersion: 'v1', kind: 'ConfigMap', metadata: { ...STATE, labels: { 'app.kubernetes.io/name': 'upgrade-shepherd', 'app.kubernetes.io/component': 'upgrade-night' } }, data });
@@ -1552,10 +1889,13 @@ if (L.isMain(import.meta.url)) {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
     const state = WRITE_STATE ? M.readNamedConfigMap(STATE.name, run) : null;
+    let recorded = WRITE_STATE ? 'not written' : 'not written (local run)';
     if (state && M.pauseState(state.cm)) {
-      try { writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })); }
+      recorded = 'failed';
+      try { if (writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })).ok) recorded = 'error record only'; }
       catch (writeError) { log(`upgrade-night: error record failed: ${M.publicDetail(writeError.message)}`); }
     }
+    logTickEvidence({ mode: MODE, at, error: `the tick failed: ${M.publicDetail(e.message)}` }, { state: recorded, exit: 1 });
     process.exit(1);
   });
 }
