@@ -27,6 +27,12 @@ At20:04:17Z all21 original retained worktrees/361 WIP files matched custody hash
 
 Fresh metadata qualification: HA archiveac968f2d from15:13 EDT completed/includes HA settings but database_included:false. Earlier “full native backup” described the API archive operation, not verified recorder inclusion. Historical automaticb9ab6cbe includes database. No restore tested/archive/key exported. One existing-settings backup.create_automatic request dispatched20:05Z to establish a fresh database-inclusive recovery point before another HA parent rollout. Response timed out while manager remained create_backup; completion/inclusion pending, not asserted. This corrects scope without rewriting accepted historical evidence.
 
+> **Later note, 2026-12-29 (OP560).** "No restore tested" here and in the 16:18 checkpoint
+> below is about Home Assistant's own backup files. That is still true. Two other backups
+> are now proved by a real restore: the VolSync backup of the Home Assistant volume, and the
+> object-store backup of the database `ytdrivarr-postgres16`. Nothing else is proved. See
+> [volsync-restore.md](../runbooks/volsync-restore.md#practice-restore-beside-the-live-volume).
+
 ## Delivery checkpoint at16:10 EDT
 
 4251 auto-merged20:08:56Z; targeted ESPHome reconcile underway underact-200810-674874. Before rollout ESPHome/HA parents Ready zero restarts; ESPHome process metadata showed no compiler/flasher. Existing esphome-device worker is not firmware upload proof.
