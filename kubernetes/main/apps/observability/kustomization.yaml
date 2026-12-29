@@ -7,7 +7,6 @@ resources:
   - ./prometheus-operator-crds/ks.yaml
   - ./kube-prometheus-stack/ks.yaml
   - ./loki/ks.yaml
-  - ./promtail/ks.yaml
   - ./alloy/ks.yaml
   - ./vector/ks.yaml
   - ./blackbox-exporter/ks.yaml

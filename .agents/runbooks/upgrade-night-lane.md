@@ -1,13 +1,17 @@
-# Nightly upgrade lane (OP512; dry-run in git)
+# Nightly upgrade lane (OP512; live in git for one pinned PR)
 
 The nightly lane will merge low-risk Renovate updates one at a time at night, after the
 backups, with a health check after each one. Tom asked for upgrades to be 100% agent
 driven (OP512, comment 6168). The design is OP512 comment 6193
 (<https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/512>).
 
-**Status: dry-run in git.** The lane classifies updates and records what it would do. It
-merges nothing and labels nothing. Since story 549 it writes one record comment on each
-open Renovate PR and ticks Renovate's retry box on at most one PR a tick. See
+**Status: live in git for one pinned PR, #5617, on one night, 2026-12-30 (OP556).** The lane
+may merge that PR at the exact head in the helmrelease that night, and revert it if its
+verification fails. It merges nothing else and labels nothing. The day after the pilot a
+second PR sets dry-run again: revert the activation PR, but only once the item reads `done`
+or `reverted` in the history, because in dry-run an owed rollback is not made. Since story
+549 it writes one record comment on each open Renovate PR and ticks Renovate's retry box on
+at most one PR a tick. See
 [PR records and the stalled-check retry](#pr-records-and-the-stalled-check-retry-story-549).
 
 **Story 752 added** a live mode behind the switch, the merge step, the change lock and a
@@ -436,12 +440,27 @@ The `upgrade-night` controller's settings govern ordinary merges.
 
 | Variable | Git ships | Meaning |
 |---|---|---|
-| `UPGRADE_NIGHT_MODE` | `dryrun` | `dryrun` or `live`. Anything else exits 3 before a read. |
-| `UPGRADE_NIGHT_LIVE_CLASSES` | `""` | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
-| `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | Unset | Both are required. The PR number and full SHA must match the same open candidate on every read. |
+| `UPGRADE_NIGHT_MODE` | `live` (OP556 pilot; otherwise `dryrun`) | `dryrun` or `live`. Anything else exits 3 before a read. |
+| `UPGRADE_NIGHT_LIVE_CLASSES` | `stateless-leaf` (OP556 pilot; otherwise `""`) | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
+| `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | #5617 at its reviewed head (OP556 pilot; otherwise unset) | Both are required. The PR number and full SHA must match the same open candidate on every read. |
+| `UPGRADE_NIGHT_PILOT_NIGHT` | `"2026-12-30"` (OP556 pilot; otherwise unset) | Required with the pin: the one night it is good for, as a quoted `"YYYY-MM-DD"`. The night is the New York date on which its merge window opens. The pilot merges from 01:30 to 03:45. Missing, malformed or another date: no merge. |
 
-- OP556 owns activation. OP1236 ships dry-run, an empty allowlist and drill, both
-  write switches off, and both pin fields unset. The isolated tests assert those settings.
+- OP556 owns activation. Git carries exactly the pilot's settings: live, the one class, the
+  pin and its night, both write switches on, no drill. The isolated tests assert those settings.
+- The night (OP556) holds a new merge only. A merge already made is still verified, whatever
+  the setting says by then. A failure is still reverted, also on a later night, but only within
+  3 hours of being recorded (`night.claim.max_work_seconds`), and the lane does not run between
+  05:45 and 01:00. So a failure first recorded by the 05:30 or 05:45 run is **not** taken back:
+  the 01:00 run escalates it. The morning message says so under `NEED YOU`. One first recorded
+  from 01:00 to 05:00 has at least three more runs that night, enough to open and merge the
+  revert (at 05:15 only when the revert's checks are green within 15 minutes). After the night
+  the pin merges nothing. Another try needs a PR that names a new night.
+- That is why the pilot merges until 03:45 only (`PILOT_LAST_MERGE_LOCAL`), an hour before the
+  general window ends. The tick checks it at selection and again right before the call. A
+  failure seen by the first two runs after the merge is recorded by 04:15, its revert is opened
+  by 04:30 and merged by 04:45, with four more runs to spare. The call comes one to three
+  minutes after a run starts, so the 03:30 run is normally the last that can merge. The dry-run
+  shadow keeps the general window.
 - Live mode, and any run with `--write-state`, refuses (exit 3, before a read) when
   `UPGRADE_NIGHT_NOW` is set. A lock taken at a pinned future time would carry that
   time's expiry. The variable is for a local read-only run. The selftests pin the clock
@@ -548,6 +567,8 @@ Nothing is re-read just before the merge call: the call is pinned with
 |---|---|
 | `the change lock has …s of lease left, under 240s` | not merging on a lease that may lapse |
 | `the merge window is closed at the merge call (now HH:MM)` | the tick's window gate was judged at its start; a stalled tick must not merge after 04:45 |
+| `the pilot merges until 03:45 only, … (now HH:MM)` | the pilot's own, earlier end (OP556): a failure later in the night might not be taken back |
+| `this run was too slow: Ns of its time budget are left, …` | under 60 s of the 180 s are left, so the last checks could refuse after the night's slot is taken (OP556) |
 | `the tick's gates are …s old at the merge call, over 300s` | `max_gate_age_seconds`: the backups, alerts and Flux baseline were read at the tick's start |
 | `settle gate at the merge call: …` | the settle gate read again (story 551), before the freshness checks: another actor's change may have reached main while the step read the PR |
 | `F4 at the merge call: …; yielded-to-shepherd` | A shepherd Job started meanwhile. The lane yields after publishing `merging` and releases the lock |
@@ -655,6 +676,25 @@ The outcome of the call:
   URL and have a settled artifact. The tick checks its UID, generation and
   artifact revision again under the change lock. The exact-head image pin proof
   still limits the proposed change to one line in the HelmRelease.
+- The pilot waits for every earlier merge that reaches its target, its chain or a
+  cluster-wide part and has no final verdict yet (OP556). With one open, a failure could not
+  be pinned on the pilot, and the lane would not revert it. The tick looks in the history and
+  at main's newest Renovate commits that the history does not hold yet, at selection and again
+  just before the merge call. Unreadable holds. An earlier merge usually settles on its second
+  reading, 15 to 30 minutes after the first tick that judges it. One made during the day is
+  recorded at the end of the 01:00 run and first judged at 01:15, so it holds the pilot until
+  the 01:30 or 01:45 run at the earliest. A final `failed` ends the wait too. The dry run
+  writes the same verdicts.
+- **What stays open: another change that lands after the pilot's merge.** If it reaches the
+  pilot's target, its chain or a cluster-wide part, a failure is `cannot-tell` or `escalated`,
+  with no revert. After the failure is recorded, such a change still stops the revert from
+  merging. So the gap lasts until the revert is merged, about 45 to 60 minutes after the pilot,
+  not only until the first failed reading. It is real: on 2026-12-22 a change that reaches
+  kromgo landed at 02:04 (#5414).
+- The night has one slot, and the pilot takes it just before its last checks. Those need about
+  40 s and refuse once the run is 180 s old (`night.claim.time_budget_seconds`). A run with
+  less than 60 s of that left (`PILOT_RESERVE_MIN_LEFT_SECONDS`) therefore refuses before it
+  takes the slot, and the next run tries again (OP556).
 - The leaf needs one unique Gatus inventory mapping and one matching raw Prometheus
   series with a fresh successful sample. After the merge, verification requires the
   squash revision to be applied, the exact expected image digest on the new pods,
@@ -699,7 +739,8 @@ A dry-run tick asks of every open lane-A PR what a live tick would answer if tha
 pinned at its own head, up to live's first write. It calls the functions live calls, in
 the same order: the record rule (`pilotRecordRefusal`), the PR's gates, the exact-head
 checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), the Gatus
-witness, the revert destination, and then what live's merge step reads: `evaluate()` (the
+witness, the earlier merges without a final verdict (`openMergesRefusal`), the revert
+destination, and then what live's merge step reads: `evaluate()` (the
 PR's state and mergeability, its commit, every check and status, whether the head is behind
 main) and the settle gate. For the PR that the tick's own rehearsal was of
 (`summary.merge_step`), it takes the rehearsal's answer. Last it asks what live asks as it
@@ -716,7 +757,7 @@ that has a blocker gets no further check. Live mode does not run the shadow.
   take, an expired live lock whose merge nobody has proved (a local run takes no lock, and
   reads this too), a shepherd Job that can merge (F4), gates older than live accepts at the merge
   call), `activation` (what an activation PR sets: live mode with an explicit
-  `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
+  `UPGRADE_NIGHT_PILOT_PR`, `_HEAD` and `_NIGHT`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
   verdict and claim writes with a token that can merge), `not_checked` (below), `deep_checked` (PRs that got the runtime reads),
   `unchecked` (the PRs that did not get every check this tick, because of the limit of 5 or
   of the time), `omitted` (PRs past the 50th) and `error`.
@@ -1985,7 +2026,7 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   the history, and when its time budget runs out: then it writes nothing. A tick that cannot
   list the practice candidates (no install time) drops no open record.
 - **The lane's own merges** get history events only with
-  `night.verify.write_history_events: true` (git ships `false`): `verified`;
+  `night.verify.write_history_events: true` (on in git for the OP556 pilot): `verified`;
   `verification-failed` with the failing fact's class (its own regression: `failed`, a revert
   is owed, story 753); `escalated` with class `cannot-tell-which-change` (a person owns it; no
   revert is owed); `awaiting-pin`. Not yet and cannot tell write nothing. The history refuses a
@@ -2205,7 +2246,7 @@ The gate's 40-minute grace measures the age of `first_seen`.
     - `reverted`: `fixed`;
     - `revert-failed`: `failed`.
   - `updateClaim()` moves the claim; story 753 calls it.
-- **Claims require `night.claim.write` (git ships `false`).** A claim makes triage stand
+- **Claims require `night.claim.write` (on in git for the OP556 pilot).** A claim makes triage stand
   down and keeps the gate silent until `until`. Live rollback also requires
   `night.verify.write_history_events`. When either write path is unavailable, the lane
   records the owed revert and holds ordinary upgrades. With claim writes off, triage
@@ -2446,10 +2487,19 @@ carry. The `short_name` fact shortens the package path before capping it.
    the renderer uses `UNREADABLE FACTS` if it restores the coverage warning or at
    least one failure row. Unreadable history makes the `in` and `reverted` counts `?`.
    Unreadable verifier records make `failed verification` `?`.
+   In live mode, on the pin's night, one line `Pilot #<pr> <name>: not merged; <reason>`
+   follows unless it merged (OP556). The reason is the last one from a run in the pilot's time
+   (01:30 to 03:45). Later runs do not replace it, although their `summary.why_none` reads
+   "outside the merge window". `data.morning` keeps it in `facts.pilot_night`.
 3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `PR CHECKS`, `HELD` and
    `WAITING` in that order. Verifier escalations and history review count under `NEED YOU`.
    A final practice escalation counts only in the summary window that contains its
    final verdict time (`verdict_at`). Records without that timestamp stay visible.
+   A failed merge of the lane that it gave up on, or has not taken back when the last run
+   ends, comes first under `NEED YOU`, with its name and `NOT taken back` (OP556). One given up
+   shows once, in the first message after it. A revert that did not help shows there as
+   `taken back, but still not healthy`, and one whose result was never proved as
+   `taken back, recovery not confirmed`.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target
@@ -2834,7 +2884,7 @@ recovery, clear the setting in git. The next live tick records `drill-cleared`, 
 the drill version for a later night.
 
 Live rollback requires `night.verify.write_history_events`, `night.claim.write` and the
-usual lane token permissions. Git still sets both write switches to `false`. If the
+usual lane token permissions. Git sets both write switches for the OP556 pilot. If the
 history cannot be written, the lane records `revert owed, cannot write history` and holds
 the night. Dry-run prevents opening or merging a revert. See [Kill switch](#kill-switch)
 for the effect of pause and suspension on owed rollback and recovery.
@@ -2844,7 +2894,13 @@ for the effect of pause and suspension on owed rollback and recovery.
 - Set `suspend: true` on the `upgrade-night` controller in git to stop scheduling
   `upgrade-shepherd-upgrade-night` Jobs. With no new Jobs, verification and rollback
   debt waits in `upgrade-ledger`. Use the runtime pause to let those ticks continue.
-  A `kubectl` suspend lasts until the next Flux reconcile.
+  A `kubectl` suspend of this CronJob works at once. It also stops the pilot of a run that
+  has already started, up to that run's last read of the CronJob, about half a minute before
+  the merge call. It survives a reconcile of the Kustomization and of the HelmRelease (tested
+  2026-12-29) and ends at the next Helm upgrade of the release, which any merged change to its
+  values is. Merging the PR that turns live mode on is such an upgrade: do not suspend first
+  and merge after. A suspend also stops the verification and the revert of a merge already
+  made, and the revert's 3 hours keep running.
 - Set the runtime **pause** in `upgrade-lane-state`:
 
   ```bash
@@ -2944,6 +3000,12 @@ regression claim still governs the autonomous handoff.
   list the merge commit itself. The repository allows merge commits, but none of the 500
   newest commits on main (read 2026-11-11) is one: all are squash merges by `web-flow`.
   If merge commits come into use, R7 needs a comparison by ancestry instead.
+- The pilot's merge call and the last check before it are not one step (OP556): a change that
+  lands on main in the second between them is not seen.
+- GitHub's search can list a merge late (OP556). The tick reads main's newest commits beside
+  it, but a merge that neither read shows yet does not hold the pilot.
+- A revert is not merged while another change to the same target sits on top of the failed one
+  (OP556). The lane escalates and a person decides.
 - R5 still resolves a `deployment` alert through its pods (unchanged by story 755).
   A Deployment scaled to zero cannot be traced, so its alert blocks its namespace (fail
   closed).

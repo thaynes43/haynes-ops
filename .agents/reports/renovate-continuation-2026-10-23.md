@@ -45,6 +45,14 @@ All relevant required exact-head checks passed before driver merges. Renovate au
 |4250 eligible V2 template2.44|New target published during continuation; independent review and fresh exact-head checks.|Exactff31e097 required/advisory checks pass, no findings; merged19:38:20Z asc49466ce. Published image d3224cb9 registry bytes/header verified; source4c4dd5b5/public publish40009169287 smoke/sign/verify. No cmd/internal/image/lifecycle changes or portal/OIDC feature activation. Live template matches2.44; same four eligible sessions refreshed normally, all Running/Ready zero restarts; ownactiveUID97f83226 unchanged. Keeper/shelf/H7 untouched.|
 |4248 HA2026.10.3|New dashboard approval during continuation; reviewed patch and fresh native backup before supervised activation.|Full native backupac968f2d completed44s,1,181,583,360bytes before rollout, no key/archive export or restore-test claim. Core recorder schema unchanged53; no recorder source migration. Parent replaced once with UID78537f0c, app+code-server2/2 Ready zero restarts; imageID407b89cd matches official index. Separate MCPUID284e5610 unchanged/Ready. API Core.3, config valid, recorder activeSQLite3.53.4. Unavailable811 unchanged; MQTT6590/12 and ZWave583/0 unchanged. Unknown2405→2433→2416, not represented as identical state counts. Startup bounded error classes LG ThinQ/WebOS/Intellicenter: Intellicenter seen before upgrade; LG classes absent latest5min but not attributed as pre-existing without evidence. No device/auth workaround.|
 
+> **Later note, 2026-12-29 (OP560).** Row 4248 makes no restore-test claim, and the two Home
+> Assistant receipts beside this report say `restoreTested: false` and
+> `newRestoreNotTested: true`. Both are about Home Assistant's own backup files, and that is
+> still true. Two other backups are now proved by a real restore: the VolSync backup of the
+> Home Assistant volume, and the object-store backup of the database `ytdrivarr-postgres16`.
+> Nothing else is proved. See
+> [volsync-restore.md](../runbooks/volsync-restore.md#practice-restore-beside-the-live-volume).
+
 ## Current dashboard gates and Meatball intake
 
 Dashboard refreshed15:40 EDT has zero scheduled or pending-approval items, five open proposals and closed CUDA3127. Broad3710 still shows its old template diff until Renovate rebases;4250 has delivered the eligible slice. Do not close the broad proposal merely because the slice is installed.

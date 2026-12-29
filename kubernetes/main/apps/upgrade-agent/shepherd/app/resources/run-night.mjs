@@ -34,7 +34,7 @@
 // UPGRADE_NIGHT_MODE is "dryrun" (what git ships) or "live"; anything else, or an
 // UPGRADE_NIGHT_LIVE_CLASSES naming a class that does not exist, is refused before any
 // read. OP1236 keeps the broad class comparison for dry-run. An ordinary live merge
-// requires the stateless-leaf class alone and an explicit PR and head. The merge step
+// requires the stateless-leaf class alone and an explicit PR, head and night. The merge step
 // and the change lock live in night-merge.mjs.
 //
 // DRY-RUN GUARANTEE. In dry-run nothing reaches the merge call: night-merge.mjs's
@@ -115,6 +115,7 @@ const MODE = process.env.UPGRADE_NIGHT_MODE || 'dryrun';
 const LIVE = M.parseLiveClasses(process.env.UPGRADE_NIGHT_LIVE_CLASSES);
 const DRILL = process.env.UPGRADE_NIGHT_REVERT_DRILL_PR || '';
 const PILOT = M.pilotPin(process.env.UPGRADE_NIGHT_PILOT_PR, process.env.UPGRADE_NIGHT_PILOT_HEAD);
+const PILOT_NIGHT = process.env.UPGRADE_NIGHT_PILOT_NIGHT || '';
 if (!MODES.includes(MODE) || LIVE.unknown.length) {
   // REFUSAL before any read: a mistyped switch must not run as something else.
   const what = !MODES.includes(MODE) ? `UPGRADE_NIGHT_MODE=${MODE} (only dryrun or live)` : `UPGRADE_NIGHT_LIVE_CLASSES names unknown classes ${LIVE.unknown.join(', ')} (known: ${[...M.LANE_A_CLASSES, M.PILOT_CLASS].join(', ')})`;
@@ -636,6 +637,12 @@ export function pilotControllerRefusal(run, rules) {
     c.spec?.concurrencyPolicy === 'Forbid' && c.spec.suspend === false ? null : 'the night CronJob is suspended or its controller state is unreadable';
 }
 
+// The least time of night.claim.time_budget_seconds (counted from the run's start) that must be
+// left when the pilot reserves the night's one slot (OP556). The checks after the reservation
+// read the rollback claim within that budget, about 40 s later; past it they refuse, and the
+// night's slot is used for nothing.
+export const PILOT_RESERVE_MIN_LEFT_SECONDS = 60;
+
 // Live asks for both halves at once (pilotRecoveryRefusal). The dry-run shadow asks for them
 // apart (OP1544): the verifier's half is about this tick, the other is what an activation sets.
 const NO_RECOVERY = 'rollback is unavailable: state, verdict and claim writes, the verifier and the bounded merge token are required';
@@ -660,7 +667,7 @@ const strictCheckRefusal = (rec, facts, now, rules) => {
 const imagePinHold = (rec, image, holds) => L.holdMatches({ files: rec.files,
   packages: [{ name: rec.package, from: image.from.tag, to: image.to.tag, update: 'patch' }] }, holds)[0];
 
-async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, facts, holdRules }) {
+async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, rules, run, clock, startedAt, token, claimDeps, write, liveClasses, verifier, memory, facts, holdRules }) {
   const blockers = [];
   const add = why => { if (why) blockers.push(why); };
   const now = clock(), { pr, head } = rec;
@@ -687,13 +694,15 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
     const recScope = { pr, scope: { own: scope.own, hr: scope.own_hr }, workloads: [`Deployment ${leaf.workload.ns}/${leaf.workload.name}`] };
     return C.pilotClaimRefusal(claimDeps.read(), recScope, claimDeps.signature(), at, run);
   };
+  const openMerges = (doc, sc) => V.openMergesRefusal({ doc, memory, scope: sc, rules, recent: V.readUnrecorded(doc, REPO, rules, run, clock()) });
+  if (!blockers.length) add(openMerges(snapshot.saved.doc, scope));
   if (!blockers.length) add(recoverable(clock()));
   const fresh = at => at >= app.sample_at && at - app.sample_at < cfg.gatus_sample_max_age_seconds * 1000;
   const guard = {
     pin: { pr, head }, fresh,
     priorMergeKnown: H.priorMergeKnown(snapshot, rules),
     recheck(reservation) {
-      const ctl = pilotControllerRefusal(run, rules);
+      const ctl = M.pilotNightRefusal(PILOT_NIGHT, clock(), rules.night.timezone) ?? pilotControllerRefusal(run, rules);
       if (ctl) return ctl;
       const read = M.readNamedConfigMap(rules.night.state_configmap, run);
       if (!read?.cm?.metadata?.resourceVersion) return 'unreadable: the ordinary lane control';
@@ -718,6 +727,8 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
         const sc = M.settleScope(current, flux.ks, flux.hr);
         const settled = M.settleVerdict(flux, sc, rules);
         if (!settled.settled) return `settle gate at the pilot boundary: ${settled.blockers[0]}`;
+        const open = openMerges(next.saved.doc, sc);
+        if (open) return open;
         const storage = { rs: kget(['replicationsources.volsync.backube', '-A']), backups: kget(['backups.postgresql.cnpg.io', '-A']),
           schedules: kget(['scheduledbackups.postgresql.cnpg.io', '-A']), ceph: kget(['cephclusters.ceph.rook.io', '-A']) };
         const perNs = ns => ({ pods: kget(['pods', '-n', ns]), cronjobs: kget(['cronjobs', '-n', ns]), pvcs: kget(['persistentvolumeclaims', '-n', ns]) });
@@ -730,6 +741,8 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
       } catch { return 'the ordinary pilot preflight could not be read at the merge boundary'; }
     },
     reserve() {
+      const left = Math.floor((claimDeps?.budget.left() ?? 0) / 1000);
+      if (left < PILOT_RESERVE_MIN_LEFT_SECONDS) return { why: `this run was too slow: ${left}s of its time budget are left, under the ${PILOT_RESERVE_MIN_LEFT_SECONDS}s the last checks need; the night's slot stays unused` };
       return H.reservePilot({ snapshot: H.readReplay(run), rec, proof: { ...leaf, app, image }, repo: REPO, now: clock(), startedAt, rules, env: childEnv });
     },
   };
@@ -740,7 +753,8 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
 // Which open lane-A PRs the live pilot would accept, read-only. It calls the rule
 // functions of assessPilot in its order, each PR pinned to its own head:
 // pilotRecordRefusal, the PR's gates, strictCheckRefusal, the image pin and its hold,
-// pilotLeaf, the Gatus witness and the revert destination. A PR that passes them gets what
+// pilotLeaf, the Gatus witness, the earlier merges without a final verdict
+// (openMergesRefusal) and the revert destination. A PR that passes them gets what
 // live's merge step reads next: evaluate() and the settle gate (night-merge.mjs), from the
 // tick's own rehearsal when that was of this PR, and last what live asks as it reserves the
 // night's slot: is this exact change in the history, ready (pilotItem). It keeps no copy of a
@@ -749,7 +763,7 @@ async function assessPilot({ rec, scope, initial, nsFacts, snapshot, V, H, C, ru
 // What belongs to the lane, not the PR, is listed once: `tick` (the merge window, the night
 // CronJob, the history slot, the verifier, a pause or rollback stop, and what the rehearsal
 // found: a change lock it could not take, a shepherd Job that can merge) and `activation`
-// (what an activation PR sets: live mode, an explicit pin, the class allowlist, verdict and
+// (what an activation PR sets: live mode, an explicit pin and its night, the class allowlist, verdict and
 // claim writes). NOT_CHECKED is the rest: the rollback claim (night-claim.mjs
 // pilotClaimRefusal; live runs the coordination library for it before the merge step), and what
 // live does once it holds the lock (it writes the history slot and the merging phase, repeats
@@ -788,7 +802,7 @@ export function stepConditions({ step, at, startedAt, windowOpen, rules }) {
   if (age > max) out.push(`the tick's gates were ${age}s old when the merge step ended, over ${max}s`);
   return out;
 }
-export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V, H, C, rules, run, clock, token, write, liveClasses, verifier, factsByPr,
+export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V, H, C, rules, run, clock, token, write, liveClasses, verifier, memory = null, factsByPr,
   holdRules, stop = null, step = null, startedAt = null, windowOpen = null, rereadPause = M.sleepSync, getJson = httpGetJson, prom = PROM, repo = REPO, limits = SHADOW_LIMITS, spent = (t0 => () => performance.now() - t0)(performance.now()) }) {
   const cut = t => (t == null ? null : String(t).slice(0, limits.chars));
   const now = clock();
@@ -840,12 +854,12 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
     tickWhy(pilotVerifierRefusal({ rules, V, verifier }));
     for (const why of step ? stepConditions({ step, at: now, startedAt, windowOpen, rules }) : []) tickWhy(why === M.LOCK_UNPROVED ? expiredLockWhy() : why);
   }
-  lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR and UPGRADE_NIGHT_PILOT_HEAD are required');
+  lane.activation.push('dry run: live mode and an explicit UPGRADE_NIGHT_PILOT_PR, UPGRADE_NIGHT_PILOT_HEAD and UPGRADE_NIGHT_PILOT_NIGHT are required');
   if (liveClasses.length !== 1 || liveClasses[0] !== M.PILOT_CLASS) lane.activation.push('live selection requires the stateless-leaf class alone');
   const writes = pilotWritesRefusal({ rules, C, token, write });
   if (writes) lane.activation.push(writes);
   const cfg = V.verifyConfig(rules);
-  let gatus = null;
+  let gatus = null, recent = null; // each read once, for every PR
   const failed = e => `the shadow check failed: ${scrubEvidence(M.publicDetail(e?.message), 150)}`;
   // First what needs no read, of every PR. The PRs that pass it need a runtime check, and take
   // turns when they are more than one tick checks.
@@ -891,6 +905,7 @@ export async function pilotShadow({ lanes, scopes, initial, nsFacts, snapshot, V
             add(V.pilotAppWitness(scope, initial.ks, gatus.answer, gatus.at, cfg.gatus_sample_max_age_seconds).why);
           }
         }
+        if (!blockers.length && !late && snapshot?.history) add(V.openMergesRefusal({ doc: snapshot.saved.doc, memory, scope, rules, recent: recent ??= V.readUnrecorded(snapshot.saved.doc, repo, rules, timed, now) }));
         if (!blockers.length) add(M.pilotRevertRefusal(rec.pr, timed));
         if (!blockers.length && !late) {
           const { refusals, settle } = mergeReads(rec);
@@ -1437,6 +1452,7 @@ async function tick() {
   const eligible = lanes.filter(r => r.gates.would_be_eligible).sort(order);
   const holder = `upgrade-night/${process.env.HOSTNAME || 'local'}/${randomBytes(4).toString('hex')}`;
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
+  const pilotOpen = M.pilotWindow(windowOpen);
 
   // Judge earlier merges before selecting an upgrade. Rollback work can span ticks
   // while CI or recovery runs, so the history takes priority over the ordinary queue.
@@ -1475,13 +1491,13 @@ async function tick() {
   let pilotGuard = null;
   if (noSelection) pilot.blockers.push(noSelection);
   else {
-    const reason = pilotRecordRefusal(candidate, PILOT);
+    const reason = pilotRecordRefusal(candidate, PILOT) ?? M.pilotNightRefusal(PILOT_NIGHT, now, rules.night.timezone) ?? pilotOpen(now).why;
     if (reason) pilot.blockers.push(reason);
     else {
       pilot.blockers.push(...candidate.gates.blockers);
       try {
         const proof = await assessPilot({ rec: candidate, scope: scopes.get(candidate.pr), initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts,
-          snapshot, V, H, C, rules, run, clock, startedAt: now, token, claimDeps, write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary,
+          snapshot, V, H, C, rules, run, clock, startedAt: now, token, claimDeps, write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, memory: ver.memory,
           facts: factsByPr.get(candidate.pr), holdRules });
         pilot.blockers.push(...proof.blockers);
         pilot.leaf = proof.leaf; pilot.app = proof.app; pilotGuard = proof.guard;
@@ -1504,15 +1520,19 @@ async function tick() {
   const stepHold = noSelection ?? (MODE === 'live' && !pick ? pilot.blockers[0] : null);
   const step = rollback?.step ?? (stepHold
     ? { lock: { configmap: `${M.LOCK.namespace}/${M.LOCK.name}`, outcome: 'not-taken', why: stepHold }, verdict: { verdict: 'not-run', why: stepHold } }
-    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen, tickStartedAt: now,
+    : activity.merge({ mode: MODE, subject, rules, run, env: childEnv, clock, liveClasses: LIVE.classes, token, holder, takeAllowed: WRITE_STATE, windowOpen: MODE === 'live' && pick ? pilotOpen : windowOpen, tickStartedAt: now,
       pilot: MODE === 'live' && pick ? pilotGuard : null }, proposedActivity));
   const verdict = step.verdict;
   // OP1544: in dry-run, which lane-A PRs the live pilot rule would accept (read-only, bounded;
   // summary.pilot_shadow). It runs after the merge step, so it cannot age the step's gates or
   // hold the lock. Live mode does not run it. Its failure is recorded, never raised.
   const shadow = MODE === 'dryrun' ? await safePilotShadow({ lanes: [...lanes].sort(order), scopes, initial: { ...cf, controllers: settleFacts?.controllers }, nsFacts: (ns, get) => nsCache.get(ns) ?? readNs(ns, get), snapshot, V, H, C, rules, run, clock, token,
-    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, factsByPr, holdRules, stop: noSelection ?? null,
+    write: WRITE_STATE, liveClasses: LIVE.classes, verifier: ver.summary, memory: ver.memory, factsByPr, holdRules, stop: noSelection ?? null,
     step, startedAt: now, windowOpen }) : null;
+  // OP556: what this run says about the pilot, for the morning message of its one night. late:
+  // the run began in the pilot's time and ran past it, so its answer is about the clock.
+  const pilotNight = MODE === 'live' && PILOT && !M.pilotNightRefusal(PILOT_NIGHT, now, night.timezone) ? { pr: PILOT.pr, name: candidate?.package ?? null, in_time: pilotOpen(now).open,
+    late: !!pick && !pilotOpen(clock()).open, why: pilot.blockers[0] ?? [...(verdict.pr_refusals || []), ...(verdict.lane_refusals || [])][0] ?? verdict.why ?? verdict.merge_call ?? null } : undefined;
   const { step: _step, subject: _subject, events: revertEvents = [], ...revert } = rollback ?? {};
   if (rollback) log(`upgrade-night ${MODE}: revert: ${revert.outcome}${revert.pr ? ` for #${revert.pr}` : ''}`);
   const counts = Object.fromEntries(L.LANES.map(l => [l, records.filter(r => r.lane === l).length]));
@@ -1721,6 +1741,7 @@ async function tick() {
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
         workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
+        owed: summary.owed_work.outstanding, pilotNight,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';

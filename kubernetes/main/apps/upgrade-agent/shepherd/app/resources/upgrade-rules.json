@@ -1271,7 +1271,7 @@
     },
     "verify": {
       "practice": true,
-      "write_history_events": false,
+      "write_history_events": true,
       "max_items_per_tick": 12,
       "max_items_kept": 60,
       "max_range_commits": 60,
@@ -1290,8 +1290,8 @@
     "claim": {
       "max_work_seconds": 10800,
       "time_budget_seconds": 180,
-      "write": false,
-      "note": "Story 554: the night lane's claim on a regression signature in ConfigMap upgrade-agent/upgrade-remediation-state (night-claim.mjs), in the claim format triage and the gate read (class upgrade, attempted 1, result inprogress) plus holder lane, pr, lane_state, claimed_at, until and ids. max_work_seconds is the lane's bound on its own action, from the claim to a verified revert (story 753): the gate is silent while the claim is working and until has not passed, and pages as for a failed fix after it. gate.sh treats an until more than 21600 s after claimed_at as not understood. Only a live tick, for a merge the lane made, writes, and only with write true: git ships write false. Before live rollback, OP556 must enable this switch and night.verify.write_history_events. OP753 retries the claim from durable failed/reverting history on later ticks. A fresh read can use a claim that landed before a tick ran out of time. With writes off, triage and the gate handle the regression and the lane records the owed revert. lane_state reverting (story 753: a revert pull request is open) is the only state in which the gate and the morning summary say the lane is reverting; working says it has taken it. time_budget_seconds (180, validated 30..240) is an elapsed-tick cutoff, including earlier merge and verify work. A slow verifier can leave 30 seconds or no claim time: claims fail closed without a revert, and later phases have only the Job's actual remaining time. The nominal reserve is 420 seconds of its 600-second deadline."
+      "write": true,
+      "note": "Story 554: the night lane's claim on a regression signature in ConfigMap upgrade-agent/upgrade-remediation-state (night-claim.mjs), in the claim format triage and the gate read (class upgrade, attempted 1, result inprogress) plus holder lane, pr, lane_state, claimed_at, until and ids. max_work_seconds is the lane's bound on its own action, from the claim to a verified revert (story 753): the gate is silent while the claim is working and until has not passed, and pages as for a failed fix after it. gate.sh treats an until more than 21600 s after claimed_at as not understood. Only a live tick, for a merge the lane made, writes, and only with write true (on in git for the OP556 pilot, with night.verify.write_history_events: a live rollback needs both). OP753 retries the claim from durable failed/reverting history on later ticks. A fresh read can use a claim that landed before a tick ran out of time. With writes off, triage and the gate handle the regression and the lane records the owed revert. lane_state reverting (story 753: a revert pull request is open) is the only state in which the gate and the morning summary say the lane is reverting; working says it has taken it. time_budget_seconds (180, validated 30..240) is an elapsed-tick cutoff, including earlier merge and verify work. A slow verifier can leave 30 seconds or no claim time: claims fail closed without a revert, and later phases have only the Job's actual remaining time. The nominal reserve is 420 seconds of its 600-second deadline."
     },
     "summary": {
       "max_bytes": 1000,
@@ -1485,6 +1485,7 @@
           "kubernetes/main/apps/home-automation/zwave/app",
           "kubernetes/main/apps/media",
           "kubernetes/main/apps/network/multus/app",
+          "kubernetes/main/apps/observability/alloy/app",
           "kubernetes/main/apps/observability/gatus/app",
           "kubernetes/main/apps/observability/kromgo/app",
           "kubernetes/main/apps/observability/mcp-grafana/app",

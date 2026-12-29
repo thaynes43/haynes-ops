@@ -148,15 +148,19 @@ ok(count(merge, /(?<!function )\bcallMerge\(\{/g) === 2, 'night-merge.mjs: callM
 ok(!/callMerge/.test(night) && count(night, /M\.laneMergeStep\(/g) === 1, 'run-night.mjs: never calls callMerge itself; one laneMergeStep call');
 ok(!/--admin|--auto\b|'--force'/.test(merge.replace(/BYPASS_FLAGS = Object\.freeze\(\[[^\]]*\]\)/, '').replace(/\/\^--\(admin\|auto\|force\)\//, '')), 'night-merge.mjs: no bypass flag outside the refusal list');
 {
-  // what git ships (story 752): dryrun and an empty class allowlist (story 556 changes
-  // these together with this test), and a night token with exactly the shepherd's rights
-  // (Tom's ruling Q-548-02). The token can merge, so the guarantee is that dry-run never
-  // reaches a GitHub write call (the checks above and the stub runs below).
+  // what git ships (story 556, the first live night): live mode for one class, one PR, one
+  // exact head and one night, and a night token with exactly the shepherd's rights (Tom's ruling
+  // Q-548-02). The PR that puts the lane back to dry-run changes this test with it. Dry-run
+  // never reaches a GitHub write call (the checks above and the stub runs below).
   const hrl = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/helmrelease.yaml'), 'utf8');
   const nightCtl = hrl.slice(hrl.indexOf('      upgrade-night:'), hrl.indexOf('    defaultPodOptions:'));
-  ok(/\n\s+UPGRADE_NIGHT_MODE: dryrun\n/.test(nightCtl) && /\n\s+UPGRADE_NIGHT_LIVE_CLASSES: ""\n/.test(nightCtl), 'helmrelease: git ships UPGRADE_NIGHT_MODE dryrun and an empty UPGRADE_NIGHT_LIVE_CLASSES');
-  ok(/\n\s+UPGRADE_NIGHT_REVERT_DRILL_PR: ""\n/.test(nightCtl) && !/UPGRADE_NIGHT_PILOT_(PR|HEAD)/.test(nightCtl) &&
-    rules.night.verify.write_history_events === false && rules.night.claim.write === false, 'OP1236: production has no drill, pilot pin, verdict writes or claim writes');
+  const nightEnv = Object.fromEntries([...nightCtl.slice(nightCtl.indexOf('--write-state')).matchAll(/\n\s+(UPGRADE_[A-Z_]+): (.*)/g)].map(m => [m[1], m[2].replace(/^"|"$/g, '')]));
+  ok(JSON.stringify(nightEnv) === JSON.stringify({ UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: 'stateless-leaf', UPGRADE_NIGHT_PILOT_PR: '5617',
+    UPGRADE_NIGHT_PILOT_HEAD: '1c9c4aa4321b7979d0c381cec915843f05b773e1', UPGRADE_NIGHT_PILOT_NIGHT: '2026-12-30', UPGRADE_NIGHT_REVERT_DRILL_PR: '' }), 'OP556: git ships live mode for the one class, PR, exact head and night of the first live night, and no drill', JSON.stringify(nightEnv));
+  ok(M.pilotPin(nightEnv.UPGRADE_NIGHT_PILOT_PR, nightEnv.UPGRADE_NIGHT_PILOT_HEAD)?.pr === 5617, 'OP556: the lane reads the shipped pin');
+  ok(nightCtl.includes('UPGRADE_NIGHT_PILOT_NIGHT: "2026-12-30"') && ['2026-12-30T06:30:00Z', '2026-12-30T09:45:00Z'].every(at => M.pilotNightRefusal(nightEnv.UPGRADE_NIGHT_PILOT_NIGHT, Date.parse(at), rules.night.timezone) === null) &&
+    ['2026-12-29T06:30:00Z', '2026-12-31T06:30:00Z'].every(at => M.pilotNightRefusal(nightEnv.UPGRADE_NIGHT_PILOT_NIGHT, Date.parse(at), rules.night.timezone)), 'OP556: the shipped night is quoted, and is the window of 2026-12-30 and neither of its neighbours');
+  ok(rules.night.verify.write_history_events === true && rules.night.claim.write === true, 'OP556: verdict and claim writes are on, which a live rollback needs');
   const perms = [...nightCtl.matchAll(/GITHUB_BOT_TOKEN_PERMISSIONS: '([^']*)'/g)].map(m => m[1]);
   const shepherdCtl = hrl.slice(hrl.indexOf('      upgrade-shepherd:'), hrl.indexOf('      triage:'));
   ok(perms.length === 1 && perms[0] === '{"contents":"write","pull_requests":"write","checks":"read"}' && shepherdCtl.includes(`GITHUB_BOT_TOKEN_PERMISSIONS: '${perms[0]}'`), "helmrelease: the upgrade-night token has exactly the shepherd's rights: contents and pull_requests write, checks read (ruling Q-548-02)", JSON.stringify(perms));
@@ -569,9 +573,10 @@ ok(threw, 'runReadOnly throws before running a refused command');
 const NOW = '2026-11-02T07:00:00Z'; // 02:00 New York, inside the merge window
 const tmp = mkdtempSync(join(tmpdir(), 'lane-night-'));
 let prom = { code: 200, body: { status: 'success', data: { result: [] } } };
-let pilotGatus;
+let pilotGatus, promApi; // promApi: { path: data }, answers of /api/v1/<path> (OP556)
 const server = createServer((req, res) => {
-  const body = req.url.includes('gatus_results_endpoint_success') && pilotGatus !== undefined ? pilotGatus : prom.body;
+  const api = Object.entries(promApi || {}).find(([path]) => req.url.includes(`/api/v1/${path}`));
+  const body = api ? { status: 'success', data: api[1] } : req.url.includes('gatus_results_endpoint_success') && pilotGatus !== undefined ? pilotGatus : prom.body;
   res.writeHead(prom.code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -702,7 +707,7 @@ if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/pulls\\/\\d+\\/commi
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/commits\\/[0-9a-f]{40}$/.test(a)) && !argv.includes('Accept: application/vnd.github.diff')) { const sha = argv.find(a => /\\/commits\\//.test(a)).split('/').pop(); const c = (w.commitFiles || {})[sha]; if (!c || c === 'FAIL') fail(); out(c); }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/commits\\/[0-9a-f]{40}$/.test(a))) { const sha = argv.find(a => /\\/commits\\//.test(a)).split('/').pop(); const n = Object.keys(w.prs).find(k => w.prs[k].headRefOid === sha); if (w.diffs?.[n] === 'FAIL') fail(); out(w.diffs?.[n] ?? ''); }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => a.includes('contents/.renovate/holds.json5'))) out({ content: w.holds });
-if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/compare\\/[0-9a-f]{40}\\.\\.\\.main/.test(a))) { const v = w.mainCompare ?? { status: 'identical', ahead_by: 0, behind_by: 0, total_commits: 0, commits: [] }; if (v === 'FAIL') fail(); out(v); }
+if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/compare\\/[0-9a-f]{40}\\.\\.\\.main/.test(a))) { const base = /[0-9a-f]{40}/.exec(argv.join(' '))[0], locked = fs.existsSync(LOCKF) && JSON.parse(fs.readFileSync(LOCKF, 'utf8')).data.holder; const v = (locked && w.comparesLocked?.[base]) || w.compares?.[base] || w.mainCompare || { status: 'identical', ahead_by: 0, behind_by: 0, total_commits: 0, commits: [] }; if (v === 'FAIL') fail(); out(v); }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/compare\\//.test(a))) { const s = argv.find(a => /\\/compare\\//.test(a)).split('...')[1].split('?')[0]; const c = (w.contains || {})[s]; if (c === 'FAIL') fail(); out({ status: c === false ? 'diverged' : 'behind', ahead_by: c === false ? 1 : 0, behind_by: 3 }); }
 if (cmd === 'gh' && argv[0] === 'api' && argv.some(a => /\\/commits\\?sha=main&/.test(a))) {
   const q = new URLSearchParams(argv.find(a => /\\/commits\\?/.test(a)).split('?')[1]);
@@ -810,7 +815,7 @@ process.exit(0);
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
   let traceN = 0;
   const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
-    pilotGatus = world.pilotGatus;
+    pilotGatus = world.pilotGatus; promApi = world.promApi;
     for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${lockFile}.pilot-gather`, `${ghFile}.pull-reads`, `${historyFile}.reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
     if (world.historySeed) writeFileSync(historyFile, JSON.stringify(History.historyManifest(world.historySeed, '500')));
@@ -862,10 +867,15 @@ process.exit(0);
   PILOT_RULES.night.claim.write = true;
   const pilotRulesFile = join(tmp, 'pilot-rules.json'), pilotToken = join(tmp, 'pilot-permissions.json'), pilotLib = join(tmp, 'pilot-coordination.sh');
   writeFileSync(pilotRulesFile, JSON.stringify(PILOT_RULES));
+  // the rules before an activation: verdict and claim writes off
+  const RULES_OFF = structuredClone(rules), rulesOffFile = join(tmp, 'rules-off.json');
+  RULES_OFF.night.verify.write_history_events = false;
+  RULES_OFF.night.claim.write = false;
+  writeFileSync(rulesOffFile, JSON.stringify(RULES_OFF));
   writeFileSync(pilotToken, '{"contents":"write","pull_requests":"write","checks":"read"}');
   writeFileSync(pilotLib, 'collect_regressions() { SIG_PODS_STATUS=ok; REG_IDS=""; }\n');
   const PILOT_LIVE = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: M.PILOT_CLASS, UPGRADE_NIGHT_PILOT_PR: String(PILOT_PR),
-    UPGRADE_NIGHT_PILOT_HEAD: PILOT_HEAD, UPGRADE_RULES: pilotRulesFile, GH_TOKEN_PERMISSIONS_FILE: pilotToken, COORD_LIB: pilotLib };
+    UPGRADE_NIGHT_PILOT_HEAD: PILOT_HEAD, UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-02', UPGRADE_RULES: pilotRulesFile, GH_TOKEN_PERMISSIONS_FILE: pilotToken, COORD_LIB: pilotLib };
   const health = (...rows) => ({ status: 'success', data: { resultType: 'matrix', result: rows } });
   const healthRow = (value = '1', age = 30, group = 'internal', name = 'fixture-leaf') => ({
     metric: { group, name, key: `${group}_${name}` }, values: [[T(NOW) / 1000 - age, value]],
@@ -1555,6 +1565,262 @@ process.exit(0);
     'OP1246 refuses a changed chart artifact at the locked preflight', JSON.stringify(changed.summary.merge_step));
   }
 
+  // OP556: the pin is good for one night, and the pilot waits for the earlier merges that reach
+  // its target and have no final verdict. Both hold a new merge only: a merge already made is
+  // still verified, and still reverted when it fails, whatever the night setting says by then.
+  {
+    const ON = { ...PILOT_LIVE, UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-02' }, UNSET = /must name the one night of the pin/, OTHER = /for the night of [\d-]+ only/;
+    const why = r => [...(r.summary.pilot?.blockers || []), ...refsOf(r)].join(' | ');
+    const refsOf = r => [...(r.summary.merge_step?.pr_refusals || []), ...(r.summary.merge_step?.lane_refusals || [])];
+    const held = (r, re) => r.status === 0 && r.merges.length === 0 && r.lock === null && re.test(why(r));
+
+    // the night, by itself: a date in New York, whatever the date is in UTC
+    const night = (value, at) => M.pilotNightRefusal(value, T(at), rules.night.timezone);
+    for (const [name, at, open] of [['23:59 the evening before', '2026-11-02T04:59:59Z', false], ['00:00', '2026-11-02T05:00:00Z', true], ['00:59', '2026-11-02T05:59:00Z', true],
+      ['01:30', '2026-11-02T06:30:00Z', true], ['04:45', '2026-11-02T09:45:59Z', true], ['23:59', '2026-11-03T04:59:59Z', true], ['00:00 the day after', '2026-11-03T05:00:00Z', false],
+      ['01:30 a year later', '2027-11-02T06:30:00Z', false], ['01:30 daylight time, a year before', '2025-11-02T05:30:00Z', false]]) {
+      ok((night('2026-11-02', at) === null) === open, `OP556: ${name} in New York is ${open ? '' : 'not '}in the night of 2026-11-02`, night('2026-11-02', at));
+    }
+    for (const bad of ['', undefined, '2 Nov 2026', '2026-11-2', '2026-11-02T00:00:00Z', ' 2026-11-02', '2026-11-02\n']) ok(UNSET.test(night(bad, NOW)), `OP556: ${JSON.stringify(bad)} names no night`, night(bad, NOW));
+    ok(OTHER.test(night('2026-11-31', NOW)), 'OP556: a date that does not exist is no night');
+
+    // through the tick: missing, malformed, another night, another year
+    for (const [name, value, re] of [['missing', undefined, UNSET], ['malformed', '02-11-2026', UNSET], ['the night before', '2026-11-01', OTHER], ['the night after', '2026-11-03', OTHER], ['a wrong year', '2025-11-02', OTHER]]) {
+      const r = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_PILOT_NIGHT: value });
+      ok(held(r, re), `OP556: night ${name}: no merge, no lock, no failed tick`, `exit ${r.status} merges ${r.merges.length} ${why(r)}`);
+    }
+    // the edges of the window on the right night; the clock can pass an edge while the tick runs
+    const fresh = at => ({ ...pilotWorld(), pilotGatus: health(healthRow('1', 30 - (T(at) - T(NOW)) / 1000)), pilotMergedAt: at });
+    for (const [name, at, then, re] of [['00:59', '2026-11-02T05:59:00Z', null, /outside the merge window/], ['01:30', '2026-11-02T06:30:00Z', null, null], ['03:45', '2026-11-02T08:45:00Z', null, null], ['03:46', '2026-11-02T08:46:00Z', null, /^the pilot merges until 03:45 only.*now 03:46/], ['04:45', '2026-11-02T09:45:00Z', null, /^the pilot merges until 03:45 only.*now 04:45/], ['04:46', '2026-11-02T09:46:00Z', null, /outside the merge window/],
+      ['01:29, ending 01:31', '2026-11-02T06:29:50Z', '2026-11-02T06:31:00Z', /outside the merge window/], ['03:45, ending 03:46', '2026-11-02T08:45:50Z', '2026-11-02T08:46:10Z', /the pilot merges until 03:45 only.*now 03:46/]]) {
+      const w = fresh(at);
+      if (T(at) < T('2026-11-02T06:40:00Z')) for (const c of w.prs[PILOT_PR].statusCheckRollup) c.startedAt = c.completedAt = '2026-11-02T05:50:00Z';
+      const r = await tick(w, { ...ON, FAKE_NOW: at, ...(then ? { FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', then]) } : {}) });
+      ok(r.status === 0 && (re ? r.merges.length === 0 && re.test(why(r)) : r.merges.length === 1), `OP556: a tick at ${name} on its night ${re ? 'does not merge' : 'merges'}`, `merges ${r.merges.length} ${why(r)}`);
+    }
+
+    // an earlier merge that reaches the target: in the history without a final verdict, or on
+    // main since the last tick wrote the history
+    const SHARED = 'kubernetes/shared/components/common/repos/app-template/ocirepository.yaml', ELSEWHERE = 'kubernetes/main/apps/x/app4001/app/helmrelease.yaml';
+    const OLD = 'ed'.repeat(20), NEW = 'de'.repeat(20), OLD_ID = 'renovate-pr:' + 'ab'.repeat(12), VERIFY_JS = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs';
+    const commit = (sha, parent, file) => ({ sha, parents: [{ sha: parent }], commit: { message: 'chore: update (#4002)', author: { date: '2026-11-02T06:55:00Z' }, committer: { date: '2026-11-02T06:55:00Z' } }, files: [{ filename: file, status: 'modified' }] });
+    const earlier = (w, file, actor = { kind: 'renovate', login: 'renovate[bot]' }) => {
+      w.historySeed.items[OLD_ID] = { name: 'ghcr.io/example/app4001', from: '1.0.0', to: '1.1.0', type: 'minor', pr: 4001 };
+      w.historySeed.events.push(History.makeEvent({ item_id: OLD_ID, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T06:50:00.000Z', actor, recorded_by: 'lane', attempt: 1,
+        carrier: { repo: M.REPO, pr: 4001 }, evidence: { merge_commit: OLD } }));
+      w.commitFiles[OLD] = commit(OLD, K8S0.sha, file);
+      w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
+      return w;
+    };
+    const known = await tick(earlier(pilotWorld(), SHARED), ON);
+    ok(held(known, /#4001 reaches the pinned target and has no final verdict yet \(not-yet\)/), 'OP556: no pilot while an earlier merge that reaches its target has no final verdict', why(known));
+    const other = await tick(earlier(pilotWorld(), ELSEWHERE), ON);
+    ok(other.merges.length === 1, 'OP556: an open merge that does not reach the target does not hold the pilot', why(other));
+    const verdictWorld = (file, final) => {
+      const w = earlier(pilotWorld(), file);
+      w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data.verify = JSON.stringify({ schema: Verify.VERIFY_SCHEMA, since: '2026-11-02T05:00:00.000Z', items: {}, done: final ? { [OLD_ID]: 'failed 2026-11-02T06:55:00.000Z' } : {} });
+      return w;
+    };
+    const settledMerge = await tick(verdictWorld(SHARED, true), ON);
+    ok(settledMerge.merges.length === 1, 'OP556: the same merge with a final verdict, even failed, no longer holds the pilot', why(settledMerge));
+    const recentWorld = (author, file, from = 'compares') => {
+      const w = verdictWorld(ELSEWHERE, true), c = { ...commit(NEW, OLD, file), author: { login: author } };
+      w[from] = { [OLD]: { status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, commits: [c] } };
+      w.commitFiles[NEW] = c;
+      return w;
+    };
+    // Flux has applied main (the settle gate is content), and the history does not know the merge yet
+    const recent = await tick(recentWorld('renovate[bot]', SHARED), ON);
+    ok(held(recent, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a Renovate merge on main since the last history write holds the pilot too', why(recent));
+    const person = await tick(recentWorld('someone', SHARED), ON);
+    ok(person.merges.length === 1, 'OP556: another author\'s change is the settle gate\'s matter: the verifier does not hold it against the pilot either', why(person));
+    const blind = recentWorld('renovate[bot]', ELSEWHERE); blind.compares[OLD] = 'FAIL';
+    ok(held(await tick(blind, ON), /unreadable: the earlier merges/), 'OP556: main unreadable since the last history write: no pilot');
+    // GitHub's search index gave the history a newer merge (#4001, final) and not yet an older one
+    const BASE = 'ba'.repeat(20), indexLag = commits => {
+      const w = verdictWorld(commits.length > 1 ? ELSEWHERE : SHARED, true), id = 'renovate-pr:' + 'cd'.repeat(12);
+      w.historySeed.items[id] = { name: 'ghcr.io/example/app4000', from: '1.0.0', to: '1.1.0', type: 'minor', pr: 4000 };
+      w.historySeed.events.unshift(History.makeEvent({ item_id: id, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T04:30:00.000Z', actor: { kind: 'renovate', login: 'renovate[bot]' }, recorded_by: 'lane', attempt: 1,
+        carrier: { repo: M.REPO, pr: 4000 }, evidence: { merge_commit: BASE } }));
+      w.compares = { [BASE]: { status: 'ahead', ahead_by: commits.length, behind_by: 0, total_commits: commits.length, commits } };
+      for (const c of commits) w.commitFiles[c.sha] = c;
+      return w;
+    };
+    const renovates = c => ({ ...c, author: { login: 'renovate[bot]' } });
+    const lagging = await tick(indexLag([renovates(commit(NEW, BASE, SHARED)), renovates(commit(OLD, NEW, ELSEWHERE))]), ON);
+    ok(held(lagging, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
+    const allHeld = await tick(indexLag([renovates(commit(OLD, BASE, SHARED))]), ON);
+    ok(allHeld.merges.length === 1, 'OP556: a merge the history holds counts once, with its verdict', why(allHeld));
+    // a busy day by people and agents: their commits are listed, not read, and cost no night
+    const others = Array.from({ length: 70 }, (_, n) => ({ ...commit((n + 32).toString(16).repeat(20), n ? (n + 31).toString(16).repeat(20) : OLD, SHARED), author: { login: 'someone' } }));
+    const busyWorld = verdictWorld(ELSEWHERE, true); busyWorld.compares = { [OLD]: { status: 'ahead', ahead_by: 70, behind_by: 0, total_commits: 70, commits: others } };
+    const busy = await tick(busyWorld, ON);
+    ok(busy.merges.length === 1 && !busy.calls.some(c => c.argv.some(a => a.endsWith(`/commits/${others[0].sha}`))), 'OP556: 70 commits by others since the last recorded merge neither hold the pilot nor get read', why(busy));
+    const raced = await tick(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), ON);
+    ok(raced.merges.length === 0 && refsOf(raced).some(b => /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
+
+    // the dry-run shadow says it too, reads main once, and the tick writes to GitHub what it wrote before
+    const shadowOf = async w => { const r = await tick(w, { GH_TOKEN_PERMISSIONS_FILE: pilotToken }); return { r, s: r.summary.pilot_shadow?.find(x => x.pr === PILOT_PR) || {}, gh: JSON.stringify(r.ghWrites.map(c => [c.argv, c.stdin])) }; };
+    const seen = await shadowOf(earlier(pilotWorld(), SHARED)), clear = await shadowOf(earlier(pilotWorld(), ELSEWHERE));
+    ok(seen.s.qualifies === false && /^#4001 reaches the pinned target and has no final verdict yet \(not-yet\)$/.test(seen.s.first_blocker) && seen.r.summary.would_merge === null && clear.s.qualifies === true && clear.r.summary.would_merge?.pr === PILOT_PR && seen.gh === clear.gh && seen.r.merges.length + clear.r.merges.length === 0,
+      'OP556: the pilot shadow names the open merge, and nothing else in the dry run changes', JSON.stringify([seen.s, clear.s, seen.gh, clear.gh]));
+
+    // a merge already made: the night is over, the setting names another night or none, and the
+    // tick still verifies it, and still begins the revert it owes
+    const LANDED = 'f'.repeat(40), landed = (minutes, crash) => {
+      const at = new Date(T(NOW) + minutes * 60e3).toISOString(), w = fresh(at), rev = `main@sha1:${LANDED}`;
+      w.list = w.list.filter(x => x.number !== PILOT_PR);
+      w.commitFiles[LANDED] = { ...w.commitFiles[PILOT_HEAD], sha: LANDED, commit: { committer: { date: NOW }, message: 'pilot' } };
+      w.k8s['gitrepositories.source.toolkit.fluxcd.io'].items[0].status.artifact.revision = rev;
+      for (const k of w.k8s['kustomizations.kustomize.toolkit.fluxcd.io'].items) k.status.lastAppliedRevision = k.status.lastAttemptedRevision = rev;
+      w.k8s['helmreleases.helm.toolkit.fluxcd.io'].items.at(-1).status.history = [{ chartName: 'app-template', chartVersion: '5.4.0', status: 'deployed', lastDeployed: NOW }];
+      const pin = w.commitFiles[PILOT_HEAD].files[0].patch.match(/\+\s+tag: (\S+)/)[1], pod = w.k8s[`pods@${w.k8s['deployments.apps'].items.at(-1).metadata.namespace}`].items[0];
+      w.k8s['deployments.apps'].items.at(-1).spec.template.spec.containers = [{ name: 'main', image: `${IMAGE}:${pin}` }];
+      Object.assign(pod.metadata, { uid: 'pod-2', creationTimestamp: new Date(T(NOW) + 60e3).toISOString() });
+      pod.spec = { ...pod.spec, containers: [{ name: 'main', image: `${IMAGE}:${pin}` }] };
+      pod.status = { phase: 'Running', conditions: [{ type: 'Ready', status: crash ? 'False' : 'True' }], containerStatuses: [{ name: 'main', ready: !crash, restartCount: crash ? 6 : 0, imageID: `${IMAGE}@${NEW_DIGEST}`,
+        state: crash ? { waiting: { reason: 'CrashLoopBackOff' } } : { running: { startedAt: NOW } }, ...(crash ? { lastState: { terminated: { exitCode: 1, reason: 'Error' } } } : {}) }] };
+      w.revertApi[`repos/${M.REPO}/pulls/${PILOT_PR}`] = { number: PILOT_PR, title: 'pilot', state: 'closed', merged: true, merged_at: NOW, merge_commit_sha: LANDED, merged_by: { login: 'haynes-ops-bot[bot]', type: 'Bot' },
+        base: { ref: 'main', repo: { full_name: M.REPO } }, head: { sha: PILOT_HEAD, repo: { full_name: M.REPO } } };
+      w.revertApi[`repos/${M.REPO}/git/ref/heads/main`] = { object: { sha: LANDED } };
+      w.revertApi[`repos/${M.REPO}/git/matching-refs/heads/night/revert-${PILOT_PR}`] = [];
+      w.promApi = { alerts: { alerts: [] }, 'status/runtimeinfo': { startTime: '2026-10-01T00:00:00Z' } };
+      return { w, at };
+    };
+    const docNow = () => History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+    const stateNow = () => [...History.replay(docNow()).items.values()].map(s => s.item).find(i => i.rollback)?.state ?? null;
+    const verifyOf = r => { for (const c of r.writes) { try { const d = JSON.parse(c.stdin).data; if (d?.verify) return d.verify; } catch {} } return null; };
+    const nights = async (first, value, crash) => {
+      const states = []; let last = first, verify = null;
+      for (const minutes of [15, 30, 45]) {
+        const { w, at } = landed(minutes, crash);
+        w.lock = last.lock; w.historySeed = docNow();
+        if (verify) w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data.verify = verify;
+        last = await tick(w, { ...PILOT_LIVE, UPGRADE_NIGHT_PILOT_NIGHT: value, FAKE_NOW: at });
+        verify = verifyOf(last) ?? verify;
+        states.push(stateNow());
+        if (last.ghWrites.some(c => /git\/trees$/.test(c.argv[3]))) { states.push('revert begun'); break; }
+      }
+      return states.join();
+    };
+    for (const [name, value] of [['in the past', '2026-11-01'], ['unset', undefined], ['malformed', 'tonight']]) {
+      const good = await nights(await tick(pilotWorld(), ON), value, false);
+      ok(/done$/.test(good), `OP556: with the night ${name}, a merge already made is still verified`, good);
+      const bad = await nights(await tick(pilotWorld(), ON), value, true);
+      ok(/failed.*revert begun$/.test(bad), `OP556: with the night ${name}, a failed merge is still recorded and its revert begins`, bad);
+    }
+
+    // a failed merge that the lane did not make (2026-12-30: app-template, merged by a session) is
+    // a practice verdict. The lane owes nothing for it, even when the verdict names it as the
+    // cause: no revert, no claim, and the pilot goes on. If the pilot fails too, only it is reverted
+    const HAND = { kind: 'hand', login: 'haynes-dev-bot[bot]' };
+    const besideFailed = (w, attributed) => { // a Kustomization of #4001's target stays in Flux's retry loop
+      const items = kind => w.k8s[`${kind}.toolkit.fluxcd.io`].items, rev = items('gitrepositories.source')[0].status.artifact.revision;
+      items('kustomizations.kustomize').find(k => k.metadata.name === 'dev-env-h7-metadata-audit').status = { lastAppliedRevision: `main@sha1:${'7'.repeat(40)}`, lastAttemptedRevision: rev,
+        conditions: [{ type: 'Reconciling', status: 'True', reason: 'ProgressingWithRetry' }, { type: 'Ready', status: 'False', reason: 'HealthCheckFailed' }] };
+      w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
+      // main since #4001: another change to the same chart when the cause is unclear, then Flux's source
+      const since = [...(attributed ? [] : [[NEW, SHARED]]), [K8S0.sha, ELSEWHERE], ...(rev.endsWith(LANDED) ? [[LANDED, PILOT_PATH]] : [])].map(([sha, file], i, all) => ({ ...commit(sha, i ? all[i - 1][0] : OLD, file), author: { login: 'someone' } }));
+      for (const c of [commit(OLD, '8'.repeat(40), SHARED), ...since]) w.commitFiles[c.sha] ??= c;
+      w.compares = { [OLD]: { status: 'ahead', ahead_by: since.length, behind_by: 0, total_commits: since.length, commits: since } };
+      return w;
+    };
+    const foreignNight = async (attributed, crash) => {
+      const runs = []; let last = null, verify = null;
+      for (const minutes of [-15, 0, 15, 30]) {
+        const at = new Date(T(NOW) + minutes * 60e3).toISOString(), w = besideFailed(minutes > 0 ? landed(minutes, crash).w : earlier(fresh(at), SHARED, HAND), attributed);
+        if (last) { w.lock = last.lock; w.historySeed = docNow(); }
+        if (verify) w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data.verify = verify;
+        last = await tick(w, { ...ON, FAKE_NOW: at });
+        verify = verifyOf(last) ?? verify;
+        const rec = Object.values(JSON.parse(verify).items).find(x => x.pr === 4001), item = History.replay(docNow()).items.get(OLD_ID).item;
+        runs.push({ merges: last.merges.map(c => c.argv[2]).join(), verdict: `${rec.verdict}${rec.final ? ' final' : ''}`, cause: rec.attribution ?? null, practice: rec.practice, item: item.state, anchor: item.rollback ?? null,
+          events: docNow().events.filter(e => e.item_id === OLD_ID).map(e => e.type).join(), claims: (last.summary.claims || []).filter(c => c.pr === 4001).map(c => `${c.live}/${c.wrote}`).join(),
+          pilot: stateNow(), revert: last.summary.revert ? `${last.summary.revert.pr} ${last.summary.revert.outcome}` : null, owed: (last.summary.owed_work?.outstanding || []).map(o => o.pr).join(),
+          written: last.ghWrites.map(c => `${c.argv[3]} ${/\/(git|pulls)\b/.test(c.argv[3]) ? c.stdin : ''}`).filter(x => /4001|\/git\/|\/pulls\b/.test(x)).map(x => x.slice(0, 120)) });
+      }
+      return runs;
+    };
+    for (const attributed of [false, true]) for (const crash of [false, true]) {
+      const runs = await foreignNight(attributed, crash), [first, second, third, fourth] = runs, cause = attributed ? 'own-regression' : 'cannot-tell-which-change';
+      const name = `OP556: a failed merge by someone else (${cause}), the pilot ${crash ? 'fails' : 'is good'}`, seen = JSON.stringify(runs);
+      ok(!/ final/.test(first.verdict) && first.merges === '' && second.verdict === 'failed final' && second.cause === cause && second.practice === true && second.merges === String(PILOT_PR) && second.revert === null && second.claims === 'false/false',
+        `${name}: it holds the pilot until its verdict is final, and the pilot merges in that run`, seen);
+      ok(runs.every(r => r.item === 'merged_unverified' && r.anchor === null && r.events === 'merged' && !/4001/.test(`${r.revert} ${r.owed}`) && !r.written.some(x => /4001/.test(x))), `${name}: the lane owes and writes nothing for it`, seen);
+      ok(crash ? third.pilot === 'failed' && third.revert === `${PILOT_PR} revert owed, recording the failed verification first` && fourth.owed === String(PILOT_PR) && fourth.revert.startsWith(`${PILOT_PR} `) && !/multiple/.test(fourth.revert) && fourth.written.some(x => /\/git\/trees /.test(x))
+        : fourth.pilot === 'done' && runs.every(r => r.revert === null && r.written.length === 0), `${name}: ${crash ? 'only the pilot is reverted' : 'no revert at all'}`, seen);
+    }
+
+    // a late failure. The pilot's earlier end is asked again right before the call, after the
+    // slot is reserved (the history write); the general window keeps its own end
+    const passing = async (at, then) => { const r = await tick(fresh(at), { ...ON, FAKE_NOW: at, FAKE_NOW_THEN: JSON.stringify(['upgrade-night-history', then]) }); return { r, slot: docNow().meta.pilot?.state ?? null }; };
+    const tooLate = await passing('2026-11-02T08:45:50Z', '2026-11-02T08:46:05Z'), inTime = await passing('2026-11-02T08:44:50Z', '2026-11-02T08:45:05Z');
+    ok(tooLate.r.merges.length === 0 && tooLate.slot === 'no-merge' && /passed its time bound at the merge call/.test(why(tooLate.r)) && inTime.r.merges.length === 1 && inTime.slot === 'merged',
+      'OP556: a run that passes 03:45 after it reserved the slot does not merge', `${tooLate.slot} ${why(tooLate.r)} / ${inTime.slot} ${why(inTime.r)}`);
+    const general = t => ({ open: t <= T('2026-11-02T09:45:59Z'), local: new Date(t - 5 * 3600e3).toISOString().slice(11, 16) }), pw = M.pilotWindow(general);
+    ok(M.PILOT_LAST_MERGE_LOCAL === '03:45' && pw(T('2026-11-02T08:45:59Z')).open && !pw(T('2026-11-02T08:46:00Z')).open && general(T('2026-11-02T08:46:00Z')).open && !pw(T('2026-11-02T10:00:00Z')).open && !pw(T('2026-11-02T10:00:00Z')).why && !M.pilotWindow(() => ({ open: true }))(0).open,
+      'OP556: the pilot\'s end is 03:45, inside the general window, and an unknown time is closed');
+    // a slow run gives way before it reserves the night's one slot, and the next run still merges
+    const slowRun = async s => { const r = await tick(pilotWorld(), { ...ON, FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', new Date(T(NOW) + s * 1000).toISOString()]) }); return { r, slot: docNow().meta.pilot ?? null }; };
+    const slow = await slowRun(121), justInTime = await slowRun(120);
+    ok(slow.r.status === 0 && slow.r.merges.length === 0 && slow.slot === null && slow.r.lock?.data?.holder === '' && /too slow: 59s of its time budget are left, under the 60s/.test(why(slow.r)) && justInTime.r.merges.length === 1,
+      'OP556: a run with under 60 s of its budget left reserves nothing; with 60 s it merges', `${JSON.stringify(slow.slot)} ${why(slow.r)} / ${why(justInTime.r)}`);
+
+    // the 3-hour limit of a revert (night.claim.max_work_seconds, from the recorded failure),
+    // and what the morning message says about a failure that stays in place
+    const stateData = (r, key) => { let v = null; for (const c of r.writes) { try { v = JSON.parse(c.stdin).data?.[key] ?? v; } catch {} } return v; };
+    const laneState = w => w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data;
+    const failNight = async () => { // merged at 02:00, the crash loop recorded at 02:15
+      const first = await tick(pilotWorld(), ON), { w, at } = landed(15, true);
+      w.lock = first.lock; w.historySeed = docNow();
+      const r = await tick(w, { ...ON, FAKE_NOW: at });
+      return { r, doc: docNow(), lock: r.lock, verify: verifyOf(r), morning: stateData(r, 'morning') };
+    };
+    const after = async (base, minutes, mut = () => {}) => {
+      const { w, at } = landed(minutes, true);
+      w.lock = base.lock; w.historySeed = structuredClone(base.doc);
+      Object.assign(laneState(w), { verify: base.verify, morning: base.morning });
+      mut(w);
+      const r = await tick(w, { ...ON, FAKE_NOW: at });
+      return { r, state: stateNow(), text: JSON.parse(stateData(r, 'morning')).text, begun: r.ghWrites.some(c => /git\/trees$/.test(c.argv[3])), revert: r.summary.revert, last: docNow().events.at(-1) };
+    };
+    const failedNight = await failNight(), LIMIT = 15 + rules.night.claim.max_work_seconds / 60;
+    ok([...History.replay(failedNight.doc).items.values()].find(s => s.item.rollback)?.item.state === 'failed' && /need you/.test(JSON.parse(failedNight.morning).text), 'OP556: the failure is recorded 15 minutes after the merge', JSON.parse(failedNight.morning).text);
+    ok(/ 1 failed verification, 1 need you/.test(JSON.parse(failedNight.morning).text) && JSON.parse(failedNight.morning).text.includes(`NEED YOU:\n- #${PILOT_PR} `) && /: failed, NOT taken back yet\n/.test(JSON.parse(failedNight.morning).text),
+      'OP556: a failure that is still in place when a run ends needs the reader, by name', JSON.parse(failedNight.morning).text);
+    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT);
+    ok(before.begun && before.state !== 'escalated', 'OP556: one second before the 3 hours are over the revert still begins', `${before.state} ${JSON.stringify(before.revert)}`);
+    ok(!over.begun && over.r.merges.length === 0 && over.state === 'escalated' && over.last.type === 'escalated' && over.last.class === 'revert-time-box' && over.revert.outcome === 'night stopped: revert needs a person',
+      'OP556: 3 hours after the recorded failure the lane gives the revert up and says so', `${over.state} ${JSON.stringify(over.revert)}`);
+    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+
+    // a night on which the pilot does not merge: one line in the morning message with the last
+    // reason from the pilot's time, although the later runs say "outside the merge window"
+    const runAt = async (w, at, { morning = null, doc = null, ...env } = {}) => {
+      if (doc) w.historySeed = structuredClone(doc);
+      if (morning) laneState(w).morning = morning;
+      const r = await tick(w, { ...ON, FAKE_NOW: at, ...env }), text = JSON.parse(stateData(r, 'morning')).text;
+      return { r, morning: stateData(r, 'morning'), text, line: text.split('\n').filter(l => l.startsWith(`Pilot #${PILOT_PR} `)).join('|'), doc: docNow() };
+    };
+    const FIVE = '2026-11-02T10:45:00Z', REAL = /: not merged; #400[12] reaches the pinned target and has no final verdict yet \(not(-yet| judged)\)$/;
+    const blockedRun = await runAt(earlier(fresh(NOW), SHARED), NOW), lastRun = await runAt(earlier(fresh(FIVE), SHARED), FIVE, { morning: blockedRun.morning });
+    ok(REAL.test(blockedRun.line) && lastRun.line === blockedRun.line && /outside the merge window/.test(lastRun.r.summary.why_none), 'OP556: the 05:45 run keeps the reason from the pilot\'s time', `${lastRun.line} / ${lastRun.r.summary.why_none}`);
+    const EDGE = '2026-11-02T08:45:50Z', lateRun = await runAt(fresh(EDGE), EDGE, { morning: blockedRun.morning, FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) }), onlyLate = await runAt(fresh(EDGE), EDGE, { FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) });
+    ok(lateRun.line === blockedRun.line && /not merged; the pilot merges until 03:45 only/.test(onlyLate.line), 'OP556: a run that only came too late is the reason when there is no other', `${lateRun.line} / ${onlyLate.line}`);
+    // the slot was used and the merge not made: the runs after it say only that the slot is used
+    const spent = await runAt(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), NOW), LATER = '2026-11-02T07:15:00Z', afterSpent = await runAt(fresh(LATER), LATER, { morning: spent.morning, doc: spent.doc });
+    ok(spent.doc.meta.pilot?.state === 'no-merge' && REAL.test(spent.line) && afterSpent.line === spent.line && afterSpent.r.merges.length === 0 && !/reaches the pinned target/.test(afterSpent.r.summary.why_none), 'OP556: once the slot is used, the reason stays that of the run that used it', `${spent.line} / ${afterSpent.line} / ${afterSpent.r.summary.why_none}`);
+    const otherNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-03' }), dryNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_MODE: 'dryrun' });
+    ok([otherNight, dryNight].every(x => x.line === '' && !('pilot_night' in JSON.parse(x.morning).facts)) && !/^Pilot /m.test(JSON.parse(failedNight.morning).text), 'OP556: no such line on another night, in dry run, or when the pilot merged', [otherNight.text, dryNight.text].join(' / '));
+    // the reply to the merge call was lost: the slot is reserved and the lock says merging or unknown
+    const lostReply = await tick({ ...pilotWorld(), mergeKilled: true }, ON);
+    ok(docNow().meta.pilot?.state === 'reserved' && lostReply.lock?.data?.phase === 'merge-unknown', 'OP556: the lost reply leaves a reserved slot', JSON.stringify(docNow().meta.pilot));
+    const { w: lostWorld } = landed(5, false);
+    lostReply.lock.data.phase = 'merging';
+    const found = await nights(lostReply, '2026-11-01', true);
+    ok(docNow().meta.pilot?.state === 'merged' && /failed.*revert begun$/.test(found) && lostWorld.list.every(x => x.number !== PILOT_PR), 'OP556: with the night in the past, a merge whose reply was lost is still found, judged and its revert begins', found);
+  }
+
   // OP1236: each ordinary-route refusal stands on its own against the same
   // otherwise healthy fixture used by the live stub run.
   {
@@ -1640,15 +1906,15 @@ process.exit(0);
     ok(paused.merges.length === 0 && paused.summary.merge_step?.pr_refusals.some(b => /paused at the merge call/.test(b)) &&
       History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc.meta.pilot?.state === 'no-merge',
     'OP1236 pauses an ordinary merge after reservation and keeps the spent slot', JSON.stringify(paused.summary.merge_step));
-    const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: join(RES, 'upgrade-rules.json') });
+    const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: rulesOffFile });
     ok(rehearsal.merges.length === 0 && rehearsal.summary.pilot.app?.key === 'internal_fixture-leaf' &&
       rehearsal.summary.pilot.blockers.some(b => /rollback is unavailable/.test(b)) && rehearsal.summary.would_merge_broad?.pr === PILOT_PR,
       'OP1236 dry-run reports leaf and Gatus evidence along with its live blockers and legacy class result', JSON.stringify(rehearsal.summary.pilot));
 
-    // OP1544: the pilot shadow through the real tick, as git ships it (dry-run, no pin, an empty
-    // class list, verdict and claim writes off): each lane-A PR answered as live would with that
+    // OP1544: the pilot shadow through the real tick, before an activation (dry-run, no pin, an
+    // empty class list, verdict and claim writes off): each lane-A PR answered as live would with that
     // PR pinned at its head; would_merge is that rule; the broad comparison stays apart.
-    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken };
+    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken, UPGRADE_RULES: rulesOffFile };
     const sh = (r, pr = PILOT_PR) => (r.summary.pilot_shadow || []).find(x => x.pr === pr) || {};
     const morningOf = r => { try { return JSON.parse(JSON.parse(r.writes.find(c => c.argv.includes('--field-manager=upgrade-night-summary') && JSON.parse(c.stdin).metadata.name === 'upgrade-lane-state').stdin).data.morning); } catch { return null; } };
     const writeShape = r => r.writes.map(c => `${c.cmd} ${c.argv.join(' ')}`);
@@ -1816,7 +2082,8 @@ process.exit(0);
     // the night's one attempt is used: the history holds both ways
     {
       const used = await liveTick(PILOT_PR), doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
-      const d = await tick(pair(w => { w.historySeed = doc; }), DRY), l = await liveTick(PR_B, w => { w.historySeed = doc; });
+      const seeded = w => { w.historySeed = doc; w.commitFiles['f'.repeat(40)] = w.commitFiles[PILOT_HEAD]; }; // the first PR's merge commit, which does not reach the second
+      const d = await tick(pair(seeded), DRY), l = await liveTick(PR_B, seeded);
       const why = 'ordinary upgrade held: the nightly pilot slot was already used';
       ok(used.merges.length === 1 && sh(d, PR_B).qualifies === true && d.summary.would_merge === null && d.summary.why_none === why && d.evidence[0]?.pilot_shadow?.first_lane_blocker === why && l.merges.length === 0 && l.summary.why_none === why,
         'OP1544: with the night\'s slot used, dry run and live both hold the tick with the history\'s words', JSON.stringify({ d: d.summary.why_none, l: l.summary.why_none, s: d.summary.pilot_shadow }));
@@ -1951,7 +2218,7 @@ process.exit(0);
     const noProof = await tick(orphan, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
     ok(noProof.merges.length === 0 && noProof.lockWrites.length === 0 && /needs a proved outcome/.test(noProof.summary.change_lock.why),
       'OP1245 an expired legacy merging lease without matching proof cannot be taken over on absence alone');
-    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken };
+    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken, UPGRADE_RULES: rulesOffFile };
     const noProofDry = await tick(orphan, { ...DRY, FAKE_NOW: later(afterLease) });
     ok(noProofDry.summary.would_merge === null && noProofDry.summary.why_none === noProof.summary.change_lock.why && noProofDry.lockWrites.length === 0 && noProofDry.summary.pilot_shadow?.[0]?.qualifies === true,
       'OP1544: a dry run holds the tick for that lock in live\'s words, and leaves it alone', JSON.stringify({ why: noProofDry.summary.why_none, s: noProofDry.summary.pilot_shadow }));
@@ -2021,13 +2288,15 @@ process.exit(0);
     const seed = pilotWorld().historySeed, [pilotItem] = Object.keys(seed.items);
     const bytesNow = () => History.sizeOf(JSON.parse(readFileSync(historyFile, 'utf8')));
     const ledgerWrites = r => r.writes.filter(x => x.argv.includes('--field-manager=upgrade-night-history')).map(x => JSON.parse(x.stdin)).map(m => ({ bytes: History.sizeOf(m), slot: JSON.parse(m.data.meta).pilot?.state ?? null }));
-    const full = await tick({ ...pilotWorld(), historySeed: fillHistory(History, seed, max, since) }, PILOT_LIVE);
+    // the made-up merges are older than the verifier, so none of them waits for a verdict (OP556)
+    const verifierSince = { mainNewest: { 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs': [{ sha: '6'.repeat(40), at: '2026-11-01T00:00:00Z' }] } };
+    const full = await tick({ ...pilotWorld(), ...verifierSince, historySeed: fillHistory(History, seed, max, since) }, PILOT_LIVE);
     const doc = History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc, w = ledgerWrites(full);
     ok(full.status === 0 && full.merges.length === 1 && full.summary.merge_step?.verdict === 'merged' && w[0]?.slot === 'reserved' && w[0].bytes > max && w[0].bytes <= max + reserve,
       'OP1575: a live tick whose history is at its limit reserves the slot and merges', JSON.stringify({ exit: full.status, v: full.summary.merge_step?.verdict, why: full.summary.merge_step?.lane_refusals, w }));
     ok(w.at(-1)?.slot === 'merged' && bytesNow() <= max && doc.meta.pilot?.state === 'merged' && doc.items[pilotItem]?.pilot?.pr === PILOT_PR && History.replay(doc).items.get(pilotItem)?.item.rollback?.sha === 'f'.repeat(40) && doc.meta.rotation?.dropped > 0,
       'OP1575: the same tick trims the history back under max_bytes and keeps the slot, its proof and the merge', JSON.stringify({ w, now: bytesNow(), rotation: doc.meta.rotation }));
-    const none = await tick({ ...pilotWorld(), historySeed: fillHistory(History, seed, max + reserve - 100, since) }, PILOT_LIVE);
+    const none = await tick({ ...pilotWorld(), ...verifierSince, historySeed: fillHistory(History, seed, max + reserve - 100, since) }, PILOT_LIVE);
     ok(none.status === 0 && none.merges.length === 0 && /the pilot proof cannot be recorded in history/.test((none.summary.merge_step?.lane_refusals || []).join()) && bytesNow() <= max && !/pilot/.test(readFileSync(historyFile, 'utf8')),
       'OP1575: with the reserve used up as well the live tick refuses, reserves nothing, and trims', JSON.stringify({ why: none.summary.merge_step?.lane_refusals, now: bytesNow() }));
   }

@@ -149,9 +149,11 @@ function shortReason(klass, reason) {
 // ({ inWindow, claimed } from the tick's work-order gate), pendingApproval and
 // awaitingSchedule (names from this tick, or null for unknown; the message shows only the
 // first), dashboardAt (when the Renovate issue last changed, or null), and pilotShadow (OP1544, dry-run only: { prs, error }
-// from the tick's pilot shadow; undefined adds nothing) }.
+// from the tick's pilot shadow; undefined adds nothing), owed ([{ pr, state }]: the lane's
+// own merges whose verdict or revert is still open) and pilotNight (OP556, only a live run on
+// the pin's night: { pr, name, in_time, late, why }) }.
 export const SHADOW_FACTS_MAX = 40;
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow }) {
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed = null, pilotNight }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -166,9 +168,12 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   if (awaitingSchedule !== undefined) facts.renovate_awaiting_schedule = listed(awaitingSchedule);
   if (dashboardAt !== undefined) facts.renovate_issue_updated_at = Number.isFinite(Date.parse(dashboardAt)) ? iso(Date.parse(dashboardAt)) : null;
 
+  const itemOf = pr => Object.values(doc?.items || {}).find(i => i?.pr === pr) || {};
+
   // merged and reverted: the history's events in the window
   if (!doc || !Array.isArray(doc.events)) facts.unreadable.push('the history (upgrade-ledger): what merged and what was reverted are not known');
   else {
+    const stuck = new Map();
     for (const ev of doc.events) {
       if (!inWindow(ev.at)) continue;
       const d = doc.items?.[ev.item_id] || {};
@@ -180,10 +185,20 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
         if (!x) facts.reverted.push(x = { ...base, item: ev.item_id, recovered: null, reason: null });
         if (ev.type === 'revert-merged') x.reverted_at = ev.at;
         if (ev.type === 'recovery-verified') x.recovered = true;
-        if (ev.type === 'recovery-failed') { x.recovered = false; x.reason = clean(ev.reason, R); }
+        if (ev.type === 'recovery-failed') { x.recovered = false; x.reason = clean(ev.reason, R); if (ev.class === NOT_PROVED) x.not_proved = true; }
         x.at = ev.at;
       }
+      // OP556: a failed merge of the lane that it gave up on, unless a person has settled it since
+      if (['escalated', 'recovery-failed'].includes(ev.type)) stuck.set(ev.item_id, { ...base, class: ev.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev.class || null, drill: ev.drill === true });
+      else if (ev.type === 'resolved') stuck.delete(ev.item_id);
     }
+    // and one it has not taken back when this run ends; after the last run that is the morning
+    for (const x of owed || []) {
+      if (!['failed', 'reverting'].includes(x.state) || [...stuck.values()].some(s => s.pr === x.pr)) continue;
+      const d = itemOf(x.pr);
+      stuck.set(`#${x.pr}`, { pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), class: x.state, drill: false });
+    }
+    if (stuck.size) facts.waits.given_up = [...stuck.values()];
   }
   // the verifier's records: verified in the window; open; failed; and the marks for a person
   if (!verify) facts.unreadable.push('the verifier\'s records (data.verify)');
@@ -219,6 +234,19 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     }
   }
   facts.work_orders = orders;
+
+  // OP556: on the pin's night, whether the pilot merged, and if not the last reason a run gave
+  // in the pilot's time. A run outside it, a run that only came too late, and a run after the
+  // night's one slot was used say nothing new, so the reason before them stays.
+  if (pilotNight) {
+    const prior = same && prev.facts?.pilot_night?.pr === pilotNight.pr ? prev.facts.pilot_night : null, slot = doc?.meta?.pilot;
+    const used = slot?.pr === pilotNight.pr && nightOf(Date.parse(slot.at), tz) === night ? slot.at : null;
+    const fresh = pilotNight.in_time && pilotNight.why && !(prior?.why && (pilotNight.late || (used && prior.slot === used)));
+    facts.pilot_night = { pr: pilotNight.pr, ...nameFields(pilotNight.name || prior?.name || itemOf(pilotNight.pr).name, N),
+      ...(fresh ? { why: clean(pilotNight.why, R * 2), at: iso(now), slot: used } : { why: prior?.why ?? null, at: prior?.at ?? null, slot: prior?.slot ?? null }),
+      outcome: !Array.isArray(doc?.events) ? 'unreadable' : (used && slot.state === 'merged') || doc.events.some(ev => ev.type === 'merged' && ev.carrier?.pr === pilotNight.pr) ? 'merged'
+        : used && slot.state === 'reserved' ? 'unknown' : 'not-merged' };
+  }
 
   // OP1544: the night's pilot shadow, facts only (the text does not change). Each lane-A PR's
   // last answer, and, carried through the night's ticks, when and at which head it last
@@ -277,6 +305,19 @@ function prWait(classes, owner) {
   return [matches[0][1], ...matches.map(([, , words]) => words)];
 }
 
+// Why the lane did not take a failed merge back: the class of the history's escalated event, or
+// the state in which the night ended.
+const NOT_REVERTED = {
+  failed: ' yet', reverting: ' yet',
+  'cannot-tell-which-change': ': cause unclear',
+  'revert-time-box': ': the lane ran out of time',
+  'revert-pr-closed': ': its revert PR was closed',
+  'revert-write-denied': ': GitHub refused the revert',
+};
+// It was taken back, and the target is not well, or was never read as well.
+const NOT_PROVED = 'recovery-not-proved';
+const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed' };
+
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));
   const waiting = new Map();
@@ -294,6 +335,10 @@ function waitGroups(waits, records, cfg) {
     item.classes.add(x.class);
     add(item, ...prWait(item.classes, owner));
   };
+  // A failed merge that the lane left for a person comes first (OP556).
+  for (const x of waits.given_up ?? []) {
+    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}`);
+  }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {
     add(itemFor(x), 'action', Number.isInteger(x.nights) ? `open ${x.nights} nights` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
@@ -378,6 +423,10 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     const order = `${clean(ids[0], 32)}${ids.length > 1 ? ` +${ids.length - 1}` : ''}`;
     lines.push(`Work order hold in ${orders.held_runs}/${orders.in_window_runs} merge-window runs (last: ${order}, ${candidates} Lane A PR${candidates === 1 ? '' : 's'})`);
   }
+  // On its night, a pilot that did not merge gets one line; one that did is under UPGRADED.
+  const pilot = facts.pilot_night;
+  if (pilot && pilot.outcome !== 'merged') lines.push(`Pilot ${prName(pilot, cfg)}: ${pilot.outcome === 'unreadable' ? 'not known whether it merged' : pilot.outcome === 'unknown' ? 'the answer to its merge call is not known yet'
+    : `not merged; ${pilot.why ? clean(pilot.why, cfg.max_reason_chars || 90) : 'no run checked it in its time'}`}`);
   const group = (heading, items) => { if (items.length) lines.push(heading, ...items); };
   group('NEED YOU:', waits.action);
   const firstFailureRow = lines.length + 1;
@@ -391,7 +440,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   group('FAILED:', failures);
   const firstRevertRow = lines.length + 1;
   group('REVERTED:', facts.reverted.map(x => {
-    const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? ['not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
+    const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? [x.not_proved ? 'recovery not confirmed' : 'not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
   }));
   group('PR CHECKS:', waits.ci);
@@ -465,12 +514,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, pilotNight }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, pilotNight });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.

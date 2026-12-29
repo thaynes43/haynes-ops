@@ -28,7 +28,7 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/boardkeeper
-              tag: 0.1.0-791f9c71cf23429d12b2045e14086e1c314bfaf5@sha256:1e5057cd46e15d34b8fc5e63dc218a828998739967dd89ffe1878a98fe2d13a7
+              tag: 0.1.0-4bdb4bca704e21157f18a2cea881676cadf974dd@sha256:04a6ff835ff76b869a19f03c0e643192e5864d5bc6edb092e63824ad7f19e5ba
             env:
               BOARD_PLAN: /run/board/plan.toml
               BOARD_FILE: /data/board.db
@@ -71,6 +71,25 @@ spec:
     defaultPodOptions:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Never on one node with Home Assistant (OP1570; README, "Where it runs"). There the HTTP rule of networkpolicy.yaml gives 503 for
+      # as long as both stay, and no restart helps. Home Assistant is bound to zone m, so this one is bound to zone w. The two network
+      # labels are the cause itself: a node with an address in a network where Home Assistant has a card. They hold also if zones change.
+      # No podAntiAffinity: it would bind Home Assistant too, and that one must always be able to start.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values: ["w"]
+                  - key: network.haynesops.com/sonos
+                    operator: DoesNotExist
+                  - key: network.haynesops.com/iot
+                    operator: DoesNotExist
+                  # talosw04 has no Ceph driver, so the volume could not come along.
+                  - key: haynesops.com/gpu-test
+                    operator: DoesNotExist
       # Ask for the exact name first. The policy lets no other through.
       dnsConfig:
         options:

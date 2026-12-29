@@ -24,7 +24,7 @@ spec:
       alloy:
         type: daemonset
         pod:
-          # The same nodes as Promtail: all of them, the eGPU test node included.
+          # Every node, the eGPU test node included.
           tolerations:
             - key: node-role.kubernetes.io/master
               operator: Exists
@@ -239,17 +239,13 @@ spec:
               targets    = discovery.relabel.pods.output
               forward_to = [loki.process.pods.receiver]
 
-              // First start on a node only: take over Promtail's read positions, so files that
-              // are already in Loki are not sent again. Ignored once Alloy has its own positions.
-              legacy_positions_file = "/run/promtail/positions.yaml"
-
               file_match {
                 enabled = true
               }
             }
 
             loki.process "pods" {
-              forward_to = [loki.relabel.compare.receiver]
+              forward_to = [loki.write.loki.receiver]
 
               stage.cri { }
 
@@ -448,32 +444,6 @@ spec:
               }
             }
 
-            // COMPARISON PHASE (OP578), removed by the next change. Promtail still ships every
-            // line, so Alloy's copy must not match any existing selector: one extra label on top of
-            // the normal ones would count each line twice, in the rules that have a threshold
-            // (MamGovernorActuationFailing, McpConnectorAuthRejectionBurst, ...) and on the
-            // sigoalumni dashboard. So every label is renamed: namespace -> alloy_namespace,
-            // app -> alloy_app, and so on. Read the copy with {agent="alloy"}.
-            loki.relabel "compare" {
-              forward_to = [loki.write.loki.receiver]
-
-              rule {
-                action      = "labelmap"
-                regex       = "(.+)"
-                replacement = "alloy_$1"
-              }
-
-              rule {
-                action = "labelkeep"
-                regex  = "alloy_.+"
-              }
-
-              rule {
-                target_label = "agent"
-                replacement  = "alloy"
-              }
-            }
-
             loki.write "loki" {
               endpoint {
                 url = "http://loki-headless.observability.svc.cluster.local:3100/loki/api/v1/push"
@@ -499,11 +469,4 @@ spec:
         hostPath: /var/log/pods
         globalMounts:
           - path: /var/log/pods
-            readOnly: true
-      # For legacy_positions_file. Goes away together with Promtail.
-      promtail:
-        type: hostPath
-        hostPath: /run/promtail
-        globalMounts:
-          - path: /run/promtail
             readOnly: true

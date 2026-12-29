@@ -120,6 +120,28 @@ export function parseLiveClasses(text) {
 export function pilotPin(pr, head) {
   return /^[1-9]\d*$/.test(pr || '') && Number.isSafeInteger(Number(pr)) && SHA.test(head || '') ? { pr: Number(pr), head } : null;
 }
+// The one night a pin is good for (OP556, UPGRADE_NIGHT_PILOT_NIGHT): the date, in
+// night.timezone (New York), on which that night's merge window opens. The window (01:30 to
+// 04:45) lies inside one local date, so a time belongs to the night when nightOf() gives that
+// date. Missing, malformed or another date holds the merge. It holds only a NEW merge, and it
+// is no startup refusal (exit 3): that would also stop verification and an owed revert.
+export function pilotNightRefusal(night, at, tz) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(night || '')) return 'UPGRADE_NIGHT_PILOT_NIGHT must name the one night of the pin, as YYYY-MM-DD';
+  const today = tz ? nightOf(at, tz) : 'an unknown date';
+  return today === night ? null : `the pin is for the night of ${night} only, and this is ${today}`;
+}
+// The last minute, in night.timezone, in which the lane may merge the pilot (OP556). It is an
+// hour before the general window ends, because a failed merge needs more runs of the same
+// night: about two until the failure is recorded, one to open the revert and one to merge it.
+// After the last run (05:45) the next one is at 01:00, past night.claim.max_work_seconds.
+export const PILOT_LAST_MERGE_LOCAL = '03:45';
+// windowOpen (ms => { open, local }) with that earlier end. `why` names it when it is the
+// reason; outside the general window the answer is the general one.
+export const pilotWindow = windowOpen => at => {
+  const w = windowOpen(at);
+  return w.open && !(w.local <= PILOT_LAST_MERGE_LOCAL)
+    ? { ...w, open: false, why: `the pilot merges until ${PILOT_LAST_MERGE_LOCAL} only, so that a failure can still be taken back that night (now ${w.local})` } : w;
+};
 
 // ── the token: the permission JSON the mint-token init container sent to GitHub ─────
 // GitHub mints exactly the permissions requested or refuses the mint, so this file names
@@ -645,8 +667,9 @@ export function scopeHits(path, scope, rules) {
 // READ-ONLY: the commits from base (exclusive) to head (inclusive), each with its files.
 // One compare, then one commit read per commit. complete false (and why) when the range
 // cannot be read in full: a failed read, more than max commits, a diverged base, a commit
-// with 300 or more files (GitHub's first page).
-export function readCommitRange(repo, base, head, run, max = 50) {
+// with 300 or more files (GitHub's first page). keep (OP556): a test of a listed commit; the
+// commits it turns down are left out, and their files are not read.
+export function readCommitRange(repo, base, head, run, max = 50, keep = null) {
   const out = { base, head, status: null, commits: [], complete: false, why: null };
   if (!SHA.test(base || '') || !/^([0-9a-f]{40}|main)$/.test(head || '')) { out.why = `unreadable: the range ${short(base)}...${head}`; return out; }
   const cmp = parse(tryRun(run, 'gh', ['api', `repos/${repo}/compare/${base}...${head}?per_page=100`]));
@@ -656,7 +679,7 @@ export function readCommitRange(repo, base, head, run, max = 50) {
   const list = Array.isArray(cmp.commits) ? cmp.commits : null;
   if (!list) { out.why = `unreadable: the commits of compare ${short(base)}...${head}`; return out; }
   if (cmp.ahead_by > max || (Number.isInteger(cmp.total_commits) && cmp.total_commits !== list.length) || list.length !== cmp.ahead_by) { out.why = `${cmp.ahead_by} commits in ${short(base)}...${head}, more than one read can attribute (limit ${max}, listed ${list.length})`; return out; }
-  for (const c of list) {
+  for (const c of keep ? list.filter(keep) : list) {
     const full = parse(tryRun(run, 'gh', ['api', `repos/${repo}/commits/${c.sha}`]));
     const files = Array.isArray(full?.files) ? full.files : null;
     if (!SHA.test(c?.sha || '') || !files) { out.why = `unreadable: the files of commit ${short(c?.sha)}`; return out; }
@@ -1624,7 +1647,8 @@ export function writePrRecords({ items, cfg, run, env, live, write = ghWrite, st
 // ── the lane's merge step (one per tick) ─────────────────────────────────────────────
 // subject = { pr, head, class, chosen } | null. chosen = false: the tick chose no PR and
 // this is the nearest lane-A candidate, exercised in dry-run only.
-// windowOpen(ms) = { open, local } for the merge window; tickStartedAt = when the tick
+// windowOpen(ms) = { open, local, why? } for the merge window (for the pilot: pilotWindow);
+// tickStartedAt = when the tick
 // began (its gates are that old). Live mode re-checks both, and the pause, just before
 // the merge call. rereadPause = the wait between mergeability reads (default sleepSync); the
 // re-reads sit in evaluate(), among the fact reads, so the freshness checks measure them.
@@ -1692,7 +1716,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     if (!held.rv) v.lane_refusals.push('the change lock was written but its resourceVersion is unknown; not merging on it');
     else if (left < cfg.min_lease_left_seconds * 1000) v.lane_refusals.push(`the change lock has ${Math.round(left / 1000)}s of lease left, under ${cfg.min_lease_left_seconds}s; not merging on a lease that may lapse`);
     const win = typeof windowOpen === 'function' ? windowOpen(t) : null;
-    if (!win || win.open !== true) v.lane_refusals.push(win ? `the merge window is closed at the merge call (now ${win.local})` : 'unreadable: whether the merge window is open at the merge call');
+    if (!win || win.open !== true) v.lane_refusals.push(win ? win.why ?? `the merge window is closed at the merge call (now ${win.local})` : 'unreadable: whether the merge window is open at the merge call');
     const age = t - tickStartedAt;
     if (!Number.isFinite(age) || age < 0 || age > cfg.max_gate_age_seconds * 1000) v.lane_refusals.push(Number.isFinite(age) ? `the tick's gates are ${Math.round(age / 1000)}s old at the merge call, over ${cfg.max_gate_age_seconds}s` : 'unreadable: when the tick began');
     const p1 = owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed);

@@ -16,7 +16,8 @@ All names, tokens and lines are invented here. Python standard library only.
   compare.py --alloy BIN [--promtail BIN --promtail-config FILE] [--work DIR]
 
 The Alloy config is read from the HelmRelease with `yq`. --promtail-config is the
-`promtail.yaml` that the Promtail chart renders from its HelmRelease values. Without
+`promtail.yaml` that the Promtail chart (6.17.1) renders from its last HelmRelease values,
+in git history under kubernetes/main/apps/observability/promtail. Without
 --promtail only the checks on Alloy's own output run (labels, masking, joined lines).
 """
 import argparse

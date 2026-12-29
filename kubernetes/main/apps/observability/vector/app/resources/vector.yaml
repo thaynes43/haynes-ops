@@ -51,11 +51,25 @@ transforms:
         del(."talos-time")
       }
 
+  # SELinux on the nodes only reports (permissive): each time a program opens a path without
+  # a label, the kernel writes about six audit lines, and nothing is blocked. On 2026-12-29
+  # that was most of all our log volume (OP1580). Drop those lines. Everything else of auditd
+  # stays, a real denial (permissive=0) too. `talosctl logs auditd` on the node still has all.
+  talos_audit_noise:
+    type: filter
+    inputs:
+      - talos_service_remap
+    condition: |-
+      msg = to_string(.msg) ?? ""
+      companion = match(msg, r'^type=(SYSCALL|PATH|CWD|PROCTITLE|EOE) ')
+      reported = starts_with(msg, "type=AVC ") && contains(msg, "permissive=1")
+      .talos_service != "auditd" || !(companion || reported)
+
 sinks:
   loki:
     type: loki
     inputs:
-      - talos_service_remap
+      - talos_audit_noise
     # Same push endpoint promtail uses (Loki auth is disabled in this cluster).
     endpoint: http://loki-headless.observability.svc.cluster.local:3100
     encoding:

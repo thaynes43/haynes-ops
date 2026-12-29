@@ -1,0 +1,152 @@
+# Run: vector test kubernetes/main/apps/observability/vector/app/resources/vector.yaml scripts/tests/vector-audit-filter/test.yaml
+# All lines are made up.
+tests:
+  - name: "dropped: permissive denial"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=AVC msg=audit(1798550000.123:4242): avc:  denied  { read } for  pid=1 comm=\"example\" name=\"data\" scontext=system_u:system_r:pod_containerd_t:s0 tcontext=system_u:object_r:unlabeled_t:s0 tclass=dir permissive=1"
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "dropped: syscall record"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=SYSCALL msg=audit(1798550000.123:4242): arch=c000003e syscall=257 success=yes comm=\"example\" key=(null)"
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "dropped: path record"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=PATH msg=audit(1798550000.123:4242): item=0 name=\"/data\" nametype=NORMAL"
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "dropped: working directory record"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=CWD msg=audit(1798550000.123:4242): cwd=\"/\""
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "dropped: program title record"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=PROCTITLE msg=audit(1798550000.123:4242): proctitle=\"example\""
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "dropped: end marker"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=EOE msg=audit(1798550000.123:4242): "
+    no_outputs_from:
+      - talos_audit_noise
+  - name: "kept: real denial"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=AVC msg=audit(1798550000.123:4243): avc:  denied  { write } for  pid=1 comm=\"example\" tclass=file permissive=0"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"auditd\"); assert!(exists(.msg))"
+  - name: "kept: seccomp"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=SECCOMP msg=audit(1798550000.123:4244): auid=0 comm=\"example\" sig=31 syscall=101"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"auditd\"); assert!(exists(.msg))"
+  - name: "kept: firewall change"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=NETFILTER_CFG msg=audit(1798550000.123:4245): table=cilium family=2 entries=1"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"auditd\"); assert!(exists(.msg))"
+  - name: "kept: auditd line without a type"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "audit daemon started"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"auditd\"); assert!(exists(.msg))"
+  - name: "kept: same text from another service"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "kubelet"
+          "talos-level": "info"
+          "hostname": "testnode"
+          "msg": "type=SYSCALL msg=audit(1798550000.123:4246): arch=c000003e"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"kubelet\"); assert!(exists(.msg))"
+  - name: "kept: line without a message"
+    inputs:
+      - insert_at: talos_service_remap
+        type: log
+        log_fields:
+          "talos-service": "auditd"
+          "talos-level": "info"
+          "hostname": "testnode"
+    outputs:
+      - extract_from: talos_audit_noise
+        conditions:
+          - type: vrl
+            source: "assert_eq!(.talos_service, \"auditd\")"

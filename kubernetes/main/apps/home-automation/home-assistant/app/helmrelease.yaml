@@ -28,6 +28,10 @@ spec:
         annotations:
           reloader.stakater.com/auto: "true"
         pod:
+          # boardkeeper must never share a node with this pod: its HTTP rule goes through Cilium's proxy, which then calls from the address
+          # of the node, and this pod answers through its Sonos card, which cannot reach its own node. Every answer is a 503 (OP1570).
+          # So boardkeeper is bound to zone w. If this zone changes, or a card in another network comes, read boardkeeper/README.md,
+          # "Where it runs", first.
           nodeSelector:
             topology.kubernetes.io/zone: "m" # TODO select subnet
           annotations:
