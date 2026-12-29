@@ -246,7 +246,7 @@ changed. First done on 2026-12-29 for `home-assistant` (OP560). For a database, 
 |---|---|
 | The VolSync backup of the `home-assistant` volume | Proved on 2026-12-29 |
 | Recovery of the CNPG cluster `ytdrivarr-postgres16` | Proved on 2026-12-29 |
-| Home Assistant's own backup files | **Not proved.** Nobody has restored one. |
+| Home Assistant's own backup files | **Not proved.** There is no record of a restore. |
 | Every other volume and database | **Not proved.** Same method, but not tried. |
 
 ### The objects
@@ -343,8 +343,9 @@ object names are constants at the top of `restore_proof.py`.
 | From the first merge to the removal merge | 11 min |
 | Download from S3 | about 15.5 GiB |
 
-Result: the 13,862 files untouched for a week were the same on both sides. The recorder
-passed its check, and 17,558 recorder rows matched on both sides.
+Result: the 13,862 files untouched for a week matched on both sides, 13,846 of them by
+content too. The recorder passed its check. Both sides had 17,558 recorder rows for the hour
+that was compared.
 
 ### What a repeat costs
 
