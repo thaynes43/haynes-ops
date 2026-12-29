@@ -120,6 +120,16 @@ export function parseLiveClasses(text) {
 export function pilotPin(pr, head) {
   return /^[1-9]\d*$/.test(pr || '') && Number.isSafeInteger(Number(pr)) && SHA.test(head || '') ? { pr: Number(pr), head } : null;
 }
+// The one night a pin is good for (OP556, UPGRADE_NIGHT_PILOT_NIGHT): the date, in
+// night.timezone (New York), on which that night's merge window opens. The window (01:30 to
+// 04:45) lies inside one local date, so a time belongs to the night when nightOf() gives that
+// date. Missing, malformed or another date holds the merge. It holds only a NEW merge, and it
+// is no startup refusal (exit 3): that would also stop verification and an owed revert.
+export function pilotNightRefusal(night, at, tz) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(night || '')) return 'UPGRADE_NIGHT_PILOT_NIGHT must name the one night of the pin, as YYYY-MM-DD';
+  const today = tz ? nightOf(at, tz) : 'an unknown date';
+  return today === night ? null : `the pin is for the night of ${night} only, and this is ${today}`;
+}
 
 // ── the token: the permission JSON the mint-token init container sent to GitHub ─────
 // GitHub mints exactly the permissions requested or refuses the mint, so this file names

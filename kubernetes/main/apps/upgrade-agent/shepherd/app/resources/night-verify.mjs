@@ -872,6 +872,34 @@ export function otherFor(cand, range, sc, rules, sourceSha, earlier = []) {
   return { complete: true, why: null, through: range.commits.at(-1)?.sha ?? range.base, changes };
 }
 
+// ── OP556: could a merge made now be judged by itself? ───────────────────────────────────
+// An earlier merge that reaches the same target and has no final verdict (earlierOf, below)
+// makes a good result cannot-tell and a bad one escalated, with no revert. So the pilot waits
+// for it. The history learns of a merge only at the end of a tick, and from GitHub's search
+// index, which can list a newer merge before an older one. So readUnrecorded() reads main's
+// commits since the newest recorded merge that is over an hour old, and keeps those the
+// history does not hold. Of those only Renovate's count: they are what the history, and so
+// the verifier, will hold against the pilot.
+export function readUnrecorded(doc, repo, rules, run, now) {
+  const held = doc.events.filter(e => e.type === 'merged' && SHA.test(e.evidence?.merge_commit || '')).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  if (!held.length) return { complete: true, commits: [] }; // a history without a merge: nothing to wait for
+  const base = held.filter(e => Date.parse(e.at) < now - 3600e3).at(-1) ?? held[0], known = new Set(held.map(e => e.evidence.merge_commit));
+  const range = M.readCommitRange(repo, base.evidence.merge_commit, 'main', run, verifyConfig(rules).max_range_commits);
+  return { ...range, commits: range.commits.filter(c => !known.has(c.sha)) };
+}
+// PURE, fails closed. memory: the verifier's, as this tick leaves it. null: nothing to wait for.
+export function openMergesRefusal({ doc, memory, scope, rules, recent }) {
+  let mem; try { mem = JSON.parse(memory || '{}'); } catch { mem = null; }
+  if (!doc || !mem || !scope || !recent?.complete) return `unreadable: the earlier merges that reach the pinned target${recent?.why ? ` (${recent.why})` : ''}`;
+  const known = candidatesOf(doc, { since: mem.since ?? iso(0), practice: verifyConfig(rules).practice }).list
+    .filter(c => !mem.done?.[memoryKey(c)] && mem.items?.[memoryKey(c)]?.final !== true)
+    .map(c => ({ sha: c.merge_commit, pr: c.pr, at: c.merged_at, verdict: mem.items?.[memoryKey(c)]?.verdict ?? null, files: mem.items?.[memoryKey(c)]?.files ?? null }));
+  const fresh = recent.commits.filter(c => (rules.renovate_commit_authors || []).includes(c.author)).map(c => ({ sha: c.sha, pr: c.pr, at: c.at, verdict: null, files: c.files }));
+  const r = otherFor({ merge_commit: 'none' }, { complete: true, base: 'none', head: null, commits: [] }, scope, rules, null, [...known, ...fresh]);
+  if (r.changes.length) return `an earlier merge reaches the pinned target, so a failure could not be pinned on this update: ${r.changes.map(c => c.subject).join('; ')}`;
+  return r.complete ? null : r.why;
+}
+
 // ── the events a verdict writes (the lane's own merge) or would write (practice) ─────────
 export function eventsFor(cand, rec, at, repo) {
   const base = { item_id: cand.id, at, actor: { kind: 'lane', login: null }, recorded_by: 'lane', attempt: cand.attempt, carrier: { repo, pr: cand.pr }, ...(cand.drill ? { drill: true } : {}) };

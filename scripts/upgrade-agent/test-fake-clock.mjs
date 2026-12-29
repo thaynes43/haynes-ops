@@ -7,7 +7,17 @@ import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 
 const t = Date.parse(process.env.FAKE_NOW || '');
-if (Number.isFinite(t)) Date.now = () => t;
+let now = t;
+if (Number.isFinite(t)) Date.now = () => now;
+
+// OP556: a tick that runs past an edge of the night. FAKE_NOW_THEN is JSON, [text, time]: once a
+// command line that contains the text starts, Date.now() reads that time.
+const then = JSON.parse(process.env.FAKE_NOW_THEN || 'null');
+if (then) {
+  const { spawnSync } = cp;
+  cp.spawnSync = (cmd, argv, o) => { if ([cmd, ...argv].join(' ').includes(then[0])) now = Date.parse(then[1]); return spawnSync(cmd, argv, o); };
+  syncBuiltinESMExports();
+}
 
 // OP1544: slow reads without waiting. FAKE_SLOW_READS is JSON, [[text, ms], …]: a command
 // line or URL that contains the text needs that many milliseconds. performance.now() then
