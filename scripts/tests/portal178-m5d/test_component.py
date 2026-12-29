@@ -1310,7 +1310,7 @@ class ComponentRenderTest(unittest.TestCase):
             item for item in web["spec"]["endpointSelector"]["matchExpressions"]
             if item.get("key") == "dev-env.haynesops.com/egress"
         ]
-        self.assertEqual(egress_notin, [{"key": "dev-env.haynesops.com/egress", "operator": "NotIn", "values": ["ops"]}])
+        self.assertEqual(egress_notin, [{"key": "dev-env.haynesops.com/egress", "operator": "NotIn", "values": ["ops", "duet"]}])
 
     def test_live_tree_keeps_rejects_and_does_not_register_the_packet(self):
         cluster = load(CLUSTER)
