@@ -331,7 +331,8 @@
           "expr": "sum(increase(appdaemon_health_repairs_total[24h])) or vector(0)",
           "refId": "A"
         }
-      ]
+      ],
+      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 6,
@@ -608,7 +609,8 @@
           "refId": "A",
           "legendFormat": "{{result}}"
         }
-      ]
+      ],
+      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 11,
@@ -676,7 +678,8 @@
           "refId": "A",
           "legendFormat": "p95"
         }
-      ]
+      ],
+      "description": "Includes the length of a Z-Wave jam that a ping ended (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 12,
@@ -733,7 +736,8 @@
           "refId": "A",
           "legendFormat": "{{checker_id}} \u00b7 {{result}}"
         }
-      ]
+      ],
+      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 13,
@@ -797,7 +801,8 @@
           "expr": "sum(increase(appdaemon_health_repairs_total{result=\"success\"}[24h])) / clamp_min(sum(increase(appdaemon_health_repairs_total[24h])), 1)",
           "refId": "A"
         }
-      ]
+      ],
+      "description": "Counts a Z-Wave jam that a ping ended as a successful repair (device \"jam ping\"). No restart happened then."
     },
     {
       "id": 14,
