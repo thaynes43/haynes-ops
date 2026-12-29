@@ -67,7 +67,8 @@ start() {
 }
 own_lines() { grep -E '^([0-9:]{8}Z |type [0-9]+: |lost: )' "$work/start-$1.log" | sed 's/^/    /'; }
 
-# start_and_kill STEPS SECONDS NAME: kills upgrade.sh when so many steps are done in the database.
+# start_and_kill STEPS SECONDS NAME done|open: kills upgrade.sh when so many steps are done in
+# the database. The last word says how the first step that cannot be undone must stand then.
 start_and_kill() {
   setsid bash "$here/upgrade.sh" > "$work/start-$3.log" 2>&1 &
   child=$!
@@ -77,14 +78,16 @@ start_and_kill() {
   done
   until [ "$(sql -c 'select count(*) from schema_migrations')" -ge "$1" ]; do
     kill -0 $child 2>/dev/null || stop_here "upgrade.sh ended by itself"
+    sleep 0.05
   done
   sleep "$2"
   kill -KILL -- "-$child" || stop_here "the kill"
   wait $child
   own_lines "$3"
   say "KILLED during: $(grep -oE '^== [0-9]+ [A-Za-z0-9]+: migrating' "$work/start-$3.log" | tail -1 | cut -d' ' -f2,3 | tr -d :)"
-  say "steps done: $(sql -c 'select count(*) from schema_migrations') of 353, the first one that cannot be undone (20260918125750): $(
-    [ "$(sql -c "select count(*) from schema_migrations where version = '20260918125750'")" = 1 ] && echo done || echo "not done")"
+  state="$(sql -c "select case count(*) when 1 then 'done' else 'open' end from schema_migrations where version = '20260918125750'")"
+  say "steps done: $(sql -c 'select count(*) from schema_migrations') of 353, the first one that cannot be undone (20260918125750): $state"
+  [ "$state" = "$4" ] || say "NOT AS PLANNED: this kill was meant for the state \"$4\". The run goes on."
 }
 
 dumps_now() { sha256sum "$dumps"/*.dump | sort; }
@@ -149,7 +152,7 @@ prepare)
   ;;
 killed-early)
   dumps_before="$(dumps_now)"
-  start_and_kill 262 0 killed-early
+  start_and_kill 262 0 killed-early open
   same_dumps "$dumps_before"
   ;;
 start-again | take-over | second-17)
@@ -159,7 +162,7 @@ start-again | take-over | second-17)
   ;;
 killed-late)
   dumps_before="$(dumps_now)"
-  start_and_kill 287 2 killed-late
+  start_and_kill 287 2 killed-late done
   same_dumps "$dumps_before"
   touch "$work/first-pod-ended"
   ;;
