@@ -38,13 +38,15 @@ spec:
         annotations:
           reloader.stakater.com/auto: 'true'
         initContainers:
-          # OP1584: keeps a dump and repairs the forms, once, just before the upgrade.
-          # It must stay at 17.9.12. It goes away when the upgrade is accepted.
-          before-upgrade:
+          # OP1584: puts the database back to the dump GO_BACK_TO, once, then starts 17 as before.
+          migrate-seed:
             image:
               repository: docker.io/openproject/openproject
+              # OP1584: never go to 18 by tag or with PR 5161. That upgrades without dump and repair.
               tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6
-            env: &upgrade-env
+            env:
+              # The name in the line "dump ... kept and read again" of before-upgrade.
+              GO_BACK_TO: 20261229T201938Z-before-18
               RAILS_ENV: production
               BIND: 127.0.0.1
               PORT: '8080'
@@ -85,35 +87,14 @@ spec:
                 memory: 2Gi
             command:
             - bash
-            - /upgrade/before-upgrade.sh
-          migrate-seed:
-            dependsOn: before-upgrade
-            image:
-              repository: docker.io/openproject/openproject
-              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.
-              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385
-            env: *upgrade-env
-            envFrom:
-            - secretRef:
-                name: openproject-secret
-            securityContext:
-              runAsNonRoot: true
-              runAsUser: 1000
-              runAsGroup: 1000
-              allowPrivilegeEscalation: false
-              capabilities:
-                drop:
-                - ALL
-            resources: *id001
-            command:
-            - bash
-            - /upgrade/upgrade.sh
+            - -ec
+            - bash /upgrade/go-back.sh; exec /app/docker/prod/seeder
         containers:
           app:
             image:
               repository: docker.io/openproject/openproject
-              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.
-              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385
+              # OP1584: never go to 18 by tag or with PR 5161. That upgrades without dump and repair.
+              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -239,12 +220,14 @@ spec:
         strategy: Recreate
         annotations:
           reloader.stakater.com/auto: 'true'
+        # OP1584: no worker at all until the database is back, whatever "replicas" says.
+        enabled: false
         initContainers:
           wait-for-database:
             image:
               repository: docker.io/openproject/openproject
-              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.
-              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385
+              # OP1584: never go to 18 by tag or with PR 5161. That upgrades without dump and repair.
+              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -304,8 +287,8 @@ spec:
           app:
             image:
               repository: docker.io/openproject/openproject
-              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.
-              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385
+              # OP1584: never go to 18 by tag or with PR 5161. That upgrades without dump and repair.
+              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6
             env:
               RAILS_ENV: production
               BIND: 127.0.0.1
@@ -399,23 +382,13 @@ spec:
           web:
             app:
             - path: /var/openproject/assets
-            before-upgrade:
-            - path: /var/openproject/assets
             migrate-seed:
-            - path: /var/openproject/assets
-          worker:
-            app:
-            - path: /var/openproject/assets
-            wait-for-database:
             - path: /var/openproject/assets
       upgrade-scripts:
         type: configMap
         name: openproject-upgrade
         advancedMounts:
           web:
-            before-upgrade:
-            - path: /upgrade
-              readOnly: true
             migrate-seed:
             - path: /upgrade
               readOnly: true
