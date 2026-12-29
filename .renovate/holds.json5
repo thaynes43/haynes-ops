@@ -268,7 +268,7 @@
       matchFileNames: ['scripts/authentik-userinfo-redaction/Dockerfile'],
       enabled: false,
     },
-    // The four holds below constrain 4-part image tags (e.g. 4.0.20.3012) with a plain range, like the other docker holds here. Docker versioning has no ranges, so Renovate falls back to npm semver and coerces the tag (4.0.21.3030 -> 4.0.21) before comparing; checked against Renovate 44.224.2 filterVersions.
+    // The three holds below constrain 4-part image tags (e.g. 4.0.20.3012) with a plain range, like the other docker holds here. Docker versioning has no ranges, so Renovate falls back to npm semver and coerces the tag (4.0.21.3030 -> 4.0.21) before comparing; checked against Renovate 44.224.2 filterVersions.
     {
       description: [
         'HELD ghcr.io/home-operations/qbittorrent to 5.3.1 and newer inside the 5.3 line. Everything else (5.2.5, 5.3.0, 5.4 and up) is not on the private tracker\'s approved-client list.',
@@ -305,18 +305,6 @@
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/radarr'],
       allowedVersions: '<7.2.0',
-    },
-    {
-      description: [
-        'HELD ghcr.io/home-operations/prowlarr 3.0.0 and newer: v3 is prerelease upstream; hold until a stable v3. 2.x releases stay allowed.',
-        'Reason: v3.0.0 and v3.0.1 are marked prerelease upstream. 3.0.1 changes MyAnonamouse JSON handling, and MyAnonamouse is the indexer the governor job drives. Owner ruling 2026-11-09: hold until stable.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4609 (v3, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift when Prowlarr/Prowlarr publishes a non-prerelease v3 release (check with `gh api repos/Prowlarr/Prowlarr/releases`); then upgrade after a nightly backup and re-check the MyAnonamouse indexer.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
-      ],
-      matchDatasources: ['docker'],
-      matchPackageNames: ['ghcr.io/home-operations/prowlarr'],
-      allowedVersions: '<3.0.0',
     },
     // The three holds below (OP513, 2026-11-10) are file-scoped with matchFileNames, so the same packages elsewhere in the repo are not held. nvidia/cuda and python tags carry suffixes (12.9.2-cudnn-runtime-ubuntu24.04, 3.12-slim-bookworm) that npm-semver would read as a prerelease, so those two use a regex like the Python hold above. The k8s.io hold uses a plain range: gomod versions are plain semver.
     {
@@ -402,7 +390,7 @@
         'HELD ghcr.io/home-operations/lidarr 4.0.0 and newer: every upstream v4 release is a pre-release; hold until a stable v4. 3.x releases stay allowed.',
         'Reason: Tom (2026-12-15, by phone, OP1217): hold until Lidarr 4 is a stable release. Renovate PR #5233 (v4) closed.',
         'Resume: when Lidarr 4 is a stable upstream release — delete this rule (or widen allowedVersions) then, and let Renovate re-propose.',
-        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr, radarr and prowlarr holds above.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr and radarr holds above.',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/lidarr'],
