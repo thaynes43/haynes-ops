@@ -27,11 +27,11 @@ fi
 
 [ -z "$DATABASE_URL$DB_PASSWORD" ] || fail "this container must not have database access"
 echo "waiting for the copy"
-for _ in $(seq 1 120); do
+for _ in $(seq 1 240); do
   pg_isready -q -t 3 -h "$COPY_HOST" && ready=yes && break
   sleep 10
 done
-[ "$ready" = yes ] || fail "the copy did not become ready in 20 minutes"
+[ "$ready" = yes ] || fail "the copy did not become ready in 40 minutes"
 echo "copy: ready"
 
 # The policy can need a moment after the start of the pod, so each check may repeat for 2 minutes.
@@ -45,9 +45,9 @@ for name in example.com kubernetes.default.svc.cluster.local; do
   echo "$name: no answer from DNS"
 done
 
-echo "WAITING FOR GO (90 minutes at most)"
-for _ in $(seq 1 1080); do
+echo "WAITING FOR GO (2 hours at most)"
+for _ in $(seq 1 1440); do
   [ -e /work/go ] && echo "go" && exit 0
   sleep 5
 done
-fail "no go in 90 minutes. Nothing was started."
+fail "no go in 2 hours. Nothing was started."
