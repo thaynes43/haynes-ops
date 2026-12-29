@@ -9,7 +9,7 @@ spec:
   serviceAccount: dev-env-system/dev-env-claude-duet
   mode: task
   profile: duet
-  models: [claude-opus-5-6, gpt-6.3-astra, gpt-6.2-sol]
+  models: [claude-opus-5-6, claude-sonnet-5-6]
   maxConcurrent: 2
   maxTimeout: 3h
   maxWorkers: 2

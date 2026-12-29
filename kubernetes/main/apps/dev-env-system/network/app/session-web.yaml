@@ -51,6 +51,7 @@ spec:
         operator: NotIn
         values:
           - ops
+          - duet
   egress:
     - toCIDRSet:
         - cidr: 0.0.0.0/0
