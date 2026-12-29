@@ -55,7 +55,9 @@ This is independent of SecureBoot — we run `secureBoot: false` but still boot 
 - **Reboot-loop caveat (omni#2382):** only add `kernelArgs` where the arg is NOT
   already in the running cmdline. On a GRUB-booted node that already has
   `net.ifnames=0` baked in, a duplicate can cause an endless reboot loop. Check
-  `talosctl -n <ip> read /proc/cmdline` before adding.
+  before adding, for that one argument only, because the whole line holds the join token
+  (§9): `talosctl -n <ip> read /proc/cmdline | tr ' ' '\n' | grep -x 'net.ifnames=0'`.
+  No output means the argument is absent.
 - **Fresh Image Factory installs DO bake it:** a clean install from the Omni ISO
   applied `net.ifnames=0` correctly (w01 came back UKI **with** `eth*`). It was
   only the older USB-recovery images that didn't. So: **bake `net.ifnames=0`
@@ -106,7 +108,7 @@ Omni) then goes out the VPN with an unstable exit IP, so **Omni shows the machin
 `connected: false` / `POWERED_OFF` and never starts the install.**
 
 - **Tell:** node's own dashboard shows SideroLink ✓ / CONNECTIVITY ✓, but
-  `omnictl get machinestatus <id>` says `connected: false`; logs spam
+  `omnictl get machinestatus <id> -o json | jq .spec.connected` says `false`; logs spam
   `RouteSpecController ... Src:192.168.30.x Gateway:192.168.30.1 ... file exists`.
 - **Fix:** disconnect the VPN NIC in Proxmox for the install
   (VM → Hardware → Network Device `net1` (vmbr2) → Disconnect/Remove), so egress
@@ -283,6 +285,43 @@ template therefore repeats `pid` and `ephemeral-storage` next to its own `cpu`/`
 
 ---
 
+## 9. Some Omni reads print the join token
+
+The join token lets its holder register a machine with our Omni account. It is no login and
+puts nothing into the cluster, but it is a secret. In an agent session, tool output goes to
+the model provider and into the stored transcript, so a printed token has left the house
+(OP1557).
+
+**These print it. Do not run them in a session:**
+
+- `omnictl get machinestatus -o yaml` or `-o json` without a filter: the record holds the
+  node's kernel command line.
+- `omnictl jointoken list`, `kernel-args`, `machine-config` and `omni-endpoint`, and
+  `omnictl get` on any join token type: the token is the record's ID.
+- `omnictl get` on installation media configurations or connection parameters.
+- `talosctl get kernelcmdline`, `talosctl read /proc/cmdline` and `talosctl dmesg` without a
+  `grep` for the lines you want.
+- Loki, `{talos_service="kernel"}` around a node's boot, without a filter for the lines you
+  want. The boot command line is shipped there and kept for 90 days.
+
+**Read node state with a list of the fields you want,** never with a filter that removes the
+ones you do not want:
+
+```bash
+omnictl get machinestatus -o json | jq '{id: .metadata.id} + (.spec | {connected, maintenance, talosversion})'
+```
+
+Does every node hold its own saved token, so that replacing the shared one is safe? This
+prints only IDs and states; `1` means saved to disk:
+
+```bash
+omnictl get nodeuniquetokenstatuses -o json | jq '{id: .metadata.id, state: .spec.state}'
+```
+
+**Never test a key by printing part of it.** Print its length, or compare it with `cmp`.
+
+Replacing the token is Tom's step, in the Omni web page. The steps are in OP1557.
+
 ## Quick triage map
 
 | Symptom | Likely cause | Section |
@@ -293,6 +332,7 @@ template therefore repeats `pid` and `ephemeral-storage` next to its own `cpu`/`
 | Node reboot-loops back to the OLD version after an upgrade | `/boot` too small for initramfs | 4 |
 | Booted ISO, node says connected but Omni says offline / won't install | VPN NIC stealing egress in maintenance | 5 |
 | Node Ready in k8s + etcd, but Omni stage stays `booting` / machine set short | an extension service still `Waiting` (`talosctl services`): nut-client with no machine-level patch, or nvidia with no GPU | 6, 7 |
+| You need a node's state from Omni, or one kernel argument | whole-record reads print the join token | 9 |
 | Node reboots about every 72 min with no audit-log entry; OSDs, mon and etcd member drop each time | a service still `Waiting` when the 70-min `startAllServices` deadline hits: `boot sequence: failed` | 7 |
 
 ## Reset Ceph after node work

@@ -71,7 +71,7 @@ spec:
               # registry is not on the Kyverno restrict-image-registries
               # allowlist, docker.io is.
               repository: docker.io/outlinewiki/outline
-              tag: latest@sha256:4583bb244dbb4464d8a632c75044d3b2f9fe44382b6a4b84d97995f473b823e4
+              tag: latest@sha256:72281a2664d5128729f28c649595a3f32e3910db272b5c97da3389e759958c87
               pullPolicy: IfNotPresent
             # Preserve the image ENTRYPOINT (docker-entrypoint.sh) and append
             # --no-migrate so app pods never run migrations (the Job owns them).

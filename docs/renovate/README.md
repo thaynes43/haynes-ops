@@ -504,10 +504,11 @@ name so they beat the domain leaf rules — last rule wins per-dependency):
 
 - **qbittorrent** (`home-operations/qbittorrent`) — **MINOR-GATE** (relaxed from a
   blanket never-auto-merge on 2026-07-23, PR #2227). MyAnonaMouse's Approved-Clients
-  policy is *per minor line* ("latest 5.2.x recommended"), so **patch** bumps inside
-  the already-approved minor line **auto-merge**, while a **minor/major** bump (e.g.
-  5.2 → 5.3) stays **manual** — the PR opens, the owner checks the new line against
-  MAM's approved-clients page, then merges by hand.
+  page names versions ("5.3.1 to latest 5.3.x line", read 2026-12-29), so **patch**
+  bumps inside 5.3 **auto-merge**. The hold in `.renovate/holds.json5` keeps out
+  every version the page does not name. A **minor/major** bump (e.g. 5.3 → 5.4)
+  stays **manual**: the owner checks the new line against the page, the hold is
+  changed, then the bump is merged by hand.
 - **plex** (`home-operations/plex`) — `automerge:false`; the **upgrade-shepherd owns
   it** (in the ramp since 2026-07-19). A Plex pod restart *during* a Kometa run
   corrupts Kometa's in-flight library write, so the merge must be timed — the

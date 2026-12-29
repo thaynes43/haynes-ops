@@ -22,4 +22,5 @@ spec:
   postBuild:
     substitute:
       APP: *app
-      GATUS_PATH: /-/ready
+      GATUS_PATH: /readyz
+      GATUS_STATUS_MAX: "300"

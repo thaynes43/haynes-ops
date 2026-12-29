@@ -123,9 +123,9 @@ jobs:
               printf "int main(void) { return 0; }\n" > /tmp/compiler-smoke.c
               gcc /tmp/compiler-smoke.c -o /tmp/compiler-smoke
               /tmp/compiler-smoke
-              # actions/runner v2.339.0 images/Dockerfile pins DOCKER_VERSION=29.10.1:
-              # https://github.com/actions/runner/blob/13844c3ec5197013b6e4d18e8931a5abaf4d6c37/images/Dockerfile
-              docker --version | grep -F "Docker version 29.10.1,"
+              # actions/runner v2.339.1 images/Dockerfile pins DOCKER_VERSION=29.10.2:
+              # https://github.com/actions/runner/blob/2c08e0f25a4a47d58d3b7a04f70bb13cd84861e6/images/Dockerfile
+              docker --version | grep -F "Docker version 29.10.2,"
               docker buildx version
               dpkg-query -W libicu74 libssl3t64 libnss3 libgbm1 libasound2t64
             '
@@ -170,7 +170,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
 
       - name: Sign image for Kyverno's Cosign verifier
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

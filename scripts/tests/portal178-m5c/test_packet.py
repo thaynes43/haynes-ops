@@ -25,12 +25,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[3]
 PACKET = ROOT / ".agents/reports/portal178-m5c/pending"
 BLUEPRINT = ROOT / "kubernetes/main/apps/network/authentik/app/blueprints/97-dev-env-v2-portal-oidc.yaml"
+AUTHENTIK_KUSTOMIZATION = BLUEPRINT.parents[1] / "kustomization.yaml"
 CLUSTER = ROOT / "kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml"
 # The portal ServiceAccount. The witness RBAC beside it is gone (Tom, 2026-10-26: "drop the switch").
 PORTAL_SA = ROOT / "kubernetes/main/apps/dev-env-system/rbac/app/portal-serviceaccount.yaml"
 PORTAL_OIDC = ROOT / "kubernetes/main/apps/dev-env-system/secrets/app/externalsecret-portal-oidc.yaml"
 RUNTIME = "dev_env_v2_portal_runtime"
 MIGRATOR = "dev_env_v2_portal_migrator"
+# What makes an Authentik object the portal's: its name, slug or client id, or a
+# sign-in callback on the portal's host. Blueprint 97 is the only file that may use them.
+PORTAL_NAME = re.compile(r"dev-env(-v\d+)?-portal")
+PORTAL_HOST = "dev-env-v2.haynesops.com"
+PORTAL_CALLBACK = f"https://{PORTAL_HOST}/auth/callback"
 VERIFY_CHECKS = {"target", "roles", "database_acl", "schema_acl", "tables_acl", "default_acl",
                  "role_settings", "portal_objects", "cluster_role_settings", "portal_backends"}
 
@@ -40,6 +46,24 @@ class BlueprintLoader(yaml.SafeLoader):
 
 BlueprintLoader.add_constructor("!Find", lambda loader, node: {"!Find": loader.construct_sequence(node, deep=True)})
 BlueprintLoader.add_constructor("!KeyOf", lambda loader, node: {"!KeyOf": loader.construct_scalar(node)})
+
+
+class AnyBlueprintLoader(BlueprintLoader):
+    """Also keeps every other tag (!File, !Context, ...) as {tag: argument}, unresolved.
+
+    Blueprint 97 stays on the strict loader: a new tag there is a change to review.
+    """
+
+
+def keep_tag(loader, suffix, node):
+    if isinstance(node, yaml.ScalarNode):
+        return {"!" + suffix: loader.construct_scalar(node)}
+    if isinstance(node, yaml.SequenceNode):
+        return {"!" + suffix: loader.construct_sequence(node, deep=True)}
+    return {"!" + suffix: loader.construct_mapping(node, deep=True)}
+
+
+AnyBlueprintLoader.add_multi_constructor("!", keep_tag)
 
 
 def load(name):
@@ -197,6 +221,88 @@ def load_blueprint():
     return yaml.load(BLUEPRINT.read_text(), Loader=BlueprintLoader)
 
 
+def generated_files(kustomization):
+    """Every file the kustomization puts in a ConfigMap or Secret, whatever its key or name."""
+    doc = yaml.safe_load(kustomization.read_text())
+    return [(kustomization.parent / item.split("=", 1)[-1]).resolve()
+            for kind in ("configMapGenerator", "secretGenerator")
+            for generator in doc.get(kind) or [] for item in generator.get("files") or []]
+
+
+def nodes(value):
+    """The value and everything below it, mapping keys included."""
+    yield value
+    if isinstance(value, dict):
+        value = [*value, *value.values()]
+    if isinstance(value, (list, tuple)):
+        for child in value:
+            yield from nodes(child)
+
+
+def names_portal(value):
+    return bool(PORTAL_NAME.search(re.sub(r"[^a-z0-9]+", "-", value.lower())))
+
+
+def tags(value):
+    return [(node, key) for node in nodes(value) if isinstance(node, dict)
+            for key in node if isinstance(key, str) and key.startswith("!")]
+
+
+def opaque(value, context):
+    """True when a tag hides the value. Only a !Context that the blueprint itself fills is readable."""
+    return any(tag != "!Context" or not isinstance(node[tag], str) or node[tag] not in context
+               or opaque(context[node[tag]], {}) for node, tag in tags(value))
+
+
+def entry_findings(entry, context):
+    # Authentik ignores the case of a model name.
+    model = entry["model"].lower() if isinstance(entry["model"], str) else "unreadable model"
+    identifiers, attrs = entry.get("identifiers") or {}, entry.get("attrs") or {}
+    fields = {**identifiers, **attrs}
+    identity = [fields[key] for key in ("name", "slug", "client_id") if key in fields]
+    reasons = []
+    # Tag arguments count: !Find reaches the portal's objects from another file.
+    if any(isinstance(node, str) and names_portal(node)
+           for node in nodes([identifiers, identity, context, [node[tag] for node, tag in tags(attrs)]])):
+        reasons.append("portal name")
+    provider = model.startswith("authentik_providers_") and model.endswith("provider")
+    if provider:
+        regexes = [node["url"] for node in nodes(fields.get("redirect_uris")) if isinstance(node, dict)
+                   and node.get("matching_mode") == "regex" and isinstance(node.get("url"), str)]
+        if (any(isinstance(node, str) and PORTAL_HOST in node.lower() for node in nodes([fields, context]))
+                or any(re.fullmatch(regex, PORTAL_CALLBACK) for regex in regexes)):
+            reasons.append("portal callback")
+    if provider or model in ("authentik_core.application", "unreadable model"):
+        # Fail closed: a client that hides who it is could be the portal's.
+        if not identity or opaque([identity, fields.get("redirect_uris"), fields.get("external_host")], context):
+            reasons.append("unreadable identity")
+    return [model + ": " + reason for reason in reasons]
+
+
+def portal_client_findings(text):
+    """Why this text defines, changes or refers to the portal's sign-in client.
+
+    Reads a blueprint file, or blueprint text inside a ConfigMap or another manifest.
+    Comments and descriptions do not count. Findings name models, never values.
+    """
+    if "authentik_" not in text:
+        return []
+    try:
+        docs = list(yaml.load_all(text, Loader=AnyBlueprintLoader))
+    except yaml.YAMLError:
+        # A template placeholder, for example. The raw text still gives the portal away.
+        return ["unparsed text: portal name or host"] if names_portal(text) or PORTAL_HOST in text.lower() else []
+    findings = []
+    for doc in docs:
+        context = doc.get("context") if isinstance(doc, dict) else None
+        for node in nodes(doc):
+            if isinstance(node, str) and len(node) < len(text):
+                findings += portal_client_findings(node)
+            elif isinstance(node, dict) and "model" in node and ("identifiers" in node or "attrs" in node):
+                findings += entry_findings(node, context if isinstance(context, dict) else {})
+    return findings
+
+
 def check_crds(cluster_crd, database_crd):
     original = yaml.safe_load((ROOT / "kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml").read_text())
     original["metadata"]["namespace"] = "database"
@@ -211,6 +317,15 @@ def check_crds(cluster_crd, database_crd):
     jsonschema.validate(merged, structural_schema(cluster_crd))
     jsonschema.validate(load("database.yaml"), structural_schema(database_crd))
     print("PASS: supplied pinned/live CRD structural validation (not CEL/admission/controller execution)")
+
+
+PORTAL_BLUEPRINT_FINDINGS = [
+    "authentik_policies_expression.expressionpolicy: portal name",
+    "authentik_providers_oauth2.scopemapping: portal name",
+    "authentik_providers_oauth2.oauth2provider: portal name",
+    "authentik_providers_oauth2.oauth2provider: portal callback",
+    "authentik_core.application: portal name",
+]
 
 
 class Packet(unittest.TestCase):
@@ -562,9 +677,15 @@ class Packet(unittest.TestCase):
             invalid = deepcopy(db)
             mutate(invalid)
             self.assertTrue(component.approved_portal_db_violations(component.PORTAL_DB, invalid))
-        authentik = (ROOT / "kubernetes/main/apps/network/authentik/app/kustomization.yaml").read_text()
-        self.assertIn("97-dev-env-v2-portal-oidc.yaml", authentik)
-        self.assertNotIn("98-", authentik)
+        # One portal client: blueprint 97 is registered once, and no other file that
+        # Authentik could load defines or changes that client, whatever its name.
+        registered = generated_files(AUTHENTIK_KUSTOMIZATION)
+        self.assertEqual(registered.count(BLUEPRINT.resolve()), 1)
+        self.assertEqual(portal_client_findings(BLUEPRINT.read_text()), PORTAL_BLUEPRINT_FINDINGS)
+        manifests = [path.resolve() for glob in ("*.y*ml", "*.json") for path in (ROOT / "kubernetes").rglob(glob)]
+        for path in sorted({*registered, *manifests} - {BLUEPRINT.resolve()}):
+            self.assertEqual(portal_client_findings(path.read_text(errors="replace")), [],
+                             str(path) + ": only blueprint 97 may define the portal client; any other must show its own name")
         oidc = yaml.safe_load(PORTAL_OIDC.read_text())
         self.assertEqual(approved_portal_oidc_violations(PORTAL_OIDC, oidc), [])
         for mutate in (
@@ -577,6 +698,47 @@ class Packet(unittest.TestCase):
             self.assertTrue(approved_portal_oidc_violations(PORTAL_OIDC, invalid))
         self.assertTrue(approved_portal_oidc_violations(
             ROOT / "kubernetes/main/apps/dev-env-system/secrets/app/another-portal-oidc.yaml", oidc))
+
+    def test_portal_client_guard_reads_content_not_file_names(self):
+        provider = "authentik_providers_oauth2.oauth2provider"
+
+        def blueprint(model, identifiers, attrs="{}", context="{}"):
+            return (f"version: 1\ncontext: {context}\nentries:\n"
+                    f"  - model: {model}\n    identifiers: {identifiers}\n    attrs: {attrs}\n")
+
+        def callback(url, mode="strict"):
+            return "{client_id: other, redirect_uris: [{matching_mode: %s, url: %s}]}" % (mode, url)
+
+        # The withdrawn 98-portal-live-profile blueprint: a mapping and a partial provider update.
+        old_98 = blueprint("authentik_providers_oauth2.scopemapping", "{name: dev-env-v2-portal-live-profile}") + (
+            f"  - model: {provider}\n    identifiers: {{client_id: dev-env-v2-portal-internal}}\n"
+            "    attrs: {property_mappings: [!KeyOf portal-live-profile]}\n")
+        self.assertEqual(portal_client_findings(old_98), [
+            "authentik_providers_oauth2.scopemapping: portal name", provider + ": portal name"])
+        renamed = PORTAL_NAME.sub("other", BLUEPRINT.read_text()).replace("Dev Env V2 Portal", "Other")
+        self.assertEqual(portal_client_findings(renamed), [provider + ": portal callback"])
+        embedded = json.dumps({"kind": "ConfigMap", "data": {"any.yaml": BLUEPRINT.read_text()}})
+        self.assertEqual(portal_client_findings(embedded), PORTAL_BLUEPRINT_FINDINGS)
+        for reason, text in (
+            ("portal name", blueprint(provider, "{name: other}", "{client_id: dev-env-v2-portal-second}")),
+            ("portal name", blueprint("authentik_core.application", "{slug: other}", "{name: Dev Env V2 Portal (external)}")),
+            ("portal name", blueprint("authentik_policies.policybinding",
+                "{target: !Find [authentik_core.application, [slug, dev-env-v2-portal]], order: 30}")),
+            ("portal name", blueprint(provider, "{name: other}", "{client_id: !Context id}", "{id: dev-env-v2-portal-internal}")),
+            ("portal callback", blueprint(provider, "{name: other}", callback("https://dev-env-v2.haynesops.com/other"))),
+            ("portal callback", blueprint(provider, "{name: other}", callback("'https://.*[.]haynesops[.]com/.*'", "regex"))),
+            ("portal callback", blueprint("authentik_providers_proxy.proxyprovider", "{name: other}",
+                "{external_host: https://dev-env-v2.haynesops.com}")),
+            ("unreadable identity", blueprint(provider, "{name: other}", "{client_id: !File /run/secrets/id}")),
+            ("unreadable identity", blueprint(provider, "{pk: 7}", "{property_mappings: []}")),
+            ("portal name or host", blueprint(provider, "{name: dev-env-v2-portal-second}", "{client_secret: {{ .X }}}")),
+        ):
+            self.assertIn(reason, [finding.split(": ")[1] for finding in portal_client_findings(text)], text)
+        # A blueprint that only talks about the portal, or reads its own secret, is not a portal client.
+        self.assertEqual(portal_client_findings("# Copied from dev-env-v2-portal, dev-env-v2.haynesops.com\n" + blueprint(
+            provider, "{name: other}", "{client_id: other, client_secret: !Context secret, description: like dev-env-v2-portal, "
+            "redirect_uris: [{matching_mode: strict, url: https://other.haynesops.com/auth/callback}]}",
+            "{secret: !File /run/secrets/other/client-secret}")), [])
 
     def test_bff_only_network_proposal(self):
         folder = ROOT / "kubernetes/main/apps/dev-env-system/network/app"

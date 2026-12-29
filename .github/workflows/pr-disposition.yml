@@ -111,6 +111,9 @@ jobs:
               // comfyui — automerge:false (our own image; a restart is a cold model load and a
               // new ComfyUI version needs a render check) → supervised merge.
               { re: /^kubernetes\/[^/]+\/apps\/ai\/stable-diffusion\/comfyui\//, dispo: 'disposition:manual-only' },
+              // whisper — automerge:false (our own GPU image; CI has no GPU, so a new image
+              // needs a real transcription on the card first) → supervised merge.
+              { re: /^kubernetes\/[^/]+\/apps\/ai\/wyoming-protocol\/whisper\//, dispo: 'disposition:manual-only' },
               // qbittorrent — PATCH auto-merges within the MAM-approved minor line (let the
               // path-tier prediction handle it); MINOR/MAJOR/digest are automerge:false → manual.
               { re: /^kubernetes\/[^/]+\/apps\/downloads\/qbittorrent\//, dispo: 'disposition:manual-only', patchAuto: true },
@@ -120,6 +123,14 @@ jobs:
               // Kometa — run the real-image probe and verify the first run before
               // merging (.agents/runbooks/kometa-upgrades.md).
               { re: /^kubernetes\/[^/]+\/apps\/media\/kometa\//, dispo: 'disposition:manual-only' },
+              // kromgo — temporary automerge:false for the night lane's pilot (OP556). Remove it
+              // together with the rule in autoMerge.json5.
+              { re: /^kubernetes\/[^/]+\/apps\/observability\/kromgo\//, dispo: 'disposition:manual-only' },
+              // music-assistant — holds.json5 sets a temporary automerge:false for its server image (a
+              // Sonos room went unavailable after two rollouts; OP1532). The path also covers the
+              // busybox init container in the same file; once Renovate enables auto-merge on
+              // that PR, the enabled merge state above wins over this prediction.
+              { re: /^kubernetes\/[^/]+\/apps\/home-automation\/music-assistant\//, dispo: 'disposition:manual-only' },
             ];
             const DISPOS = ['disposition:auto-merge', 'disposition:shepherd', 'disposition:stranded', 'disposition:manual-only'];
             const isRenovate = login => login === 'renovate[bot]';

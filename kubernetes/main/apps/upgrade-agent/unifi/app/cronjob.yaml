@@ -35,7 +35,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: runner
-              image: ghcr.io/thaynes43/upgrade-shepherd:0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              image: ghcr.io/thaynes43/upgrade-shepherd:0.1.0@sha256:a4f9373e8425c173ffe5e663280835ed049d530bfca9ffd17049fb4201e2d287
               command: ["node", "/opt/unifi/unifi-job.mjs"]
               env:
                 - name: UNIFI_LIVE_MODE

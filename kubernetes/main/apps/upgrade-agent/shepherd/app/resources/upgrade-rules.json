@@ -603,6 +603,21 @@
         ]
       },
       {
+        "id": "sabnzbd-cleanup-test",
+        "source": ".github/workflows/sabnzbd-cleanup-test.yml",
+        "workflow": "SABnzbd cleanup tests",
+        "filter": "on.pull_request.paths",
+        "paths": [
+          "kubernetes/main/apps/downloads/sabnzbd/app/cleanup-cronjob.yaml",
+          "kubernetes/main/apps/downloads/sabnzbd/fast/cleanup-cronjob.yaml",
+          "scripts/tests/sabnzbd-cleanup/**",
+          ".github/workflows/sabnzbd-cleanup-test.yml"
+        ],
+        "checks": [
+          "SABnzbd Cleanup Fixtures"
+        ]
+      },
+      {
         "id": "studio-local-model-build",
         "source": ".github/workflows/studio-local-model-build.yml",
         "workflow": "Build Studio Local Model Image",
@@ -645,13 +660,16 @@
           "kubernetes/main/apps/upgrade-agent/cigar-curation/app/**",
           "kubernetes/main/apps/upgrade-agent/health-gate/app/resources/page.sh",
           "scripts/upgrade-agent/**",
+          "kubernetes/main/apps/observability/upgrade-exporter/**",
+          "kubernetes/main/apps/observability/grafana/app/dashboards/updates.json",
+          "scripts/tests/upgrade-exporter/**",
           ".github/workflows/**",
           ".renovate/**"
         ],
         "checks": [
           "Upgrade Agent Selftests - Success"
         ],
-        "note": "OP512 step 2: the night lane's selftests, the shell selftests, the delivery helper's offline suite and this check-map drift test. Not a required check (branch protection is the owner's)."
+        "note": "OP512 step 2: the night lane's selftests, the shell selftests, the delivery helper's offline suite, the exporter and the page Updates (OP1575) and this check-map drift test. Not a required check (branch protection is the owner's)."
       },
       {
         "id": "upgrade-shepherd-build",
@@ -798,13 +816,12 @@
       ],
       "build": ".github/workflows/wyoming-whisper-gpu-build.yml",
       "pin_follows": "tag-without-digest",
-      "pin_automerge": true,
-      "cluster_effect": "immediate",
+      "pin_automerge": false,
+      "cluster_effect": "none",
       "pins": [
         "kubernetes/main/apps/ai/wyoming-protocol/whisper/helmrelease.yaml"
       ],
-      "target": "kubernetes/main/apps/ai/wyoming-protocol",
-      "note": "the HelmRelease pins tag 3.8.1-3 with no digest and the main build re-pushes that tag, so the source merge changes what the cluster pulls at the next pod start."
+      "note": "the HelmRelease pins a tag with no digest, and the build refuses an IMAGE_TAG that is already published, so a source merge never changes what the cluster pulls. autoMerge.json5 sets automerge:false for whisper; the pin moves only by a supervised PR."
     },
     {
       "id": "comfyui",
@@ -977,6 +994,17 @@
       "needs": "agent",
       "reason": "a render check on the exact image; a restart is a cold model load",
       "source": "autoMerge.json5 comfyui carve-out"
+    },
+    {
+      "id": "whisper-gpu-check",
+      "match": {
+        "packages": [
+          "/thaynes43/wyoming-whisper-gpu$/"
+        ]
+      },
+      "needs": "agent",
+      "reason": "a real transcription with the exact image on the GPU; CI has no GPU",
+      "source": "autoMerge.json5 wyoming-whisper-gpu carve-out"
     },
     {
       "id": "comfyui-image-tag",
@@ -1226,6 +1254,7 @@
       "configmap": "upgrade-ledger",
       "marker_configmap": "upgrade-ledger-marker",
       "max_bytes": 786432,
+      "reserve_bytes": 32768,
       "backfill_days": 30,
       "catch_up_margin_hours": 24,
       "max_search_results": 1000,
@@ -1238,7 +1267,7 @@
         "shepherd": ["haynes-ops-bot[bot]"],
         "hand": ["haynes-dev-bot[bot]"]
       },
-      "note": "Story 593. The history of every attempt: ConfigMap upgrade-agent/upgrade-ledger (runtime state, not Flux-managed), written by upgrade-history.mjs after the merge step in every tick run with --write-state, under field manager upgrade-night-history and always at the resourceVersion the tick read (a conflict writes nothing; the next tick derives the same events); when it is missing it is first created empty under upgrade-night-history-init, and a create that finds another writer's data is a conflict. OP753 reads it before upgrade selection for outstanding rollback work and reverted package versions. Events are haynes.upgrade-event/v1 (record-format.mjs), one per line without schema and id: observed (first sight, or a new state, lane or class), closed, merged by someone else, revert-merged (a 'Revert \"<title>\"' PR whose body names a PR of that title), and in live mode the merge step's events. Every item is named by the lane's route (the PR's package table, labels, title and files through fromLaneRecord); a merge goes on the item that was merged, and a PR moved to a newer version first closes its old item. A fact this tick could not read (who closed a PR, say) writes nothing; the next tick reads it again. max_bytes caps the bytes of upgrade-ledger's data (768 KiB of the API server's 1 MiB): the oldest events rotate out, and an item keeps its state in data.items, so a reverted version stays reverted. marker_configmap records that a history exists (created_at, backfilled_at): with the marker present and upgrade-ledger absent or empty the tick writes nothing and logs an ERROR until a person restores the history or deletes the marker. With no backfill marker the tick backfills the merged Renovate pull requests of the last backfill_days days (and the revert candidates), splitting a list that reaches max_search_results, and compares GitHub's own search count with what the history holds (meta.backfill.compare, summary.history). Each later tick catches up from its newest recorded merge less catch_up_margin_hours. Per tick at most max_pr_reads_per_tick per-PR reads, and no read once the tick has run time_budget_seconds (the Job's deadline is 600s): the rest carries over, and the backfill marker waits until it is done. Terminal events (merged, closed) are mirrored to the PR's lane record as terminal, after the open-PR records, at most max_mirrors_per_tick per tick, until the record carries the event (data.items[id].mirrored); an edit only when it changes, never a new comment; a denial halts only the mirrors (meta.mirror_halt). actors: logins (REST form) that are Renovate, the shepherd and a session; any other bot is unknown (not established), its login kept; anyone else a person. Event reasons are cut to max_reason_chars."
+      "note": "Story 593. The history of every attempt: ConfigMap upgrade-agent/upgrade-ledger (runtime state, not Flux-managed), written by upgrade-history.mjs after the merge step in every tick run with --write-state, under field manager upgrade-night-history and always at the resourceVersion the tick read (a conflict writes nothing; the next tick derives the same events); when it is missing it is first created empty under upgrade-night-history-init, and a create that finds another writer's data is a conflict. OP753 reads it before upgrade selection for outstanding rollback work and reverted package versions. Events are haynes.upgrade-event/v1 (record-format.mjs), one per line without schema and id: observed (first sight, or a new state, lane or class), closed, merged by someone else, revert-merged (a 'Revert \"<title>\"' PR whose body names a PR of that title), and in live mode the merge step's events. Every item is named by the lane's route (the PR's package table, labels, title and files through fromLaneRecord); a merge goes on the item that was merged, and a PR moved to a newer version first closes its old item. A fact this tick could not read (who closed a PR, say) writes nothing; the next tick reads it again. max_bytes caps the bytes of upgrade-ledger's data (768 KiB of the API server's 1 MiB): the oldest events rotate out, and an item keeps its state in data.items, so a reverted version stays reverted. reserve_bytes is free room above max_bytes (OP1575): rotation leaves next to no room under max_bytes, so the live pilot's reservation may go up to max_bytes + reserve_bytes; the rotation after it brings the data back under max_bytes. marker_configmap records that a history exists (created_at, backfilled_at): with the marker present and upgrade-ledger absent or empty the tick writes nothing and logs an ERROR until a person restores the history or deletes the marker. With no backfill marker the tick backfills the merged Renovate pull requests of the last backfill_days days (and the revert candidates), splitting a list that reaches max_search_results, and compares GitHub's own search count with what the history holds (meta.backfill.compare, summary.history). Each later tick catches up from its newest recorded merge less catch_up_margin_hours. Per tick at most max_pr_reads_per_tick per-PR reads, and no read once the tick has run time_budget_seconds (the Job's deadline is 600s): the rest carries over, and the backfill marker waits until it is done. Terminal events (merged, closed) are mirrored to the PR's lane record as terminal, after the open-PR records, at most max_mirrors_per_tick per tick, until the record carries the event (data.items[id].mirrored); an edit only when it changes, never a new comment; a denial halts only the mirrors (meta.mirror_halt). actors: logins (REST form) that are Renovate, the shepherd and a session; any other bot is unknown (not established), its login kept; anyone else a person. Event reasons are cut to max_reason_chars."
     },
     "verify": {
       "practice": true,
@@ -1444,6 +1473,7 @@
           "kubernetes/main/apps/frontend",
           "kubernetes/main/apps/frontend/haynesnetwork-mcp-hop/app",
           "kubernetes/main/apps/home-automation/appdaemon/app",
+          "kubernetes/main/apps/home-automation/boardkeeper/app",
           "kubernetes/main/apps/home-automation/cigar-mcp-hop/app",
           "kubernetes/main/apps/home-automation/esphome/app",
           "kubernetes/main/apps/home-automation/go2rtc/app",

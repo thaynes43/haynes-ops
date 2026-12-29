@@ -177,11 +177,14 @@
     },
     // qBittorrent carve-out (2026-07-11; relaxed to minor-gate 2026-07-23) — MAM
     // approved-clients compliance. MyAnonaMouse requires the torrent client to be on
-    // its Approved Clients list; their current guidance is "latest 5.2.x recommended",
-    // i.e. the approval is per MINOR LINE, so PATCH bumps inside the already-approved
-    // line auto-merge. A MINOR/MAJOR bump (e.g. 5.2 → 5.3) can ship before MAM
-    // whitelists it, so those stay manual: the bump PR opens, the owner checks the new
-    // line against MAM's approved-clients page, then merges by hand. Both rules match
+    // its Approved Clients list. Read 2026-12-29, the list names "5.3.1 to latest 5.3.x
+    // line" and "from 5.0.1 to 5.2.4", so PATCH bumps inside 5.3 auto-merge. The
+    // qBittorrent hold in holds.json5 keeps out every version the list does not name
+    // (5.2.5, 5.3.0, 5.4 and up). The list can close a line at a version, as it did with
+    // 5.2.x; the hold must then get that upper bound. A MINOR/MAJOR bump (e.g. 5.3 → 5.4)
+    // can ship before MAM whitelists it, so those stay manual: the owner checks the new
+    // line against MAM's approved-clients page, the hold is changed, then the bump is
+    // merged by hand. Both rules match
     // by package name so they beat the downloads/** leaf rule above; the patch rule is
     // LAST so it wins for patch updates (last rule wins per-dep). See haynesnetwork
     // .agents/plans/031-books-acquisition-mam.md + the MAM rules scrape.
@@ -245,6 +248,16 @@
       matchPackageNames: ['/thaynes43/comfyui$/'],
       automerge: false,
     },
+    // wyoming-whisper-gpu carve-out (2026-12-28, OP733) — our own image
+    // (scripts/wyoming-whisper-gpu), Home Assistant's speech to text on the A2000. CI has
+    // no GPU, so a green build does not show that Parakeet still loads on the card. The PR
+    // still opens; run one real transcription with the new image on the GPU, then merge.
+    {
+      description: 'wyoming-whisper-gpu image — manual/supervised merge only (needs a real transcription on the GPU first)',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['/thaynes43/wyoming-whisper-gpu$/'],
+      automerge: false,
+    },
     // LazyLibrarian carve-out (2026-10-06) — the image runs with seven patched
     // upstream files mounted over it (apps/downloads/lazylibrarian/app/patches/),
     // each a copy of THIS tag's file plus marked fixes. A bump must re-derive them
@@ -281,6 +294,17 @@
       description: 'kometa image — manual merge only (run the real-image probe and verify the first run first)',
       matchDatasources: ['docker'],
       matchPackageNames: ['/kometateam/kometa$/'],
+      automerge: false,
+    },
+    // kromgo (2026-12-29, OP556): TEMPORARY, for the night lane's first live merge. The lane
+    // needs one small, open update of its own to merge, and the observability/** leaf rule
+    // above would merge that update first. The PR still opens. Keep this rule HERE: the lane
+    // reads automerge:false in holds.json5 as a hold and would refuse the PR.
+    // Nothing ends this rule by itself. Remove it after the pilot, or on 2027-01-31 at the latest.
+    {
+      description: 'kromgo image — no automatic merge until the night-lane pilot is done (OP556, temporary, remove by 2027-01-31)',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['/home-operations/kromgo$/'],
       automerge: false,
     },
     // Immich carve-out REMOVED 2026-07-05 (hands-off directive). Immich minor/patch/

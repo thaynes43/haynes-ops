@@ -7,15 +7,19 @@
 # file in .github/workflows and .renovate), its dry-run tick, its merge step and change
 # lock (story 752), the settle gate (story 551), the record format of update items and
 # events (OP592, which maps the lane's records), the PR records and stalled-check retry
-# (story 549), the seven shell selftests of the shepherd (its stand-aside for the night
-# lane, story 551, and its vet-marker author check, story 549, included), triage, gate and
-# responder helpers, the callers' API client and the curation caller (stories 739, 805),
-# and the delivery helper's offline suite. Before this workflow nothing ran them in CI.
+# (story 549), the shell selftests of the shepherd (its stand-aside for the night
+# lane, story 551, and its vet-marker author check, story 549, included), triage (which
+# merge it blames, OP733, included), gate and responder helpers, the callers' API client
+# and the curation caller (stories 739, 805), the delivery helper's offline suite and the
+# pre-flight for a node reboot (story 582). Also the tests of the exporter that reads the
+# lane's two ConfigMaps, its alerts and the Grafana page "Updates" (OP1575).
+# Before this workflow nothing ran them in CI.
 #
 # Paths: the lane's own code and the sources the selftests execute, scripts/upgrade-agent,
-# every workflow file (the drift test compares them with upgrade-rules.json) and the
-# Renovate config (the classifier reads holds.json5 and autoMerge.json5). This workflow's
-# own entry in upgrade-rules.json is what keeps the drift test green.
+# the exporter, the page and their tests, every workflow file (the drift test compares them
+# with upgrade-rules.json) and the Renovate config (the classifier reads holds.json5 and
+# autoMerge.json5). This workflow's own entry in upgrade-rules.json is what keeps the drift
+# test green.
 #
 # Advisory: "Upgrade Agent Selftests - Success" is NOT a required check. Branch
 # protection is the owner's; making it required is his call. Read-only token, no
@@ -34,6 +38,9 @@ on:
       - kubernetes/main/apps/upgrade-agent/cigar-curation/app/**
       - kubernetes/main/apps/upgrade-agent/health-gate/app/resources/page.sh
       - scripts/upgrade-agent/**
+      - kubernetes/main/apps/observability/upgrade-exporter/**
+      - kubernetes/main/apps/observability/grafana/app/dashboards/updates.json
+      - scripts/tests/upgrade-exporter/**
       - .github/workflows/**
       - .renovate/**
   push:
@@ -47,6 +54,9 @@ on:
       - kubernetes/main/apps/upgrade-agent/cigar-curation/app/**
       - kubernetes/main/apps/upgrade-agent/health-gate/app/resources/page.sh
       - scripts/upgrade-agent/**
+      - kubernetes/main/apps/observability/upgrade-exporter/**
+      - kubernetes/main/apps/observability/grafana/app/dashboards/updates.json
+      - scripts/tests/upgrade-exporter/**
       - .github/workflows/**
       - .renovate/**
 
@@ -61,7 +71,8 @@ jobs:
   lane:
     name: Upgrade Agent Selftests - Night lane
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A full pass takes 7.5 to over 10 minutes on this runner; the dry-run tick step is most of it.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,7 +80,7 @@ jobs:
       - name: Use the Node major of the upgrade-shepherd image (node:24-slim)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '26.15.0'
+          node-version: '26.15.1'
       - name: Syntax of the shipped lane files
         run: |
           node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/lane-classify.mjs
@@ -116,7 +127,7 @@ jobs:
       - name: Shell selftests, one at a time
         run: |
           set -euo pipefail
-          for t in coordination-sig held-audit shepherd-verdict shepherd-stand-aside shepherd-prefilter stale-corpse triage-claim gate-morning orphan-count responder-claim; do
+          for t in coordination-sig held-audit shepherd-verdict shepherd-stand-aside shepherd-prefilter stale-corpse triage-claim triage-attribution gate-morning orphan-count responder-claim; do
             echo "::group::${t}-selftest.sh"
             nice -n 19 bash "scripts/upgrade-agent/${t}-selftest.sh"
             echo "::endgroup::"
@@ -150,6 +161,32 @@ jobs:
       # fake gh on PATH.
       - name: Offline hand-run preflight suite
         run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_hand_run_preflight.py -v
+      # The report of every repository's update state (OP625), against a fake gh on PATH.
+      - name: Offline fleet report suite
+        run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_fleet_report.py -v
+      # The check that runs before a node reboot (story 582), against recorded answers.
+      - name: Offline node pre-flight suite
+        run: nice -n 19 python3 -I -B scripts/upgrade-agent/test_node_preflight.py -v
+
+  page:
+    name: Upgrade Agent Selftests - Exporter and Updates page
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version of the live Prometheus. The hash is from the release's sha256sums.txt.
+      - name: Prepare the pinned promtool
+        run: |
+          curl --fail --silent --show-error --location --retry 3 https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz -o "$RUNNER_TEMP/prometheus.tar.gz"
+          echo "68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34  $RUNNER_TEMP/prometheus.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/prometheus.tar.gz" -C "$RUNNER_TEMP" --strip-components=1 prometheus-3.16.0.linux-amd64/promtool
+      # yq is the runner image's own.
+      - name: Exporter, its alerts and every query of the page (OP1575)
+        env:
+          PROMTOOL: ${{ runner.temp }}/promtool
+        run: nice -n 19 python3 -B scripts/tests/upgrade-exporter/run.py
 
   success:
     if: ${{ always() }}
@@ -157,6 +194,7 @@ jobs:
       - lane
       - shell
       - deliver
+      - page
     name: Upgrade Agent Selftests - Success
     runs-on: ubuntu-latest
     steps:

@@ -156,10 +156,12 @@ jobs:
           docker pull "$ref"
           image_id="$(docker image inspect --format '{{.Id}}' "$ref")"
           repo_digests="$(docker image inspect --format '{{json .RepoDigests}}' "$ref")"
-          python3 -B scripts/book-copy-writer/native-pipeline/candidate_qualification.py check-pulled --ref "$ref" --repo-digests "$repo_digests" --image-id "$image_id"
-          echo "frozen local image id: ${image_id}"
+          manifest="${RUNNER_TEMP}/frozen-manifest.json"
+          docker buildx imagetools inspect --raw "$ref" > "$manifest"
+          config_digest="$(python3 -B scripts/book-copy-writer/native-pipeline/candidate_qualification.py check-pulled --ref "$ref" --repo-digests "$repo_digests" --image-id "$image_id" --manifest "$manifest")"
+          echo "frozen image config: ${config_digest}"
           echo "pinned signature receipt is not re-verified in this CI"
-          echo "FROZEN_LOCAL_IMAGE_ID=${image_id}" >> "$GITHUB_ENV"
+          echo "FROZEN_LOCAL_IMAGE_ID=${config_digest}" >> "$GITHUB_ENV"
           dest="${RUNNER_TEMP}/frozen-runtime"
           rm -rf "$dest"
           mkdir -p "$dest"
@@ -289,7 +291,7 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
 
       - name: Sign the main image digest
         env:

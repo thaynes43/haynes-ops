@@ -39,7 +39,7 @@ env:
   # only our own scripts change; bump the version half by editing
   # scripts/comfyui/Dockerfile's COMFYUI_VERSION ARG (Renovate does that) and
   # then resetting the revision to 1.
-  IMAGE_TAG: 0.48.0-1
+  IMAGE_TAG: 0.50.0-1
 
 jobs:
   build-and-push-comfyui:
@@ -147,7 +147,7 @@ jobs:
         with:
           # The sign step selects v3's legacy .sig mode for Kyverno.
           # Keep in step with the other OCI image build workflows.
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
 
       - name: Sign the image (keyless)
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

@@ -27,6 +27,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fillHistory } from './fixtures/full-history.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
@@ -849,6 +850,79 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
     'an unreadable history marker does not give a new night a slot');
   const badSlot = structuredClone(reserved); badSlot.meta.pilot.head = 'short';
   ok(/unreadable pilot reservation/.test(check(badSlot)), 'an unparseable slot cannot authorize a new upgrade');
+}
+
+// ── OP1575: room for the pilot's reservation in a history at its limit ────────────────────
+// Rotation stops as soon as the data is under max_bytes, so next to nothing is free after it.
+// The reservation of a live merge comes before the tick's rotation, and needs its own room.
+{
+  const { max_bytes: max } = cfg, reserve = cfg.reserve_bytes ?? 0; // absent: a history with no room
+  const bytes = doc => H.sizeOf(H.historyManifest(doc, '1'));
+  const day = 1440, old = -60 * day, time = Date.parse(at(0));
+  const x = rec(6201), back = rec(6202), bid = itemOf(back), xid = itemOf(x);
+  const base = withMarker(H.emptyDoc());
+  base.meta.backfill.compare = { match: true };
+  let ready = plan(base, { records: [x, back], openPrs: [x.pr, back.pr], at: at(old) }).doc;
+  // the oldest evidence in it: a lane merge that was rolled back, with its recovery proved
+  const ev = (type, from, to, min, evidence, extra = {}) => H.makeEvent({ item_id: bid, type, from, to, at: at(old + min), actor: { kind: 'lane' }, recorded_by: 'lane', attempt: 1, carrier: { repo: REPO, pr: back.pr }, evidence, ...extra });
+  ready = { ...ready, events: [...ready.events, ev('merge-attempted', 'needed', 'in_progress', 1, {}, { lane: 'A-night' }), ev('merged', 'in_progress', 'merged_unverified', 2, { merge_commit: sha('5') }),
+    ev('verification-failed', 'merged_unverified', 'failed', 30, {}, { class: 'not-ready', reason: 'x' }), ev('revert-opened', 'failed', 'reverting', 31, { revert_pr: 9001 }),
+    ev('revert-merged', 'reverting', 'reverted_unverified', 40, { revert_pr: 9001, revert_commit: sha('6') }), ev('recovery-verified', 'reverted_unverified', 'reverted', 60, {})] };
+  const proofFor = r => ({ ks: 'fixture/leaf', workload: { ns: 'fixture', name: 'leaf', uid: 'fixture-uid' }, chartSource: { uid: 'fixture-chart', generation: 1, revision: `5.4.0@sha256:${'d'.repeat(64)}` },
+    app: { name: 'leaf', key: 'internal_leaf', sample_at: time - 60e3 },
+    image: { repo: r.package, from: { tag: r.from, digest: `sha256:${'b'.repeat(64)}` }, to: { tag: r.to, digest: `sha256:${'c'.repeat(64)}` } } });
+  const reserveIn = (doc, r = x, proof = proofFor(r), rls = rules) => {
+    let manifest = null;
+    const got = H.reservePilot({ snapshot: { history: H.replay(doc), saved: { doc, rv: '500' }, marker: { backfilled_at: at(old) } }, rec: r, proof, repo: REPO, now: time, rules: rls, apply: m => { manifest = m; return { ok: true }; } });
+    return { got, doc: manifest && H.parseDoc(manifest).doc };
+  };
+  const since = at(old + 2 * 60);
+  const full = fillHistory(H, ready, max, since);
+  ok(bytes(full) === max && H.rotate(full, max).dropped === 0, 'OP1575: the fixture is a history at its limit to the byte, which rotation leaves alone');
+  const r1 = reserveIn(full), used = r1.doc ? bytes(r1.doc) - max : null;
+  ok(r1.got.slot?.state === 'reserved' && used > 0 && used <= reserve, 'OP1575: a history at its limit has room for a reservation', JSON.stringify({ why: r1.got.why, used }));
+  const noRoom = fillHistory(H, ready, max + reserve - 200, since), r2 = reserveIn(noRoom);
+  ok(/the pilot proof cannot be recorded in history/.test(r2.got.why || '') && r2.doc === null, 'OP1575: a history with no room left in the reserve either refuses the reservation, and nothing is written', JSON.stringify(r2.got));
+
+  // what the rotation after the reservation may take: old events, never the evidence
+  if (r1.doc) {
+    const after = o => plan(r1.doc, { at: at(6), ...o });
+    const landed = after({ pilotResult: { state: 'merged', sha: sha('f'), at: at(5) } });
+    const kept = landed.doc?.items[bid]?.base;
+    ok(landed.ok && landed.bytes <= max && landed.rotation.dropped > 0 && landed.rotation.dropped < 20, 'OP1575: the rotation after it brings the data back under max_bytes, for a few of the oldest events', JSON.stringify({ why: landed.why, bytes: landed.bytes, dropped: landed.rotation?.dropped }));
+    ok(landed.doc?.meta.pilot.state === 'merged' && JSON.stringify(landed.doc.items[xid].pilot) === JSON.stringify(r1.doc.items[xid].pilot) && stateOf(landed.doc, xid) === 'merged_unverified' && H.replay(landed.doc).items.get(xid).item.rollback?.sha === sha('f'),
+      'OP1575: the pilot slot, its proof and the merge it owes a verdict for are all kept');
+    ok(!landed.doc?.events.some(e => e.item_id === bid && e.type === 'observed') && kept?.state && stateOf(landed.doc, bid) === 'reverted' && H.replay(landed.doc).items.get(bid).item.ever_reverted === true && H.replay(landed.doc).items.get(bid).item.rollback?.recovery === 'verified',
+      'OP1575: the rolled-back version and its proved recovery are remembered though their oldest events went', JSON.stringify(kept));
+    const bad = H.makeEvent({ item_id: xid, type: 'verification-failed', from: 'merged_unverified', to: 'failed', at: at(15), actor: { kind: 'lane' }, recorded_by: 'lane', attempt: 1, class: 'not-ready', reason: 'y'.repeat(1000), carrier: { repo: REPO, pr: x.pr }, evidence: { merge_commit: sha('f'), checks: Array.from({ length: 15 }, (_, i) => `fact ${i}: ${'z'.repeat(150)}`) } });
+    const failed = plan(landed.doc, { at: at(15), verifyEvents: [bad] });
+    ok(failed.ok && failed.bytes <= max && stateOf(failed.doc, xid) === 'failed' && H.replay(failed.doc).items.get(xid).item.rollback?.owed_at === at(15), 'OP1575: a failed verdict with long evidence is still recorded in the full history, and the rollback is owed', failed.why);
+    // the same limit in rotation as before: what it keeps does not depend on the reserve
+    const wide = { ...cfg, reserve_bytes: 8192 };
+    ok(JSON.stringify(H.renderData(after({ cfg: wide }).doc)) === JSON.stringify(H.renderData(after({}).doc)), 'OP1575: what rotation keeps does not depend on reserve_bytes');
+  }
+
+  // the largest reservation the rules let through: Kubernetes, image and file names at their limits
+  const s = n => 'a'.repeat(n), pin = c => ({ tag: `1.${'9'.repeat(124)}.0`, digest: `sha256:${c.repeat(64)}` });
+  const long = rec(99999999, { head: sha('9'), pkg: 'ghcr.io/example/long', files: [`kubernetes/main/apps/${s(255)}/${s(255)}/app/helmrelease.yaml`] });
+  const longReady = plan(ready, { records: [long], openPrs: [long.pr], at: at(old + 100) }).doc;
+  const most = { ks: `${s(63)}/${s(253)}`, workload: { ns: s(63), name: s(253), uid: s(36) }, chartSource: { uid: s(36), generation: Number.MAX_SAFE_INTEGER, revision: `${s(128)}@sha256:${'d'.repeat(64)}` },
+    app: { name: s(253), key: `external_${s(253)}`, sample_at: time - 60e3 }, image: { repo: s(255), from: pin('b'), to: pin('c') } };
+  const r3 = reserveIn(longReady, long, most), largest = r3.doc ? bytes(r3.doc) - bytes(longReady) : null;
+  ok(largest > 3000 && largest < 4096, 'OP1575: the largest reservation takes under 4,096 bytes, half of the smallest reserve the config accepts', JSON.stringify({ largest, why: r3.got.why }));
+  const r4 = reserveIn(fillHistory(H, longReady, max, since), long, most);
+  ok(r4.got.slot?.state === 'reserved', 'OP1575: and fits in a history at its limit', r4.got.why);
+  if (r1.doc) console.log(`OP1575: a reservation takes ${used} bytes here, the largest ${largest}; the reserve is ${reserve}`);
+
+  // an invalid reserve fails closed, like every other setting of night.history
+  const withHistory = h => ({ ...rules, night: { ...rules.night, history: { ...rules.night.history, ...h } } });
+  ok(H.historyConfig(withHistory({ reserve_bytes: 8192 })).ok && H.historyConfig(withHistory({ reserve_bytes: 131072 })).ok && H.historyConfig(withHistory({ max_bytes: 884736, reserve_bytes: 32768 })).ok, 'OP1575: a reserve of 8192 to 131072 bytes is valid while the sum stays within 917504');
+  for (const [name, h] of [['missing', { reserve_bytes: undefined }], ['zero', { reserve_bytes: 0 }], ['too small', { reserve_bytes: 8191 }], ['too large', { reserve_bytes: 131073 }], ['negative', { reserve_bytes: -32768 }], ['a string', { reserve_bytes: '32768' }],
+    ['a fraction', { reserve_bytes: 32768.5 }], ['null', { reserve_bytes: null }], ['over the hard limit with max_bytes', { max_bytes: 884737, reserve_bytes: 32768 }]]) {
+    const rls = withHistory(h), c = H.historyConfig(rls), r = reserveIn(ready, x, proofFor(x), rls);
+    const phase = H.historyPhase({ rules: rls, run: () => { throw new Error('read'); }, env: {}, repo: REPO, at: at(0), records: [], openPrs: [], verdict: null, write: true, apply: () => { throw new Error('write'); } }).summary;
+    ok(!c.ok && /reserve_bytes/.test(c.why) && /history is unreadable or incomplete/.test(r.got.why || '') && r.doc === null && phase.write === 'stuck', `OP1575: a reserve that is ${name} is refused: no reservation, and the history is not written`, JSON.stringify({ ok: c.ok, why: r.got.why, write: phase.write }));
+  }
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

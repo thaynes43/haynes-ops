@@ -1,0 +1,218 @@
+# promtool tests for the UniFi rules. Run them with run.py in this directory.
+#
+# Uptime 0 is how unpoller reports an adopted device that is offline. "stale" is
+# how Prometheus marks a series that went away.
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: every device type online, nothing fires
+    interval: 1m
+    input_series:
+      - &fresh
+        series: 'unpoller_prometheus_cache_age_seconds{job="unpoller",pod="a"}'
+        values: 30x240
+      - &offers
+        series: 'unpoller_device_upgradable{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 0x240
+      - &switch
+        series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x240
+      - &power
+        series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x240
+      - &gateway
+        series: 'unpoller_device_uptime_seconds{name="Gateway",type="udm",site_name="Default",pod="a"}'
+        values: 1000+60x240
+      - &modem
+        series: 'unpoller_device_uptime_seconds{name="Modem",type="uci",site_name="Default",pod="a"}'
+        values: 1000+60x240
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x240
+    promql_expr_test:
+      - expr: count(ALERTS) or vector(0)
+        eval_time: 4h
+        exp_samples: [{ labels: "{}", value: 0 }]
+
+  - name: one device offline for two hours, then back
+    interval: 1m
+    input_series:
+      - *fresh
+      - *offers
+      - *switch
+      - *power
+      - *gateway
+      - *modem
+      # 0 from minute 10 to minute 129, online again from minute 130.
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x119 60+60x110
+    alert_rule_test:
+      - { alertname: UniFiDeviceOffline, eval_time: 69m, exp_alerts: [] }
+      - alertname: UniFiDeviceOffline
+        eval_time: 70m
+        exp_alerts: &garage_offline
+          - exp_labels: { name: Garage AP, type: uap, site_name: Default, severity: warning, scope: host }
+            exp_annotations: { summary: UniFi Garage AP (uap) has been offline for over an hour. }
+      - { alertname: UniFiDeviceOffline, eval_time: 144m, exp_alerts: *garage_offline }
+      # Clears by itself, 15 minutes after the device is back.
+      - { alertname: UniFiDeviceOffline, eval_time: 145m, exp_alerts: [] }
+      - { alertname: UniFiDeviceOffline, eval_time: 4h, exp_alerts: [] }
+      - { alertname: UniFiMostDevicesOffline, eval_time: 2h, exp_alerts: [] }
+      - { alertname: UniFiExporterNoData, eval_time: 2h, exp_alerts: [] }
+
+  - name: short restarts stay quiet, also at 59 minutes
+    interval: 1m
+    input_series:
+      - *fresh
+      - *offers
+      - *power
+      - *gateway
+      - *modem
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x4 60+60x220
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x59 60+60x170
+    promql_expr_test:
+      - expr: count_over_time(ALERTS{alertstate="firing"}[4h]) or vector(0)
+        eval_time: 4h
+        exp_samples: [{ labels: "{}", value: 0 }]
+
+  - name: unpoller restarts in a new pod while a device is offline, the alert stays on
+    interval: 1m
+    input_series:
+      - series: 'unpoller_prometheus_cache_age_seconds{job="unpoller",pod="a"}'
+        values: 30x99 stale
+      - series: 'unpoller_prometheus_cache_age_seconds{job="unpoller",pod="b"}'
+        values: _x102 30x130
+      - series: 'unpoller_device_upgradable{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 0x99 stale
+      - series: 'unpoller_device_upgradable{name="Switch",type="usw",site_name="Default",pod="b"}'
+        values: _x102 0x130
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 0x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="b"}'
+        values: _x102 0x130
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="b"}'
+        values: _x102 7000+60x130
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="b"}'
+        values: _x102 7000+60x130
+    alert_rule_test:
+      - { alertname: UniFiDeviceOffline, eval_time: 99m, exp_alerts: *garage_offline }
+      - { alertname: UniFiDeviceOffline, eval_time: 101m, exp_alerts: *garage_offline }
+      - { alertname: UniFiDeviceOffline, eval_time: 104m, exp_alerts: *garage_offline }
+      - { alertname: UniFiDeviceOffline, eval_time: 120m, exp_alerts: *garage_offline }
+      - { alertname: UniFiExporterNoData, eval_time: 120m, exp_alerts: [] }
+    promql_expr_test:
+      # One unbroken alert: firing at every minute from 60 to 200.
+      - expr: sum(count_over_time(ALERTS{alertname="UniFiDeviceOffline",alertstate="firing"}[141m]))
+        eval_time: 200m
+        exp_samples: [{ labels: "{}", value: 141 }]
+
+  - name: unpoller down, only the no-data alert
+    interval: 1m
+    input_series:
+      - series: 'unpoller_prometheus_cache_age_seconds{job="unpoller",pod="a"}'
+        values: 30x99 stale
+      - series: 'unpoller_device_upgradable{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 0x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+    alert_rule_test:
+      - { alertname: UniFiExporterNoData, eval_time: 114m, exp_alerts: [] }
+      - alertname: UniFiExporterNoData
+        eval_time: 115m
+        exp_alerts: &no_data
+          - exp_labels: { severity: warning, scope: host }
+            exp_annotations: { summary: No fresh UniFi device metrics from unpoller for 15 min. }
+      - { alertname: UniFiExporterNoData, eval_time: 4h, exp_alerts: *no_data }
+      - { alertname: UniFiDeviceOffline, eval_time: 4h, exp_alerts: [] }
+      - { alertname: UniFiMostDevicesOffline, eval_time: 4h, exp_alerts: [] }
+
+  - name: controller unreachable, unpoller serves its last snapshot with one device caught mid-restart
+    interval: 1m
+    input_series:
+      # Good polls to minute 60, then the snapshot only gets older.
+      - series: 'unpoller_prometheus_cache_age_seconds{job="unpoller",pod="a"}'
+        values: 30x60 90+60x180
+      - *offers
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x60 4600x180
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x60 4600x180
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x59 0x181
+    alert_rule_test:
+      # The age passes 300 s at minute 65.
+      - { alertname: UniFiExporterNoData, eval_time: 79m, exp_alerts: [] }
+      - { alertname: UniFiExporterNoData, eval_time: 80m, exp_alerts: *no_data }
+      - { alertname: UniFiExporterNoData, eval_time: 4h, exp_alerts: *no_data }
+      - { alertname: UniFiDeviceOffline, eval_time: 2h, exp_alerts: [] }
+      - { alertname: UniFiDeviceOffline, eval_time: 4h, exp_alerts: [] }
+
+  - name: devices removed from the controller, an offline one clears and an online one stays quiet
+    interval: 1m
+    input_series:
+      - *fresh
+      - *offers
+      - *switch
+      - *power
+      - *gateway
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 0x99 stale
+      - series: 'unpoller_device_uptime_seconds{name="Modem",type="uci",site_name="Default",pod="a"}'
+        values: 1000+60x99 stale
+    alert_rule_test:
+      - { alertname: UniFiDeviceOffline, eval_time: 99m, exp_alerts: *garage_offline }
+      - { alertname: UniFiDeviceOffline, eval_time: 115m, exp_alerts: [] }
+      - { alertname: UniFiDeviceOffline, eval_time: 4h, exp_alerts: [] }
+      - { alertname: UniFiExporterNoData, eval_time: 4h, exp_alerts: [] }
+
+  - name: the controller loses most devices, one alert and not one for each
+    interval: 1m
+    input_series:
+      - *fresh
+      - *offers
+      - *gateway
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x230
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x230
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 1000+60x9 0x230
+    alert_rule_test:
+      - { alertname: UniFiMostDevicesOffline, eval_time: 69m, exp_alerts: [] }
+      - alertname: UniFiMostDevicesOffline
+        eval_time: 70m
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host }
+            exp_annotations: { summary: UniFi reports 75% of its devices offline for over an hour. }
+      - { alertname: UniFiDeviceOffline, eval_time: 4h, exp_alerts: [] }
+      - { alertname: UniFiExporterNoData, eval_time: 4h, exp_alerts: [] }
+
+  - name: a controller restart reads every device as 0 for two minutes, the one real alert stays on
+    interval: 1m
+    input_series:
+      - *fresh
+      - *offers
+      - series: 'unpoller_device_uptime_seconds{name="Garage AP",type="uap",site_name="Default",pod="a"}'
+        values: 0x240
+      - series: 'unpoller_device_uptime_seconds{name="Switch",type="usw",site_name="Default",pod="a"}'
+        values: 1000+60x99 0x1 7120+60x130
+      - series: 'unpoller_device_uptime_seconds{name="Power",type="pdu",site_name="Default",pod="a"}'
+        values: 1000+60x99 0x1 7120+60x130
+    promql_expr_test:
+      - expr: sum by (name) (count_over_time(ALERTS{alertname="UniFiDeviceOffline",alertstate="firing"}[141m]))
+        eval_time: 200m
+        exp_samples: [{ labels: '{name="Garage AP"}', value: 141 }]
+      - expr: count(ALERTS{alertname="UniFiMostDevicesOffline",alertstate="firing"}) or vector(0)
+        eval_time: 200m
+        exp_samples: [{ labels: "{}", value: 0 }]
