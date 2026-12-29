@@ -1,0 +1,44 @@
+# The two Claude login warnings (OP1492): thresholds, one alert per session, clean end.
+rule_files: [rules-noann.yaml]
+evaluation_interval: 30s
+tests:
+  - interval: 1m
+    input_series:
+      # two operator replicas, same session, slightly different readings
+      - series: 'dev_env_session_claude_standing_rejection_seconds{session="s1",pod="op-a",namespace="dev-env-system",job="dev-env-operator"}'
+        values: '0+60x5 stale'
+      - series: 'dev_env_session_claude_standing_rejection_seconds{session="s1",pod="op-b",namespace="dev-env-system",job="dev-env-operator"}'
+        values: '0+59x5 stale'
+      # just under the threshold for its whole life
+      - series: 'dev_env_session_claude_standing_rejection_seconds{session="s2",pod="op-a",namespace="dev-env-system",job="dev-env-operator"}'
+        values: '179x6'
+      - series: 'dev_env_session_claude_stopped_after_newer_login_seconds{session="s3",pod="op-a",namespace="dev-env-system",job="dev-env-operator"}'
+        values: '1680+60x3 stale'
+      - series: 'dev_env_session_claude_stopped_after_newer_login_seconds{session="s4",pod="op-b",namespace="dev-env-system",job="dev-env-operator"}'
+        values: '1799x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DevEnvClaudeSessionStandingRejection
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: DevEnvClaudeSessionStandingRejection
+        exp_alerts:
+          - exp_labels: {severity: warning, session: s1}
+      - eval_time: 5m
+        alertname: DevEnvClaudeSessionStandingRejection
+        exp_alerts:
+          - exp_labels: {severity: warning, session: s1}
+      # after the stale marker the series is gone and nothing is kept firing
+      - eval_time: 6m30s
+        alertname: DevEnvClaudeSessionStandingRejection
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DevEnvClaudeSessionSubagentsStillStopped
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: DevEnvClaudeSessionSubagentsStillStopped
+        exp_alerts:
+          - exp_labels: {severity: warning, session: s3}
+      - eval_time: 4m30s
+        alertname: DevEnvClaudeSessionSubagentsStillStopped
+        exp_alerts: []

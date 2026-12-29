@@ -19,7 +19,8 @@ yq 'del(.groups[].rules[].annotations) |
   "${tmp}/rules.yaml" > "${tmp}/rules-noann.yaml"
 python3 -I -B "${here}/fixtures.py" behavior > "${tmp}/tests.yaml"
 python3 -I -B "${here}/fixtures.py" annotations > "${tmp}/annotations.yaml"
-run tests.yaml annotations.yaml
+cp "${here}/claude-login.yaml" "${tmp}/claude-login.yaml"
+run tests.yaml claude-login.yaml annotations.yaml
 [[ "${1:-}" == "--mutations" ]] || exit 0
 cp "${tmp}/rules-noann.yaml" "${tmp}/rules-good.yaml"
 # mutate_with NAME YQ-PROGRAM: break the rules with any yq program; the matrix must fail.
@@ -29,7 +30,7 @@ mutate_with() {
   if cmp -s "${tmp}/rules-good.yaml" "${tmp}/rules-noann.yaml"; then
     echo "MUTATION NOT APPLIED: ${name}"; exit 1
   fi
-  if run tests.yaml > "${tmp}/mutation.log" 2>&1; then
+  if run tests.yaml claude-login.yaml > "${tmp}/mutation.log" 2>&1; then
     echo "MUTATION SURVIVED: ${name}"; exit 1
   fi
   echo "mutation caught: ${name}"
@@ -62,6 +63,9 @@ mutate "HOME inodes min by session -> sum by session" "${inodes}" "min by" "sum 
 mutate "HOME inodes claim filter home-.+ -> .+" "${inodes}" 'persistentvolumeclaim=~"home-.\+"' 'persistentvolumeclaim=~".+"'
 ALERT=${inodes} mutate_with "HOME inodes without keep_firing_for" \
   'del(.groups[].rules[] | select(.alert == strenv(ALERT)) | .keep_firing_for)'
+mutate "standing rejection >= 180 -> > 180" DevEnvClaudeSessionStandingRejection ">= 180" "> 180"
+mutate "standing rejection max by session -> no aggregation" DevEnvClaudeSessionStandingRejection "max by \(session\) " ""
+mutate "stopped subagents >= 1800 -> >= 1700" DevEnvClaudeSessionSubagentsStillStopped ">= 1800" ">= 1700"
 cp "${tmp}/rules-good.yaml" "${tmp}/rules-noann.yaml"
-run tests.yaml
+run tests.yaml claude-login.yaml
 echo "restored rules pass"
