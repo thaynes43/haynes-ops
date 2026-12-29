@@ -6,13 +6,14 @@
       description: [
         'dev-env v2 agent image in dev-env-templates (thaynes43/dev-env DESIGN-001 D-44, D-53).',
         'templates.yaml is a ConfigMap source file, not a manifest (no apiVersion or kind), so the kubernetes manager skips it.',
+        'It names both references, image and rollout.newSessionsOnlyImage, because they must stay equal: one package, so one PR moves both. It starts at the start of a line, so a rollback image in a comment keeps its version. The built-in helm-values manager finds both too (it reads every kubernetes/ YAML file and takes any key that ends in image), but nothing here relies on that. The required check "Flux Local - dev-env template pins" refuses a PR that moves only one.',
         'The pin is name:tag@sha256, so Renovate bumps the tag and the digest together. The v1 hold in holds.json5 does not apply here (its matchFileNames are the v1 pins), and the dev-env manual-merge rule in autoMerge.json5 does.',
       ],
       managerFilePatterns: [
         '/(^|/)kubernetes/main/apps/dev-env-system/templates/app/templates\\.yaml$/',
       ],
       matchStrings: [
-        'image: (?<depName>ghcr\\.io/thaynes43/dev-env):(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})',
+        '(?:^|\\n) *(?:image|newSessionsOnlyImage): (?<depName>ghcr\\.io/thaynes43/dev-env):(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})',
       ],
       datasourceTemplate: 'docker',
     },
