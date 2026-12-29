@@ -1,0 +1,509 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s-labs/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2.schema.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: alloy
+spec:
+  interval: 30m
+  # A rollout goes node by node (nine nodes, maxUnavailable 1).
+  timeout: 10m
+  chartRef:
+    kind: OCIRepository
+    name: app-template
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      strategy: rollback
+      retries: 3
+  values:
+    controllers:
+      alloy:
+        type: daemonset
+        pod:
+          # The same nodes as Promtail: all of them, the eGPU test node included.
+          tolerations:
+            - key: node-role.kubernetes.io/master
+              operator: Exists
+              effect: NoSchedule
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+            - key: haynesops.com/gpu-test
+              operator: Exists
+              effect: NoSchedule
+        serviceAccount:
+          identifier: alloy
+        containers:
+          app:
+            image:
+              repository: docker.io/grafana/alloy
+              tag: v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
+            args:
+              - run
+              - /etc/alloy/config.alloy
+              - --storage.path=/run/alloy
+              - --server.http.listen-addr=0.0.0.0:12345
+              - --server.http.enable-pprof=false
+              - --server.http.disable-support-bundle
+              - --disable-reporting
+            env:
+              NODE_NAME:
+                valueFrom:
+                  fieldRef:
+                    fieldPath: spec.nodeName
+            probes:
+              # Readiness only, as Promtail had. /-/healthy also fails when one component
+              # is unhealthy (the API server is away, say); a restart would not help.
+              liveness:
+                enabled: false
+              startup:
+                enabled: false
+              readiness:
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /-/ready
+                    port: &port 12345
+                  initialDelaySeconds: 10
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 5
+            securityContext:
+              allowPrivilegeEscalation: false
+              readOnlyRootFilesystem: true
+              capabilities: { drop: ["ALL"] }
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                memory: 2Gi
+    defaultPodOptions:
+      # The API is needed for one thing: the list of pods on this node.
+      automountServiceAccountToken: true
+      # root without capabilities, as Promtail: the files in /var/log/pods are root's.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile: { type: RuntimeDefault }
+    serviceAccount:
+      alloy: {}
+    rbac:
+      roles:
+        alloy:
+          type: ClusterRole
+          rules:
+            # Promtail's role also had nodes, nodes/proxy, services and endpoints.
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: ["get", "list", "watch"]
+      bindings:
+        alloy:
+          type: ClusterRoleBinding
+          roleRef:
+            identifier: alloy
+          subjects:
+            - identifier: alloy
+    service:
+      app:
+        controller: alloy
+        # Headless, for the scrape only, like Promtail's.
+        clusterIP: None
+        ports:
+          metrics:
+            port: *port
+    serviceMonitor:
+      app:
+        service:
+          identifier: app
+        endpoints:
+          - port: metrics
+    configMaps:
+      config:
+        # In the values, not in a generated ConfigMap: a change then rolls the DaemonSet
+        # through Helm (checksum annotation), node by node, and a failed one rolls back.
+        data:
+          config.alloy: |
+            logging {
+              level  = "info"
+              format = "logfmt"
+            }
+
+            // Only the pods of this node, asked for by field selector (Promtail did the same).
+            discovery.kubernetes "pods" {
+              role = "pod"
+
+              selectors {
+                role  = "pod"
+                field = "spec.nodeName=" + sys.env("NODE_NAME")
+              }
+            }
+
+            // The label set of the Promtail chart (6.17.1), rule for rule: app, instance,
+            // component, node_name, namespace, job, pod, container. loki.source.file adds
+            // `filename`, stage.cri adds `stream`. Loki rules, dashboards and runbooks query these.
+            discovery.relabel "pods" {
+              targets = discovery.kubernetes.pods.targets
+
+              rule {
+                source_labels = ["__meta_kubernetes_pod_controller_name"]
+                regex         = `([0-9a-z-.]+?)(-[0-9a-f]{8,10})?`
+                target_label  = "__tmp_controller_name"
+              }
+
+              rule {
+                source_labels = [
+                  "__meta_kubernetes_pod_label_app_kubernetes_io_name",
+                  "__meta_kubernetes_pod_label_app",
+                  "__tmp_controller_name",
+                  "__meta_kubernetes_pod_name",
+                ]
+                regex        = `^;*([^;]+)(;.*)?$`
+                target_label = "app"
+              }
+
+              rule {
+                source_labels = [
+                  "__meta_kubernetes_pod_label_app_kubernetes_io_instance",
+                  "__meta_kubernetes_pod_label_instance",
+                ]
+                regex        = `^;*([^;]+)(;.*)?$`
+                target_label = "instance"
+              }
+
+              rule {
+                source_labels = [
+                  "__meta_kubernetes_pod_label_app_kubernetes_io_component",
+                  "__meta_kubernetes_pod_label_component",
+                ]
+                regex        = `^;*([^;]+)(;.*)?$`
+                target_label = "component"
+              }
+
+              rule {
+                source_labels = ["__meta_kubernetes_pod_node_name"]
+                target_label  = "node_name"
+              }
+
+              rule {
+                source_labels = ["__meta_kubernetes_namespace"]
+                target_label  = "namespace"
+              }
+
+              rule {
+                source_labels = ["namespace", "app"]
+                separator     = "/"
+                target_label  = "job"
+              }
+
+              rule {
+                source_labels = ["__meta_kubernetes_pod_name"]
+                target_label  = "pod"
+              }
+
+              rule {
+                source_labels = ["__meta_kubernetes_pod_container_name"]
+                target_label  = "container"
+              }
+
+              rule {
+                source_labels = [
+                  "__meta_kubernetes_pod_uid",
+                  "__meta_kubernetes_pod_container_name",
+                ]
+                separator    = "/"
+                replacement  = "/var/log/pods/*$1/*.log"
+                target_label = "__path__"
+              }
+
+              // Static (mirror) pods: the log directory carries the config hash, not the pod UID.
+              rule {
+                source_labels = [
+                  "__meta_kubernetes_pod_annotationpresent_kubernetes_io_config_hash",
+                  "__meta_kubernetes_pod_annotation_kubernetes_io_config_hash",
+                  "__meta_kubernetes_pod_container_name",
+                ]
+                separator    = "/"
+                regex        = `true/(.*)`
+                replacement  = "/var/log/pods/*$1/*.log"
+                target_label = "__path__"
+              }
+            }
+
+            loki.source.file "pods" {
+              targets    = discovery.relabel.pods.output
+              forward_to = [loki.process.pods.receiver]
+
+              // First start on a node only: take over Promtail's read positions, so files that
+              // are already in Loki are not sent again. Ignored once Alloy has its own positions.
+              legacy_positions_file = "/run/promtail/positions.yaml"
+
+              file_match {
+                enabled = true
+              }
+            }
+
+            loki.process "pods" {
+              forward_to = [loki.relabel.compare.receiver]
+
+              stage.cri { }
+
+              // Credential masking for the Traefik access log (OP1235, OP1241, OP1243).
+              // Tom, 2026-12-15: "Redact, let old lines age out" (OP1235), "Mask them"
+              // (OP1241), "Mask them all stop asking" (OP1243). The Traefik JSON access
+              // log keeps RequestPath and the Referer header, so credentials carried in a
+              // URL would reach Loki. Each stage swaps only the credential VALUE (its only
+              // capture group) for REDACTED; paths and other parameters stay for triage.
+              // Scoped to the Traefik containers; no other stream is touched.
+              //
+              // Query strings, any host (stage 1): a name ending in token, secret, password,
+              // passwd, pwd, apikey/api_key/api-key, secret_key, access_key, private_key,
+              // authkey/auth_key, signature, sig, credential(s), sessionid/session_id,
+              // sessionkey/session_key, passkey, nzbkey, ticket, otp, hmac, assertion,
+              // samlresponse or authorization (X-Plex-Token, access_token, flow_token,
+              // itoken, ical_token, client_secret, X-Amz-Signature, authSig, apiKey, ...),
+              // also percent-encoded or bracketed (user[auth][token]); plus the exact names code
+              // (OAuth), jwt, auth, pass and id_token_hint. Stage 2: key= when the value is
+              // an opaque 32+ char [A-Za-z0-9_-] string (Immich share key, OpenProject RSS
+              // key). Kept on purpose: X-Plex-Client-Identifier, X-Plex-Session-Id,
+              // code_challenge, state, key / ratingKey (Plex metadata).
+              // A name starts after ? & = ; or the backslash-u0026 escape Go's JSON encoder
+              // writes for &, or a URL-encoded ? or & (single or double encoded, as in
+              // authentik ?next=, ?query= and forward-auth ?rd=). A value runs to the next
+              // & / backslash-u0026, the closing quote or whitespace; percent and JSON
+              // escapes (backslash-uXXXX, \\, \", \t ...) inside it are consumed (fail closed).
+              //
+              // Paths: the credential segment after these prefixes. RequestPath is gated by
+              // a match on RequestHost (blocks below), and matches the //, /./ forms
+              // Traefik's path sanitising still routes; absolute URLs (Referer, encoded
+              // rd= values, also double-encoded) are matched in the first block by host,
+              // and any userinfo (user, user:pass or a bare token before @) is masked whole.
+              //   Immich (immich.haynes{network,ops}.com): /share/<key>, /s/<slug>; ?key=, ?slug=
+              //   Kavita (kavita.haynes{network,ops}.com): /api/opds/<apiKey>, /api/koreader/<apiKey>
+              //   cigar-journal (cigars.haynes{network,ops}.com): /d/, /u/, /invite/,
+              //     /api/photo-drops/, /api/photo-uploads/ <token>
+              //   sigoalumni.org (+www): /invite/<token>
+              //   Paperless-ngx (paperless.haynes{network,ops}.com): /share/<slug>, /accounts/confirm-email/<key>,
+              //     /accounts/password/reset/key/<uidb36>-<key>
+              //   Audiobookshelf (audiobookshelf.haynes{network,ops}.com, base /audiobookshelf):
+              //     /share/, /public/share/, /feed/ <slug>; /public/session/, /hls/ <stream id>
+              //   Open WebUI (ai.haynes{network,ops}.com): /s/<id>, /api/v1/chats/share/<id>
+              //   Outline (wiki.sigoalumni.org): /s/<shareId>, /share/<shareId>
+              //   Seerr (overseerr.haynesnetwork.com, seerr.haynesops.com): /resetpassword/<guid>,
+              //     /api/v1/auth/reset-password/<guid>
+              //   Tautulli: /newsletter/<id> (8+ hex, so /newsletter/image stays); ?key=
+              //   Any host: Home Assistant /api/webhook/<id>, /api/hls/<token>; Grafana
+              //     /dashboard/snapshot/<key>, /api/snapshots/<key>,
+              //     /api/snapshots-delete/<deleteKey>, /public-dashboards/<token>,
+              //     /api/public/dashboards/<token>
+              // Shapes come from each app's source at the deployed version; the survey and
+              // the promtail 3.5.1 -dry-run tests are on OP1235, OP1241 and OP1243.
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"}`
+
+                stage.replace {
+                  expression = `(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)(?:[a-z0-9_.%\[\]-]*(?:token|secret|secret_key|secretkey|access_key|accesskey|private_key|privatekey|password|passwd|pwd|apikey|api_key|api-key|authkey|auth_key|signature|credentials?|sessionid|session_id|ticket|otp|hmac|samlresponse|authorization|sig|sessionkey|session_key|passkey|nzbkey|assertion)(?:%5d|\])?|code|jwt|auth|pass|id_token_hint)(?:=|%3d|%253d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:[?&=;]|\\u0026|%3f|%26|%253f|%2526)key(?:=|%3d|%253d)([a-z0-9_-]{32,})`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?(?:immich\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|s)|kavita\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+opds|api(?:(?:/|%2f|%252f))+koreader)|cigars\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:d|u|invite|api(?:(?:/|%2f|%252f))+photo-drops|api(?:(?:/|%2f|%252f))+photo-uploads)|(?:www\.)?sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:invite)|paperless\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:share|accounts(?:(?:/|%2f|%252f))+confirm-email|accounts(?:(?:/|%2f|%252f))+password(?:(?:/|%2f|%252f))+reset(?:(?:/|%2f|%252f))+key)|audiobookshelf\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:(?:audiobookshelf(?:(?:/|%2f|%252f))+)?share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+share|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?public(?:(?:/|%2f|%252f))+session|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?feed|(?:audiobookshelf(?:(?:/|%2f|%252f))+)?hls)|ai\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+chats(?:(?:/|%2f|%252f))+share)|wiki\.sigoalumni\.org\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:s|share)|(?:overseerr\.haynesnetwork|seerr\.haynesops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:resetpassword|api(?:(?:/|%2f|%252f))+v1(?:(?:/|%2f|%252f))+auth(?:(?:/|%2f|%252f))+reset-password)|[^/"\\\s%]+(?:(?:/|%2f|%252f))+(?:api(?:(?:/|%2f|%252f))+webhook|api(?:(?:/|%2f|%252f))+hls|dashboard(?:(?:/|%2f|%252f))+snapshot|api(?:(?:/|%2f|%252f))+snapshots|api(?:(?:/|%2f|%252f))+snapshots-delete|public-dashboards|api(?:(?:/|%2f|%252f))+public(?:(?:/|%2f|%252f))+dashboards))(?:(?:/|%2f|%252f))+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)(?:[^/@"\\\s]*@)?tautulli[a-z0-9-]*\.haynes(?:network|ops)\.com\.?(?:(?::|%3a|%253a)\d+)?(?:(?:/|%2f|%252f))+(?:newsletter)(?:(?:/|%2f|%252f))+([0-9a-f]{8,})`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*webhook|api/+(?:\./+)*hls|dashboard/+(?:\./+)*snapshot|api/+(?:\./+)*snapshots|api/+(?:\./+)*snapshots-delete|public-dashboards|api/+(?:\./+)*public/+(?:\./+)*dashboards)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:/|%2f|%252f)(?:/|%2f|%252f)((?:[^/@"\\\s%]|%(?:[0135-9a-f][0-9a-f]|2[0-9a-e]|4[1-9a-f]))+)(?:@|%40)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Immich
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"immich\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:share|s)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key|slug)(?:=|%3d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Kavita
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"kavita\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:api/+(?:\./+)*opds|api/+(?:\./+)*koreader)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // cigar-journal
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"cigars\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:d|u|invite|api/+(?:\./+)*photo-drops|api/+(?:\./+)*photo-uploads)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // sigoalumni.org
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"(?:www\\.)?sigoalumni\\.org\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:invite)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Paperless-ngx
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"paperless\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:share|accounts/+(?:\./+)*confirm-email|accounts/+(?:\./+)*password/+(?:\./+)*reset/+(?:\./+)*key)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Audiobookshelf
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"audiobookshelf\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:(?:audiobookshelf/+(?:\./+)*)?share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*share|(?:audiobookshelf/+(?:\./+)*)?public/+(?:\./+)*session|(?:audiobookshelf/+(?:\./+)*)?feed|(?:audiobookshelf/+(?:\./+)*)?hls)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Open WebUI
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"ai\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:s|api/+(?:\./+)*v1/+(?:\./+)*chats/+(?:\./+)*share)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Outline
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"wiki\\.sigoalumni\\.org\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:s|share)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Seerr
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"(?:overseerr\\.haynesnetwork|seerr\\.haynesops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:resetpassword|api/+(?:\./+)*v1/+(?:\./+)*auth/+(?:\./+)*reset-password)/+((?:[^/?#"\\\s]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f])|\\\\|\\"|\\[bfnrt])+)`
+                  replace    = "REDACTED"
+                }
+              }
+
+              // Tautulli
+              stage.match {
+                selector = `{namespace="network", container=~"traefik-external|traefik-internal"} |~ "(?i)\"RequestHost\":\"tautulli[a-z0-9-]*\\.haynes(?:network|ops)\\.com\\.?\""`
+
+                stage.replace {
+                  expression = `(?i)"RequestPath":"/+(?:\./+)*(?:newsletter)/+([0-9a-f]{8,})`
+                  replace    = "REDACTED"
+                }
+
+                stage.replace {
+                  expression = `(?i)(?:[?&;]|\\u0026|%3f|%26)(?:key)(?:=|%3d)((?:[^\\"&\s]|\\\\|\\"|\\[bfnrt]|\\u(?:[1-9a-f][0-9a-f]{3}|0[1-9a-f][0-9a-f]{2}|00[013-9a-f][0-9a-f]|002[0-57-9a-f]))+)`
+                  replace    = "REDACTED"
+                }
+              }
+            }
+
+            // COMPARISON PHASE (OP578), removed by the next change. Promtail still ships every
+            // line, so Alloy's copy must not match any existing selector: one extra label on top of
+            // the normal ones would count each line twice, in the rules that have a threshold
+            // (MamGovernorActuationFailing, McpConnectorAuthRejectionBurst, ...) and on the
+            // sigoalumni dashboard. So every label is renamed: namespace -> alloy_namespace,
+            // app -> alloy_app, and so on. Read the copy with {agent="alloy"}.
+            loki.relabel "compare" {
+              forward_to = [loki.write.loki.receiver]
+
+              rule {
+                action      = "labelmap"
+                regex       = "(.+)"
+                replacement = "alloy_$1"
+              }
+
+              rule {
+                action = "labelkeep"
+                regex  = "alloy_.+"
+              }
+
+              rule {
+                target_label = "agent"
+                replacement  = "alloy"
+              }
+            }
+
+            loki.write "loki" {
+              endpoint {
+                url = "http://loki-headless.observability.svc.cluster.local:3100/loki/api/v1/push"
+              }
+            }
+    persistence:
+      config:
+        type: configMap
+        identifier: config
+        globalMounts:
+          - path: /etc/alloy
+            readOnly: true
+      # Read positions. /run is a tmpfs on Talos, so after a node reboot every file is read
+      # again from its start, as it was with Promtail.
+      # Untyped on purpose: the runtime creates a missing directory.
+      data:
+        type: hostPath
+        hostPath: /run/alloy
+        globalMounts:
+          - path: /run/alloy
+      pods:
+        type: hostPath
+        hostPath: /var/log/pods
+        globalMounts:
+          - path: /var/log/pods
+            readOnly: true
+      # For legacy_positions_file. Goes away together with Promtail.
+      promtail:
+        type: hostPath
+        hostPath: /run/promtail
+        globalMounts:
+          - path: /run/promtail
+            readOnly: true

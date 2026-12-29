@@ -44,7 +44,7 @@ spec:
           object.metadata.?namespace.orValue(request.namespace) == 'rook-ceph' ||
           (object.metadata.?namespace.orValue(request.namespace) == 'ceph-csi' && ['gasha01-rbd-ceph-csi-rbd-nodeplugin', 'gasha01-rbd-ceph-csi-rbd-provisioner'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
           (object.metadata.?namespace.orValue(request.namespace) == 'kube-system' && ['cilium', 'intel-gpu-plugin', 'nvidia-device-plugin', 'inteldeviceplugins', 'node-feature-discovery', 'spegel', 'kube-apiserver-', 'kube-controller-manager-', 'kube-scheduler-'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
-          (object.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'smartctl-exporter', 'blackbox-exporter'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (object.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'alloy', 'smartctl-exporter', 'blackbox-exporter'].exists(p, object.metadata.?name.orValue(request.name).startsWith(p))) ||
           (object.metadata.?namespace.orValue(request.namespace) == 'network' && object.metadata.?name.orValue(request.name).startsWith('multus')) ||
           (object.metadata.?namespace.orValue(request.namespace) == 'home-automation' && object.metadata.?name.orValue(request.name).startsWith('music-assistant')))) ||
         (object.kind in ['Pod', 'Job'] && (object.metadata.?labels[?'app.kubernetes.io/created-by'].orValue('') == 'volsync' ||
@@ -71,7 +71,7 @@ spec:
           oldObject.metadata.?namespace.orValue(request.namespace) == 'rook-ceph' ||
           (oldObject.metadata.?namespace.orValue(request.namespace) == 'ceph-csi' && ['gasha01-rbd-ceph-csi-rbd-nodeplugin', 'gasha01-rbd-ceph-csi-rbd-provisioner'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
           (oldObject.metadata.?namespace.orValue(request.namespace) == 'kube-system' && ['cilium', 'intel-gpu-plugin', 'nvidia-device-plugin', 'inteldeviceplugins', 'node-feature-discovery', 'spegel', 'kube-apiserver-', 'kube-controller-manager-', 'kube-scheduler-'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
-          (oldObject.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'smartctl-exporter', 'blackbox-exporter'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
+          (oldObject.metadata.?namespace.orValue(request.namespace) == 'observability' && ['node-exporter', 'promtail', 'alloy', 'smartctl-exporter', 'blackbox-exporter'].exists(p, oldObject.metadata.?name.orValue(request.name).startsWith(p))) ||
           (oldObject.metadata.?namespace.orValue(request.namespace) == 'network' && oldObject.metadata.?name.orValue(request.name).startsWith('multus')) ||
           (oldObject.metadata.?namespace.orValue(request.namespace) == 'home-automation' && oldObject.metadata.?name.orValue(request.name).startsWith('music-assistant')))) ||
         (oldObject.kind in ['Pod', 'Job'] && (oldObject.metadata.?labels[?'app.kubernetes.io/created-by'].orValue('') == 'volsync' ||

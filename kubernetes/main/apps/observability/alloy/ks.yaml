@@ -1,0 +1,29 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app alloy
+  namespace: observability
+spec:
+  targetNamespace: observability
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  dependsOn:
+    - name: loki
+      namespace: observability
+    # The hostPath volumes need the entry in
+    # kyverno/policies/app/exceptions/pss-baseline.yaml. Both Kustomizations come from the
+    # same source, so Flux waits until the policies are applied at this revision.
+    - name: kyverno-policies
+      namespace: kyverno
+  path: ./kubernetes/main/apps/observability/alloy/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: true
+  interval: 30m
+  timeout: 15m

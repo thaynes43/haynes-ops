@@ -1146,6 +1146,62 @@ spec:
           path: /dev
 ---
 apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: alloy
+  namespace: observability
+  annotations:
+    kyverno-test.haynesops.com/expect: allow
+spec:
+  selector:
+    matchLabels:
+      app: alloy
+  template:
+    metadata:
+      labels:
+        app: alloy
+    spec:
+      containers:
+      - name: app
+        image: docker.io/grafana/alloy:v1.23.0
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+      volumes:
+      - name: pods
+        hostPath:
+          path: /var/log/pods
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: alloy
+  namespace: ai
+  annotations:
+    kyverno-test.haynesops.com/expect: deny
+spec:
+  selector:
+    matchLabels:
+      app: alloy
+  template:
+    metadata:
+      labels:
+        app: alloy
+    spec:
+      containers:
+      - name: app
+        image: docker.io/grafana/alloy:v1.23.0
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+      volumes:
+      - name: pods
+        hostPath:
+          path: /var/log/pods
+---
+apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: grafana
