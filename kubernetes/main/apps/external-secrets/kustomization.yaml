@@ -8,3 +8,4 @@ resources:
   # Flux-Kustomizations
   - ./external-secrets/ks.yaml
   - ./onepassword-connect/ks.yaml
+  - ./crd-stored-versions/ks.yaml

@@ -1,0 +1,63 @@
+---
+# Version 3 of external-secrets has CRDs with v1 only. The API server refuses them while
+# status.storedVersions still lists v1beta1. v1 has been the storage version for a long time, and
+# every object was written again since 2026-09-23, so only this list is out of date.
+# The patch tests the old value first: on any other value it changes nothing and the Job fails.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: external-secrets-crd-stored-versions
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: external-secrets-crd-stored-versions
+    spec:
+      restartPolicy: Never
+      serviceAccountName: external-secrets-crd-stored-versions
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: patch
+          image: docker.io/alpine/kubectl:1.37.4
+          command:
+            - /bin/sh
+            - -euc
+            - |
+              for kind in externalsecrets clusterexternalsecrets secretstores clustersecretstores; do
+                crd="$kind.external-secrets.io"
+                stored=$(kubectl get crd "$crd" -o jsonpath='{.status.storedVersions}')
+                if [ "$stored" = '["v1"]' ]; then echo "$crd: already v1 only"; continue; fi
+                storage=$(kubectl get crd "$crd" -o jsonpath='{.spec.versions[?(@.storage==true)].name}')
+                if [ "$storage" != v1 ]; then echo "$crd: the storage version is $storage, not v1. Nothing changed."; exit 1; fi
+                kubectl patch crd "$crd" --subresource=status --type=json -p '[{"op":"test","path":"/status/storedVersions","value":["v1beta1","v1"]},{"op":"replace","path":"/status/storedVersions","value":["v1"]}]'
+                echo "$crd: $(kubectl get crd "$crd" -o jsonpath='{.status.storedVersions}')"
+              done
+          env:
+            - name: HOME
+              value: /tmp
+            - name: KUBECACHEDIR
+              value: /tmp/kube-cache
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

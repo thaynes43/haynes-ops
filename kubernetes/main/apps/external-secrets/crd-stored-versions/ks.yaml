@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+# ONE-TIME (OP1551). Remove this folder in the pull request that moves external-secrets to version 3.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: external-secrets-crd-stored-versions
+  namespace: external-secrets
+spec:
+  targetNamespace: external-secrets
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: external-secrets-crd-stored-versions
+  dependsOn:
+    - name: external-secrets
+      namespace: external-secrets
+  interval: 1h
+  retryInterval: 5m
+  timeout: 3m
+  prune: true
+  wait: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  path: ./kubernetes/main/apps/external-secrets/crd-stored-versions/app
