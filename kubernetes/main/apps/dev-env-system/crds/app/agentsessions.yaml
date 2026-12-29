@@ -4,7 +4,7 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main 1ae6adaa8ba76ce6506d94abebbfa53ac44ceacc (PR #1391).
+# Source: dev-env main 2a6dd1738036df6738c10b658b17a3ab0ad76be6 (PR #1404).
 # Generated document below this header is byte-identical to that source.
 # Generated document SHA-256 e267552cc5e91d97b5dc3017419fcd201012f4e8f128d9c3c3ab3a429c329307.
 # Optional status fields added since the previous copy; the spec is unchanged:
@@ -13,7 +13,8 @@
 # - dev-env#1370 (OP1492, DESIGN-069) adds status.claudeLoginState. An agent image from
 #   2.120.0 on fills it for Claude; older ones leave it absent.
 # Install this CRD before the operator pin that writes them: an older schema drops
-# them. Keep it on an operator rollback; all of them are optional and replaceable.
+# them. Keep it on an operator rollback: the older operator may leave the stored
+# values or erase them, and all of them are optional and replaceable.
 #
 # The previous copy was from dev-env main e0dfaa21c458680440da03e7fcd8c4a1ada5267b (PR #1360).
 # Generated document SHA-256 73284c3d52af2bc9702ffbb33e16533f7eddaccba82866cc0fe0a852bef04d6a.
