@@ -37,8 +37,8 @@ exclusions and `GpuTestNodeGpuMissing` are gone):
 | Alerts | `observability/nvidia-gpu-exporter/app/prometheusrule.yaml`, `NodeRebooted` in `kube-prometheus-stack/app/prometheusrule.yaml` | talosw04 is left out of `GpuMissing` and excluded from `GpuExporterDown` and `NodeRebooted`, so a card test never pages. `GpuTestNodeGpuMissing` (warning, "null" receiver) shows a lost card in Alertmanager and Grafana. |
 
 What does run there: cilium, spegel, node-exporter and smartctl-exporter (all tolerate
-everything); promtail, the nvidia device plugin and the GPU exporter (each tolerates the test
-taint explicitly; promtail is what gets the test Jobs' logs into Loki); and approved test
+everything); alloy, the nvidia device plugin and the GPU exporter (each tolerates the test
+taint explicitly; alloy is what gets the test Jobs' logs into Loki); and approved test
 Jobs. Muse is the temporary production exception described above. Multus, NFD and the Ceph
 CSI node plugins do not run there, so a pod there cannot mount a Ceph PVC or attach a
 macvlan NIC. Muse uses direct NFS and emptyDir rather than a Ceph PVC.

@@ -27,7 +27,7 @@ spec:
       - "--entryPoints.websecure.transport.respondingTimeouts.writeTimeout=0s"
       - "--entryPoints.websecure.http2.maxConcurrentStreams=1000"
 
-    # HTTP access log -> stdout (JSON) -> promtail -> Loki. EXTERNAL ONLY.
+    # HTTP access log -> stdout (JSON) -> Alloy -> Loki. EXTERNAL ONLY.
     #
     # Why: there was no per-request record anywhere in the external path. The
     # apps behind this controller log no requests, and cloudflared at INFO

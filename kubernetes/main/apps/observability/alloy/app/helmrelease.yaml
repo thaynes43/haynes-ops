@@ -24,7 +24,7 @@ spec:
       alloy:
         type: daemonset
         pod:
-          # The same nodes as Promtail: all of them, the eGPU test node included.
+          # Every node, the eGPU test node included.
           tolerations:
             - key: node-role.kubernetes.io/master
               operator: Exists
@@ -238,10 +238,6 @@ spec:
             loki.source.file "pods" {
               targets    = discovery.relabel.pods.output
               forward_to = [loki.process.pods.receiver]
-
-              // First start on a node only: take over Promtail's read positions, so files that
-              // are already in Loki are not sent again. Ignored once Alloy has its own positions.
-              legacy_positions_file = "/run/promtail/positions.yaml"
 
               file_match {
                 enabled = true
@@ -473,11 +469,4 @@ spec:
         hostPath: /var/log/pods
         globalMounts:
           - path: /var/log/pods
-            readOnly: true
-      # For legacy_positions_file. Goes away together with Promtail.
-      promtail:
-        type: hostPath
-        hostPath: /run/promtail
-        globalMounts:
-          - path: /run/promtail
             readOnly: true
