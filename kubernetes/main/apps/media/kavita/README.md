@@ -1,9 +1,9 @@
 # Kavita — authentication posture & break-glass
 
-Kavita (0.9.0.2) authenticates users via **Authentik OIDC** (Authentik provider pk 110,
+Kavita (0.9.2.0) authenticates users via **Authentik OIDC** (Authentik provider pk 110,
 Authority `https://authentik.haynesnetwork.com/application/o/kavita/`). As of **2026-07-11**
-local password login is disabled for non-admin users (OIDC-only), with an admin break-glass
-that Kavita enforces and cannot be turned off.
+local password login is disabled (OIDC-only). **Since 0.9.2.0 (2026-12-19) this includes admins:**
+the old way in with the `hnetadmin` password is gone. Programs sign in with a key.
 
 ## Where the auth config actually lives (NOT in this repo)
 
@@ -32,14 +32,16 @@ not add a filesystem keys dir; keys are in `kavita.db` on the PVC.
 
 ```
 ProviderName                  = "Log in with Haynesnetwork"   # OIDC button label
-DisablePasswordAuthentication = true                          # OIDC-only for non-admins
+DisablePasswordAuthentication = true                          # OIDC-only for everyone
 AutoLogin                     = false
 Enabled                       = true
 ```
 
 `DisablePasswordAuthentication=true` (a) hides the username/password form on the login page and
-(b) rejects `POST /api/Account/login` for **non-admins**. **Admins are exempt** — this is the
-built-in break-glass and Kavita does not allow disabling it. API-key (OPDS) logins also bypass it.
+(b) rejects a password at `POST /api/Account/login` for **everyone, admins included** (0.9.2.0,
+`AccountController.Login`; up to 0.9.0.2 admins were exempt). Only a sign-in with a key still works:
+`POST /api/Account/login` with `apiKey`, or `POST /api/Plugin/authenticate`. Libretto, the
+epub-convert job and Homepage use the key `KAVITA_API_KEY` of the 1Password item `media-stack`.
 
 ## BREAK-GLASS — recover admin / re-enable password login
 
@@ -50,16 +52,12 @@ secret `kavita-secret` key `KAVITA_ADMIN_PASS` (namespace `media`):
 kubectl get secret -n media kavita-secret -o jsonpath='{.data.KAVITA_ADMIN_PASS}' | base64 -d
 ```
 
-### 1. Preferred — no DB edit, works even if OIDC is completely down
+### 1. First: get Authentik back
 
-Admins are exempt from `DisablePasswordAuthentication`, so you can always password-login:
-
-1. Browse to `https://kavita.haynesnetwork.com/login?forceShowPassword=true&skipAutoLogin=true`
-   (`forceShowPassword=true` reveals the hidden password form; `skipAutoLogin=true` stops the
-   OIDC auto-redirect).
-2. Log in as `hnetadmin` with `KAVITA_ADMIN_PASS`.
-3. To re-enable password login for everyone: Server Settings → OpenID Connect → uncheck
-   **Disable Password Authentication** → Save. Effective on the next request (no restart).
+There is no password way around it any more, so an OIDC problem is best fixed in Authentik
+(namespace `network`). An admin who signs in there can then turn password sign-in on again:
+Server Settings → OpenID Connect → uncheck **Disable Password Authentication** → Save. It applies
+to the next request, without a restart.
 
 ### 2. Last resort — raw SQLite edit of the ServerSetting blob
 
@@ -105,8 +103,9 @@ email claim**. Today `hnetadmin`'s email is `manofoz@gmail.com`, which no Authen
 owner's Authentik identity is `thaynes` / `admin@haynesnetwork.com`. So clicking **Log in with
 Haynesnetwork** as the owner lands in a **separate, non-admin** account, not `hnetadmin`.
 
-This is safe (admin access is preserved via the password break-glass above), but if you want the
-OIDC button to log the owner straight into the admin account, set `hnetadmin`'s Kavita email to the
+That was the state on 2026-07-11 and has not been checked since. While it is so, **nobody can sign in
+as admin in the browser**, because passwords are refused. If you want the OIDC button to log the owner
+straight into the admin account, set `hnetadmin`'s Kavita email to the
 owner's Authentik email so the first OIDC login auto-links:
 
 - Server Settings is not where user email lives — edit it under Users, or on next OIDC login the
