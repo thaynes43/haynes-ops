@@ -1595,9 +1595,9 @@ process.exit(0);
     const SHARED = 'kubernetes/shared/components/common/repos/app-template/ocirepository.yaml', ELSEWHERE = 'kubernetes/main/apps/x/app4001/app/helmrelease.yaml';
     const OLD = 'ed'.repeat(20), NEW = 'de'.repeat(20), OLD_ID = 'renovate-pr:' + 'ab'.repeat(12), VERIFY_JS = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs';
     const commit = (sha, parent, file) => ({ sha, parents: [{ sha: parent }], commit: { message: 'chore: update (#4002)', author: { date: '2026-11-02T06:55:00Z' }, committer: { date: '2026-11-02T06:55:00Z' } }, files: [{ filename: file, status: 'modified' }] });
-    const earlier = (w, file) => {
+    const earlier = (w, file, actor = { kind: 'renovate', login: 'renovate[bot]' }) => {
       w.historySeed.items[OLD_ID] = { name: 'ghcr.io/example/app4001', from: '1.0.0', to: '1.1.0', type: 'minor', pr: 4001 };
-      w.historySeed.events.push(History.makeEvent({ item_id: OLD_ID, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T06:50:00.000Z', actor: { kind: 'renovate', login: 'renovate[bot]' }, recorded_by: 'lane', attempt: 1,
+      w.historySeed.events.push(History.makeEvent({ item_id: OLD_ID, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T06:50:00.000Z', actor, recorded_by: 'lane', attempt: 1,
         carrier: { repo: M.REPO, pr: 4001 }, evidence: { merge_commit: OLD } }));
       w.commitFiles[OLD] = commit(OLD, K8S0.sha, file);
       w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
@@ -1699,6 +1699,47 @@ process.exit(0);
       ok(/done$/.test(good), `OP556: with the night ${name}, a merge already made is still verified`, good);
       const bad = await nights(await tick(pilotWorld(), ON), value, true);
       ok(/failed.*revert begun$/.test(bad), `OP556: with the night ${name}, a failed merge is still recorded and its revert begins`, bad);
+    }
+
+    // a failed merge that the lane did not make (2026-12-30: app-template, merged by a session) is
+    // a practice verdict. The lane owes nothing for it, even when the verdict names it as the
+    // cause: no revert, no claim, and the pilot goes on. If the pilot fails too, only it is reverted
+    const HAND = { kind: 'hand', login: 'haynes-dev-bot[bot]' };
+    const besideFailed = (w, attributed) => { // a Kustomization of #4001's target stays in Flux's retry loop
+      const items = kind => w.k8s[`${kind}.toolkit.fluxcd.io`].items, rev = items('gitrepositories.source')[0].status.artifact.revision;
+      items('kustomizations.kustomize').find(k => k.metadata.name === 'dev-env-h7-metadata-audit').status = { lastAppliedRevision: `main@sha1:${'7'.repeat(40)}`, lastAttemptedRevision: rev,
+        conditions: [{ type: 'Reconciling', status: 'True', reason: 'ProgressingWithRetry' }, { type: 'Ready', status: 'False', reason: 'HealthCheckFailed' }] };
+      w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
+      // main since #4001: another change to the same chart when the cause is unclear, then Flux's source
+      const since = [...(attributed ? [] : [[NEW, SHARED]]), [K8S0.sha, ELSEWHERE], ...(rev.endsWith(LANDED) ? [[LANDED, PILOT_PATH]] : [])].map(([sha, file], i, all) => ({ ...commit(sha, i ? all[i - 1][0] : OLD, file), author: { login: 'someone' } }));
+      for (const c of [commit(OLD, '8'.repeat(40), SHARED), ...since]) w.commitFiles[c.sha] ??= c;
+      w.compares = { [OLD]: { status: 'ahead', ahead_by: since.length, behind_by: 0, total_commits: since.length, commits: since } };
+      return w;
+    };
+    const foreignNight = async (attributed, crash) => {
+      const runs = []; let last = null, verify = null;
+      for (const minutes of [-15, 0, 15, 30]) {
+        const at = new Date(T(NOW) + minutes * 60e3).toISOString(), w = besideFailed(minutes > 0 ? landed(minutes, crash).w : earlier(fresh(at), SHARED, HAND), attributed);
+        if (last) { w.lock = last.lock; w.historySeed = docNow(); }
+        if (verify) w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data.verify = verify;
+        last = await tick(w, { ...ON, FAKE_NOW: at });
+        verify = verifyOf(last) ?? verify;
+        const rec = Object.values(JSON.parse(verify).items).find(x => x.pr === 4001), item = History.replay(docNow()).items.get(OLD_ID).item;
+        runs.push({ merges: last.merges.map(c => c.argv[2]).join(), verdict: `${rec.verdict}${rec.final ? ' final' : ''}`, cause: rec.attribution ?? null, practice: rec.practice, item: item.state, anchor: item.rollback ?? null,
+          events: docNow().events.filter(e => e.item_id === OLD_ID).map(e => e.type).join(), claims: (last.summary.claims || []).filter(c => c.pr === 4001).map(c => `${c.live}/${c.wrote}`).join(),
+          pilot: stateNow(), revert: last.summary.revert ? `${last.summary.revert.pr} ${last.summary.revert.outcome}` : null, owed: (last.summary.owed_work?.outstanding || []).map(o => o.pr).join(),
+          written: last.ghWrites.map(c => `${c.argv[3]} ${/\/(git|pulls)\b/.test(c.argv[3]) ? c.stdin : ''}`).filter(x => /4001|\/git\/|\/pulls\b/.test(x)).map(x => x.slice(0, 120)) });
+      }
+      return runs;
+    };
+    for (const attributed of [false, true]) for (const crash of [false, true]) {
+      const runs = await foreignNight(attributed, crash), [first, second, third, fourth] = runs, cause = attributed ? 'own-regression' : 'cannot-tell-which-change';
+      const name = `OP556: a failed merge by someone else (${cause}), the pilot ${crash ? 'fails' : 'is good'}`, seen = JSON.stringify(runs);
+      ok(!/ final/.test(first.verdict) && first.merges === '' && second.verdict === 'failed final' && second.cause === cause && second.practice === true && second.merges === String(PILOT_PR) && second.revert === null && second.claims === 'false/false',
+        `${name}: it holds the pilot until its verdict is final, and the pilot merges in that run`, seen);
+      ok(runs.every(r => r.item === 'merged_unverified' && r.anchor === null && r.events === 'merged' && !/4001/.test(`${r.revert} ${r.owed}`) && !r.written.some(x => /4001/.test(x))), `${name}: the lane owes and writes nothing for it`, seen);
+      ok(crash ? third.pilot === 'failed' && third.revert === `${PILOT_PR} revert owed, recording the failed verification first` && fourth.owed === String(PILOT_PR) && fourth.revert.startsWith(`${PILOT_PR} `) && !/multiple/.test(fourth.revert) && fourth.written.some(x => /\/git\/trees /.test(x))
+        : fourth.pilot === 'done' && runs.every(r => r.revert === null && r.written.length === 0), `${name}: ${crash ? 'only the pilot is reverted' : 'no revert at all'}`, seen);
     }
 
     // a late failure. The pilot's earlier end is asked again right before the call, after the
