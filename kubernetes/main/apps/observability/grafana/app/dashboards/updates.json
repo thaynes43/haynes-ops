@@ -111,7 +111,7 @@
       "id": 2,
       "type": "stat",
       "title": "Night lane",
-      "description": "When the night lane last ran, and whether it may merge. It runs from 01:00 to 05:45 New York time, so by day up to 19 hours is normal. Over 25 hours is red: a whole night is missing. Paused: it still runs, but takes up nothing new, so the numbers about haynes-ops stay as they were when the pause began.\n\nCovers: the age of every number here about haynes-ops.\n\nNot covered: UniFi, certificates and logins. Those are live.",
+      "description": "When the night lane last ran, and whether it may merge. It runs from 01:00 to 05:45 New York time, so by day up to 19 hours is normal. Over 25 hours is red: a whole night is missing. Paused: it still runs, but takes up nothing new, so the numbers about haynes-ops stay as they were when the pause began.\n\nPaused since: the day this page last saw the lane without a pause. The lane notices a pause on its next run, so this can be a day after someone set it. This page looks back 90 days, and its record of pauses starts on 2026-12-29. Paused before: the pause is older than that record, and nobody can see here by how much.\n\nCovers: the age of every number here about haynes-ops.\n\nNot covered: UniFi, certificates and logins. Those are live. Who paused the lane, and why.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -199,6 +199,30 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Paused since"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:D MMM"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Paused before"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "time:D MMM"
+              }
+            ]
           }
         ]
       },
@@ -219,7 +243,7 @@
         "showPercentChange": false,
         "text": {
           "titleSize": 14,
-          "valueSize": 34
+          "valueSize": 28
         }
       },
       "targets": [
@@ -242,6 +266,28 @@
           "expr": "(max(upgrade_lane_paused) == 1) + 1 or max(upgrade_lane_live)",
           "refId": "B",
           "legendFormat": "Mode",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "1000 * max_over_time(timestamp(max(upgrade_lane_paused) == 0)[90d:15m]) and on () (max(upgrade_lane_paused) == 1)",
+          "refId": "C",
+          "legendFormat": "Paused since",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "1000 * min_over_time(timestamp(max(upgrade_lane_paused))[90d:15m]) and on () (max(upgrade_lane_paused) == 1) and on () (min_over_time(max(upgrade_lane_paused)[90d:15m]) == 1)",
+          "refId": "D",
+          "legendFormat": "Paused before",
           "instant": true,
           "range": false
         }

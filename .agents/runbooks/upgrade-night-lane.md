@@ -2833,8 +2833,12 @@ for the effect of pause and suspension on owed rollback and recovery.
 
   The Grafana page Updates then shows "Paused" as the mode of the panel "Night lane"
   (`upgrade_lane_paused` of the `upgrade-exporter`, OP1558), from the first paused tick to
-  the first tick after the pause. The numbers about haynes-ops stay as they were when the
-  pause began. The warning `UpgradeDataStale` leaves `upgrade-ledger` out for that time. It
+  the first tick after the pause. Beside it stands "Paused since": the last time Prometheus
+  saw the lane without a pause (OP1575). A pause set by day shows the next night's first
+  tick, not the minute of the patch. The page looks back 90 days, and the series starts on
+  2026-12-29. For a longer pause it says "Paused before" and the first day it knows.
+  It is display only: no alert and no reminder. The numbers about haynes-ops stay as they
+  were when the pause began. The warning `UpgradeDataStale` leaves `upgrade-ledger` out for that time. It
   still fires for `upgrade-lane-state`: a paused lane runs.
 
 - **PR writes only** (story 549): a `halt` in `data.retry_ledger` stops every PR record
@@ -2972,7 +2976,8 @@ step's reads saw it on 2026-11-11. It and `lane-night-dryrun-selftest.mjs` read
 Since step 2 these run in CI as `Upgrade Agent Selftests` on pull requests and pushes to
 main that touch the shepherd app (`kubernetes/main/apps/upgrade-agent/shepherd/app/**`),
 the two shared shell sources the selftests execute (`coordination-lib.sh`,
-`respond.sh`), `scripts/upgrade-agent/**`, any workflow file (for the drift test) or
+`respond.sh`), `scripts/upgrade-agent/**`, the `upgrade-exporter`, the dashboard
+`updates.json` and their tests (OP1575), any workflow file (for the drift test) or
 `.renovate/**`. The workflow runs, one at a time:
 
 - the lane selftests above (classifier, dry-run tick, merge step, record format), plus `node --check` and `jq .` on the shipped files;
@@ -2982,7 +2987,9 @@ the two shared shell sources the selftests execute (`coordination-lib.sh`,
   `gate-morning` and `orphan-count` (story 554) (`scripts/upgrade-agent/*-selftest.sh`);
 - the delivery helper's offline suite:
   `python3 -I -B scripts/upgrade-agent/test_deliver_reviewed_pr.py -v`;
-- the fleet report's offline suite (OP625): `scripts/upgrade-agent/test_fleet_report.py`.
+- the fleet report's offline suite (OP625): `scripts/upgrade-agent/test_fleet_report.py`;
+- the exporter, its alerts and every query of the page "Updates" (OP1575):
+  `scripts/tests/upgrade-exporter/run.py`, with a promtool pinned by version and sha256.
 
 `Upgrade Agent Selftests - Success` passes when every job passed or was skipped. It is
 **not** a required check; branch protection is the owner's. The workflow's own entry in
