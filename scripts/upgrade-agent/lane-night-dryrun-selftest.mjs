@@ -1872,7 +1872,7 @@ process.exit(0);
         token: null, write: false, liveClasses: [], verifier: { completed: true }, factsByPr: new Map([[PILOT_PR, { checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })) }]]),
         holdRules: [], getJson: async (url, timeoutMs = 15e3) => read(url, timeoutMs), prom: 'http://prometheus.invalid', spent: () => at,
         rereadPause: ms => { seen.push({ what: 'pause', limit: ms, bounded: at + ms < N.SHADOW_LIMITS.budget_ms }); at += ms; }, ...o });
-      return { ...out.prs[0], tick: out.lane.tick, unchecked: out.lane.unchecked, seen, at };
+      return { ...out.prs.find(x => x.pr === PILOT_PR), tick: out.lane.tick, unchecked: out.lane.unchecked, seen, at };
     };
     const quick = await shadowWith(() => 100);
     ok(quick.qualifies && quick.tick.length === 0 && quick.seen.map(x => x.what).join() === answers.map(([name]) => name).join() && quick.seen.every(x => x.bounded),
@@ -1884,6 +1884,11 @@ process.exit(0);
     }
     const pinHeld = await shadowWith(() => 100, { holdRules: [{ matchPackageNames: [IMAGE], allowedVersions: '<1.2.4', description: 'fixture hold' }] });
     ok(!pinHeld.qualifies && pinHeld.first_blocker === 'the pinned image tag is held: 1.2.4 is outside <1.2.4', 'OP1544: a hold on the pinned tag refuses the PR (the classifier may see only a digest)', JSON.stringify(pinHeld));
+    // the settle gate is asked again, for this PR's own target, on facts read now
+    const second = await shadowWith(() => 100, { lanes: [{ ...rec, pr: 60001, gates: { blockers: ['settle gate: held'] } }, rec] });
+    ok(second.qualifies, 'OP1544: a PR that is not first in the order is judged on its own target at the settle gate', JSON.stringify(second));
+    const moving = await shadowWith(() => 100, { answer: { Kustomizations: () => ({ items: ks.items.map(k => (k.metadata.name === 'leaf' ? { ...k, metadata: { ...k.metadata, generation: 9 } } : k)) }) } });
+    ok(!moving.qualifies && /^settle gate: F2 .*fixture\/leaf/.test(moving.first_blocker || ''), 'OP1544: a target that began to change since the tick\'s gates is refused at the settle gate, as in live', JSON.stringify(moving));
     // GitHub has not computed the mergeability yet: the shadow waits as live does, when it fits
     const pending = { 'the PR': n => (n < 3 ? { ...answers.find(([name]) => name === 'the PR')[2], mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' } : undefined) };
     const waited = await shadowWith(() => 100, { answer: pending });
