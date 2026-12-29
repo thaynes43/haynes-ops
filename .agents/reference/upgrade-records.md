@@ -15,8 +15,10 @@ connects them, and how today's lane record maps onto an item.
 events, to the history ConfigMap `upgrade-agent/upgrade-ledger` (`upgrade-history.mjs`; the
 runbook's section "The history of every attempt (story 593)" says what a tick writes). The lane's merge step (story 752) exists and runs
 in dry-run; [Merge-step verdicts and the change lock](#merge-step-verdicts-and-the-change-lock)
-says which of its verdicts become events. Metrics, counting rules and the dashboard pane
-belong to piece 2 (story 591 and question Q-547-07) and are not defined here. Tracker:
+says which of its verdicts become events. The Grafana page "Updates" shows both ConfigMaps
+as numbers (story 594). How they are counted is in its reader,
+`kubernetes/main/apps/observability/upgrade-exporter/app/resources/exporter.py`: a change of
+this format needs a change there too. Run `scripts/tests/upgrade-exporter/run.py`. Tracker:
 [story 592](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/592).
 
 ## Files
