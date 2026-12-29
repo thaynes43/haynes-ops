@@ -4,7 +4,7 @@ defaults:
   badge:
     size: 12
 
-# colorScale returns the first color whose limit is above the value, so 36.0 keeps 35.9 green.
+# colorScale returns the first color whose limit is above the value: 35.9 is green, 36.0 is orange.
 badges:
   - id: talos_version
     query: node_os_info{name="Talos"}
