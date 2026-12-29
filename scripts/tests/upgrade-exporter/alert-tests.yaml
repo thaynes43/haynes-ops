@@ -44,6 +44,41 @@ tests:
             exp_annotations:
               summary: The Updates page in Grafana shows data that is over 25 hours old.
 
+  - name: A paused lane runs each night and leaves the ledger as it is. After the pause it counts again.
+    interval: 5m
+    input_series:
+      - series: upgrade_lane_paused{pod="a"}
+        values: 1x500 0x100
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-lane-state",pod="a"}
+        values: 0x230 69300x250 138600x118
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-ledger",pod="a"}
+        values: 0x600
+    alert_rule_test:
+      - { eval_time: 40h, alertname: UpgradeDataStale }
+      - eval_time: 42h30m
+        alertname: UpgradeDataStale
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host, configmap: upgrade-ledger }
+            exp_annotations:
+              summary: The Updates page in Grafana shows data that is over 25 hours old.
+
+  - name: A paused lane that stopped running is a fault all the same.
+    interval: 5m
+    input_series:
+      - series: upgrade_lane_paused{pod="a"}
+        values: 1x400
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-lane-state",pod="a"}
+        values: 0x400
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-ledger",pod="a"}
+        values: 0x400
+    alert_rule_test:
+      - eval_time: 26h
+        alertname: UpgradeDataStale
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host, configmap: upgrade-lane-state }
+            exp_annotations:
+              summary: The Updates page in Grafana shows data that is over 25 hours old.
+
   - name: One ConfigMap cannot be read. A short fault says nothing.
     interval: 5m
     input_series:

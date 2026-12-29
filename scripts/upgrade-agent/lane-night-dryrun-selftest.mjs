@@ -549,6 +549,16 @@ ok(threw, 'runReadOnly throws before running a refused command');
     ok(got.length <= 160 && got.endsWith('...') && ms < 1000, `OP1544: ${name} (200 KB) is cut before it is scrubbed, so it costs no time`, `${ms} ms ${got.slice(0, 40)}`);
   }
   for (const at of [600, 630, 639, 640]) ok(!N.scrubEvidence(`${'a '.repeat(at / 2)}ghs_${'b'.repeat(36)} ${'c '.repeat(300)}`, 2000).includes('ghs_'), `OP1544: a token that the first cut goes through at ${at} is dropped, not left as a piece`);
+  // OP1558: the shape GitHub gives App tokens since 2026: ghs_<app id>_<JSON web token>. All parts fake.
+  {
+    const [header, claims, signature] = [`eyJ${'FAKEHEAD'.repeat(4)}`, `eyJ${'FAKE_BODY-'.repeat(20)}`, 'FAKE-SIG_'.repeat(8)], token = `ghs_1234567_${header}.${claims}.${signature}`;
+    for (const [name, text] of [['whole', token], ['cut in its claims', token.slice(0, 80)], ['cut before its first dot', token.slice(0, 30)]]) {
+      const got = N.scrubEvidence(`before ${text} after`);
+      ok(got === 'before [redacted] after', `OP1558: the scrub removes a GitHub App token of the 2026 shape, ${name}`, got);
+      ok(!/ghs_|eyJ|FAKE/.test(N.tickEvidence({ mode: 'dryrun', why_none: `x ${text}`, pilot: { blockers: [text] } })), `OP1558: so the evidence line carries no part of it, ${name}`);
+    }
+    for (const at of [500, 600, 630, 639, 640]) ok(!/ghs_|eyJ|FAKE/.test(N.scrubEvidence(`${'a '.repeat(at / 2)}${token} ${'c '.repeat(300)}`, 2000)), `OP1558: and one that the first cut goes through at ${at} leaves no piece`);
+  }
   for (const text of [`ghcr.io/fixture/leaf:1.2.3@sha256:${'2'.repeat(64)} to 1.2.4@sha256:${'3'.repeat(20)}`, `main@sha1:${'9'.repeat(40)} is behind`, 'npm:@scope/pkg@1.2.3 at 07:00:00, Class::method, a :: b',
     'the change lock is held by upgrade-night/other/1 (taken: merge step: #1) until 2026-11-02T07:05:00Z', 'the token cannot merge: minted with checks:read', 'chain external-secrets/onepassword: 77777777 fix(container): a change', 'the change is not one tag and digest pin'])
     ok(N.scrubEvidence(text) === text, `OP1544: the scrub keeps the lane's own words: ${text}`, N.scrubEvidence(text));
@@ -1687,6 +1697,23 @@ process.exit(0);
     const thrown = await variant('a check that throws (a malformed commit read)', w => { w.commitFiles[PILOT_HEAD] = { sha: PILOT_HEAD, parents: [{ sha: K8S0.sha }], files: [null] }; }, /^the shadow check failed: /);
     ok(thrown.evidence[0]?.state === 'written' && thrown.evidence[0].exit === 0 && JSON.stringify(writeShape(thrown)) === JSON.stringify(writeShape(q)) && thrown.summary.would_merge_broad?.pr === PILOT_PR,
       'OP1544: a shadow that throws inside never fails the tick: the same writes, exit 0, the broad comparison unchanged', JSON.stringify(thrown.evidence));
+    // OP1558: a PR the lane sees for the first time is not in the history until this tick has
+    // written it, so live cannot reserve the slot for it before the next tick
+    {
+      const unseen = () => { const w = pilotWorld(); w.historySeed.items = {}; w.historySeed.events = []; return w; };
+      const why = 'ordinary upgrade held: the exact proposed change has no ready history item';
+      const now = () => History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc;
+      const d = await variant('a PR that has no history item yet', w => { Object.assign(w, unseen()); }, /^ordinary upgrade held: the exact proposed change has no ready history item$/), written = now();
+      ok(d.summary.why_none === 'no lane-A PR passes the live rule (see pilot_shadow)' && d.evidence[0]?.would_merge === null && d.summary.history?.write === 'written', 'OP1558: the state and the evidence line name no PR, and that tick writes the item', JSON.stringify({ why: d.summary.why_none, h: d.summary.history?.write }));
+      const l = await tick(unseen(), PILOT_LIVE), said = [...(l.summary.merge_step?.pr_refusals || []), ...(l.summary.merge_step?.lane_refusals || [])];
+      ok(l.merges.length === 0 && said.includes(why), 'OP1558: live refuses the same tick in the same words, and merges nothing', JSON.stringify({ m: l.merges.length, said, step: l.summary.merge_step?.verdict }));
+      const next = { ...pilotWorld(), historySeed: written };
+      const d2 = await tick(next, DRY), l2 = await tick(next, PILOT_LIVE);
+      ok(sh(d2).qualifies === true && d2.summary.would_merge?.pr === PILOT_PR && l2.merges.length === 1, 'OP1558: on the next tick both take it', JSON.stringify({ s: sh(d2), why: d2.summary.why_none, m: l2.merges.length }));
+      const moved = pilotWorld(), [id] = Object.keys(moved.historySeed.items); moved.historySeed.items[id].type = 'minor';
+      const d3 = await tick(moved, DRY), l3 = await tick(moved, PILOT_LIVE);
+      ok(sh(d3).first_blocker === why && d3.summary.would_merge === null && l3.merges.length === 0, 'OP1558: an item that does not describe exactly this change is not ready, in dry run and live', JSON.stringify({ s: sh(d3), m: l3.merges.length }));
+    }
     // the lane's conditions: the PR still qualifies, would_merge stays empty and says why
     const lanes = async (name, mutate, extra, want) => {
       const w = pilotWorld(); mutate(w);
@@ -1926,6 +1953,14 @@ process.exit(0);
     const noProofDry = await tick(orphan, { ...DRY, FAKE_NOW: later(afterLease) });
     ok(noProofDry.summary.would_merge === null && noProofDry.summary.why_none === noProof.summary.change_lock.why && noProofDry.lockWrites.length === 0 && noProofDry.summary.pilot_shadow?.[0]?.qualifies === true,
       'OP1544: a dry run holds the tick for that lock in live\'s words, and leaves it alone', JSON.stringify({ why: noProofDry.summary.why_none, s: noProofDry.summary.pilot_shadow }));
+    // OP1558: a local run takes no lock, so it never asked what that expired lock did
+    const said = r => ({ would: r.evidence[0]?.would_merge, why: r.evidence[0]?.why_none, lane: r.evidence[0]?.pilot_shadow?.first_lane_blocker, writes: r.writes.length, exit: r.status });
+    const unproved = 'the expired live change lock still needs a proved outcome from history';
+    const refusedLocally = r => { const s = said(r); return s.exit === 0 && s.writes === 0 && s.would === null && s.why === unproved && s.lane === unproved && /would merge this tick \(live rule\): none/.test(r.stdout); };
+    const noProofLocal = await tick(orphan, { ...DRY, FAKE_NOW: later(afterLease) }, []);
+    ok(refusedLocally(noProofLocal), 'OP1558: a local run (no --write-state) refuses that expired lock too, in live\'s words', JSON.stringify({ ...said(noProofLocal), out: noProofLocal.stdout.split('\n').filter(l => /would merge/.test(l)) }));
+    const taken = await tick(retryWorld, { ...DRY, FAKE_NOW: later(afterLease) }, []);
+    ok(said(taken).would === PILOT_PR && said(taken).lane === null, 'OP1558: an expired lock that never came to a merge needs no proof: a local run still names the PR', JSON.stringify(said(taken)));
     const retry = await tick(retryWorld, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
     ok(retry.merges.length === 1 && retry.summary.change_lock.took_over_phase === 'taken' && historyNow().meta.pilot?.state === 'merged',
       'OP1245 the expired pre-call lease can be taken over because no slot was reserved and no merge could have started');
@@ -1966,11 +2001,15 @@ process.exit(0);
     const nextDry = await tick({ ...priorWorld, historySeed: provedDoc }, DRY);
     ok(nextDry.summary.would_merge?.pr === PILOT_PR && nextDry.lockWrites.length === 0 && nextDry.summary.change_lock.outcome === 'not-taken' && nextDry.summary.pilot_shadow_lane.tick.length === 0,
       'OP1544: a dry run leaves that lock alone too, and says that live would merge: history has the proof', JSON.stringify({ w: nextDry.summary.would_merge, why: nextDry.summary.why_none, lane: nextDry.summary.pilot_shadow_lane }));
+    const provedLocal = await tick({ ...priorWorld, historySeed: provedDoc }, DRY, []);
+    ok(said(provedLocal).would === PILOT_PR && said(provedLocal).lane === null && provedLocal.writes.length === 0, 'OP1558: and names the PR when history has the proof', JSON.stringify(said(provedLocal)));
     const mismatched = structuredClone(priorWorld);
     mismatched.lock.data.pilot_reservation_at = older(priorSlot.at);
     const unmatched = await tick({ ...mismatched, historySeed: provedDoc }, PILOT_LIVE);
     ok(unmatched.merges.length === 0 && unmatched.lockWrites.length === 0 && /needs a proved outcome/.test(unmatched.summary.change_lock.why),
       'OP1245 the same PR and SHA on an unrelated reservation cannot release the expired lock');
+    const unknownLocal = await tick({ ...mismatched, historySeed: provedDoc }, DRY, []);
+    ok(mismatched.lock.data.phase === 'merge-unknown' && refusedLocally(unknownLocal), 'OP1558: a local run refuses an expired lock in phase merge-unknown when history has no proof for it', JSON.stringify(said(unknownLocal)));
   }
 
   // ── the independent review of PR 4827: each guard has a test that fails without it ──
@@ -2037,6 +2076,9 @@ process.exit(0);
     ok(r.status === 0 && /PAUSED/.test(r.stderr) && !r.stderr.includes('tom 2026-11-10') &&
       !JSON.stringify(r.summary).includes('tom 2026-11-10') && r.writes.length === 1 && r.summary.owed_work.paused &&
       r.summary.owed_work.outstanding?.length === 0 && !r.calls.some(c => c.cmd === 'gh'), 'OP754: idle pause publishes a successful heartbeat and no GitHub activity', `exit ${r.status} writes ${r.writes.length} calls ${r.calls.map(c => c.cmd).join(',')}`);
+    // OP1558: scripts/tests/upgrade-exporter/test_exporter.py (paused()) has a copy of this shape
+    ok(r.summary.owed_work.paused === true && !['history', 'error', 'verify'].some(k => k in r.summary) && Object.keys(r.m.data).sort().join() === 'mode,records,summary,table,updated' && r.m.data.updated === r.summary.at,
+      'OP1558: the idle paused state has the shape the upgrade-exporter reads as a pause: owed_work.paused, no history', JSON.stringify({ s: Object.keys(r.summary), d: Object.keys(r.m.data) }));
     w.k8s.configmaps.items.at(-1).data.pause = false;
     const malformed = await tick(w, { UPGRADE_NIGHT_MODE: 'live' });
     ok(malformed.status === 1 && malformed.writes.length === 0 && !malformed.calls.some(c => c.cmd === 'gh'), 'OP754: malformed pause control fails closed', malformed.stderr);

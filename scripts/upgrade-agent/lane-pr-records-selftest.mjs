@@ -111,6 +111,12 @@ const baseRec = (o = {}) => ({ schema: 'haynes.upgrade-lane/v1', pr: 4757, head:
     ok(M.publishProblems(p, M.renderRecord(p, cfg), cfg).some(x => x.includes(what)), `publish: refuses a record carrying ${what}`);
   }
   ok(M.publishProblems(M.projectRecord(baseRec({ reason: 'unreadable: the token permissions (/creds/gh_token_permissions)' }), cfg), body, cfg).length === 0, 'publish: the words token and permissions alone are not refused');
+  // OP1558: the shape GitHub gives App tokens since 2026: ghs_<app id>_<JSON web token>. All parts fake.
+  for (const [name, s] of [['whole', `ghs_1234567_eyJ${'FAKE'.repeat(8)}.eyJ${'FAKE_BODY-'.repeat(9)}.${'FAKE-SIG_'.repeat(8)}`], ['cut before its first dot', 'ghs_1234567_eyJFAKE']]) {
+    const p = M.projectRecord(baseRec({ reason: `read failed: ${s}` }), cfg);
+    ok(M.publishProblems(p, M.renderRecord(p, cfg), cfg).some(x => x.includes('a GitHub token')) && M.secretShape(`x ${s} y`) === 'a GitHub token', `OP1558 publish: refuses a record carrying a GitHub App token of the 2026 shape, ${name}`);
+  }
+  ok(M.secretShape('the ghs_ prefix, ghs_1234567 and enough_eyJ names') === null, 'OP1558 publish: the prefix or a short name alone is not a token');
   // F3: the cluster's network is not public; repository names are
   for (const [what, s] of [['a private network address', 'dial tcp 10.96.0.10:53: i/o timeout'], ['a private network address', 'lookup api.github.com on 192.168.1.1:53'], ['a private network address', 'from 172.20.3.4'],
     ['a private network address', 'pod 100.64.12.7'], ['a private network address', 'listen fd00:10:96::a'], ['an in-cluster name', 'kube-prometheus-stack-prometheus.observability.svc:9090'], ['an in-cluster name', 'kube-dns.kube-system.svc.cluster.local']]) {

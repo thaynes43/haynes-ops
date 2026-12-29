@@ -46,7 +46,8 @@ spec:
         # run of one night to the first of the next is 19 h 15 min (19.2 h at most in the 30
         # days to 2026-12-28), so by day this data is always hours old. From last run to last
         # run is 24 h, plus 10 minutes for a run to finish. Over 25 hours means that a whole
-        # night brought nothing.
+        # night brought nothing. A paused lane leaves the ledger as it is, so the ledger does
+        # not count then (OP1558). The lane state does: a paused lane still runs.
         - alert: UpgradeDataStale
           annotations:
             summary: The Updates page in Grafana shows data that is over 25 hours old.
@@ -56,7 +57,10 @@ spec:
               CronJob upgrade-shepherd-upgrade-night in namespace upgrade-agent is not
               suspended, then the log of its last Job. For upgrade-ledger, look there for
               "HISTORY NOT WRITTEN".
-          expr: time() - max by (configmap) (upgrade_source_data_timestamp_seconds) > 25 * 3600
+          expr: >-
+            time() - max by (configmap) (upgrade_source_data_timestamp_seconds) > 25 * 3600
+            unless on (configmap)
+            label_replace(max(upgrade_lane_paused) == 1, "configmap", "upgrade-ledger", "", "")
           for: 15m
           labels:
             severity: warning

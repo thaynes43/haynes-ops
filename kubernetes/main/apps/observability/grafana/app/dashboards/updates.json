@@ -111,7 +111,7 @@
       "id": 2,
       "type": "stat",
       "title": "Night lane",
-      "description": "When the night lane last ran, and whether it may merge. It runs from 01:00 to 05:45 New York time, so by day up to 19 hours is normal. Over 25 hours is red: a whole night is missing.\n\nCovers: the age of every number here about haynes-ops.\n\nNot covered: UniFi, certificates and logins. Those are live.",
+      "description": "When the night lane last ran, and whether it may merge. It runs from 01:00 to 05:45 New York time, so by day up to 19 hours is normal. Over 25 hours is red: a whole night is missing. Paused: it still runs, but takes up nothing new, so the numbers about haynes-ops stay as they were when the pause began.\n\nCovers: the age of every number here about haynes-ops.\n\nNot covered: UniFi, certificates and logins. Those are live.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -189,6 +189,10 @@
                       "1": {
                         "text": "Live",
                         "index": 1
+                      },
+                      "2": {
+                        "text": "Paused",
+                        "index": 2
                       }
                     }
                   }
@@ -235,7 +239,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(upgrade_lane_live)",
+          "expr": "(max(upgrade_lane_paused) == 1) + 1 or max(upgrade_lane_live)",
           "refId": "B",
           "legendFormat": "Mode",
           "instant": true,

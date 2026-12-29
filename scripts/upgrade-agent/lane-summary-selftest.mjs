@@ -755,6 +755,18 @@ section('OP1544. the pilot shadow in the morning facts (dry-run)');
   ok(u?.qualifies === false && u.qualified_at === new Date(LAST).toISOString() && u.qualified_head === H1 && u.head === H2 && u.ticks === 2 && g.find(x => x.pr === 5326)?.ticks === 1 && g.length === 3,
     'a later tick of the same night keeps when a PR last qualified, adds new PRs and keeps PRs that left', JSON.stringify(g));
   ok(g[0].at === new Date(later).toISOString() && g.at(-1).pr === 5326, 'the most recently seen come first');
+  // OP1558: the PRs take turns for the runtime check, so a tick that did not get to one keeps its last answer
+  const turn = (prev, at, prs) => S.composeMorning({ now: at, mode: 'dryrun', rules, prevText: JSON.stringify(prev.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [], pilotShadow: { prs, error: null } });
+  const wait = 'not checked: at most 5 PRs get the runtime check per tick';
+  const c = turn(b, later + 15 * 60e3, [{ pr: 5449, head: H2, qualifies: false, first_blocker: wait }, { pr: 5530, head: H2, qualifies: false, first_blocker: wait }, { pr: 5600, head: H1, qualifies: false, first_blocker: wait }]);
+  const [kept, moved, fresh] = [5449, 5530, 5600].map(pr => c.morning.facts.pilot_shadow.find(x => x.pr === pr));
+  ok(kept.first_blocker === 'settle gate: F2 the target has not applied the source revision' && kept.at === new Date(later).toISOString() && kept.ticks === 3 && kept.qualified_head === H1,
+    'OP1558: a tick that did not check a PR keeps its last real answer for the same head, with the time of that answer', JSON.stringify(kept));
+  ok(moved.first_blocker === wait && moved.head === H2 && fresh.first_blocker === wait, 'OP1558: but not for another head, and a PR without an answer reads as not checked', JSON.stringify([moved, fresh]));
+  const d = turn(c, later + 30 * 60e3, [{ pr: 5600, head: H1, qualifies: true, first_blocker: null }]).morning.facts.pilot_shadow.find(x => x.pr === 5600);
+  ok(d.qualifies === true && d.first_blocker === null && d.ticks === 2, 'OP1558: the next real answer replaces it', JSON.stringify(d));
+  const jwt = compose({ pilotShadow: { prs: [{ pr: 5601, head: H1, qualifies: false, first_blocker: `x ghs_1234567_eyJ${'FAKE'.repeat(8)}.eyJ${'FAKE_'.repeat(8)}.${'FAKE-'.repeat(8)} y` }], error: null } }).morning.facts.pilot_shadow[0];
+  ok(jwt.first_blocker === 'x [redacted] y', 'OP1558: the summary\'s cleaner removes a GitHub App token of the 2026 shape', jwt.first_blocker);
   const next = S.composeMorning({ now: LAST + 24 * 3600e3, mode: 'dryrun', rules, prevText: JSON.stringify(b.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [],
     pilotShadow: { prs: [], error: null } });
   ok(next.morning.facts.night !== b.morning.facts.night && JSON.stringify(next.morning.facts.pilot_shadow) === '[]', 'a new night starts empty');

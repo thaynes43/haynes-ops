@@ -69,6 +69,7 @@ HELP = {
     "upgrade_items_by_age": "The updates of upgrade_items with a known date, by days since the lane first saw the pull request and by size of the version step.",
     "upgrade_attempts_recent": "Merges in the last 7 or 30 days, by who merged (lane) and what the lane's check of the merge said (result). Not a counter: old entries leave the ledger.",
     "upgrade_lane_live": "1 when the night lane may merge, 0 in dry run.",
+    "upgrade_lane_paused": "1 when the last run found the lane paused (data.pause), else 0. A paused lane runs, but takes up nothing new. No series when the last run failed before it could say.",
     "upgrade_renovate_pending_approval": "Updates that Renovate holds back until someone ticks its dashboard issue. They have no pull request and are not in upgrade_items. No series when unknown.",
     "upgrade_renovate_awaiting_schedule": "Updates that Renovate keeps for its schedule, as the last run of the night saw them. They have no pull request and are not in upgrade_items. No series when unknown.",
     "upgrade_renovate_issue_updated_timestamp_seconds": "When the Renovate dashboard issue behind these two numbers last changed. No series when unknown.",
@@ -109,14 +110,20 @@ def parse_lane_state(data):
     if verify["schema"] != "haynes.upgrade-verify/v1":
         raise ValueError("verify has a schema this exporter does not know")
     # A run that failed still writes "updated". The verifier's stamp is from the last good one.
-    failed = "error" in data
+    # A paused run that could not read the ledger says so in its summary only.
+    failed = "error" in data or "error" in summary
+    paused = (summary.get("owed_work") or {}).get("paused")
+    # A paused run with nothing owed writes a short summary, without "history" (OP1558). It
+    # did not bring the ledger up to date. Without a pause a missing "history" is a new format.
+    idle = paused is True and "history" not in summary
     # Also "morning" from before OP595, which has the first of these three only.
     facts = json.loads(data.get("morning") or "{}").get("facts") or {}
     issue_at = facts.get("renovate_issue_updated_at")
     return {
         "at": stamp(verify["at"] if failed else data["updated"]),
         "live": {"dryrun": 0, "live": 1}[data["mode"]],
-        "ledger_ok": not failed and summary["history"]["write"] in ("written", "not-needed"),
+        "paused": None if paused is None else {False: 0, True: 1}[paused],
+        "ledger_ok": not failed and not idle and summary["history"]["write"] in ("written", "not-needed"),
         "verdicts": {item: verdict.split(" ")[0] for item, verdict in verify["done"].items()},
         "checking": set(verify["items"]),
         "renovate": {
@@ -227,6 +234,8 @@ def metrics(ledger, lane_state, now):
     if lane_state:
         yield "upgrade_source_data_timestamp_seconds", {"configmap": LANE_STATE}, lane_state["at"]
         yield "upgrade_lane_live", {}, lane_state["live"]
+        if lane_state["paused"] is not None:
+            yield "upgrade_lane_paused", {}, lane_state["paused"]
         for name, value in lane_state["renovate"].items():
             if value is not None:
                 yield name, {}, value

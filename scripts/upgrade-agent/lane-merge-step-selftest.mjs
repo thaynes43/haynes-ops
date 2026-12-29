@@ -1205,6 +1205,7 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   const adds = [...assess.matchAll(/\badd\(([A-Za-z.]+)\(/g)].map(m => m[1]);
   ok(JSON.stringify(adds) === JSON.stringify(['strictCheckRefusal', 'pilotControllerRefusal', 'H.pilotHistoryRefusal', 'pilotRecoveryRefusal', 'recoverable']) &&
     ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotVerifierRefusal(', 'pilotWritesRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
+    /const item = pilotItem\(/.test(readFileSync(join(RES, 'upgrade-history.mjs'), 'utf8').split('export function reservePilot(')[1]) && body.includes('H.pilotItem(') &&
     N.NOT_CHECKED[0] === 'the rollback claim' && src.includes('const reason = pilotRecordRefusal(candidate, PILOT);'),
   'OP1544 shadow (static): the live preflight\'s rule calls are the known set, and the shadow calls each of them (the recovery rule as its two halves, the claim listed as not checked)', JSON.stringify(adds));
   // live's merge step: what it asks between the lock take and the dry-run answer, and between that
@@ -1229,6 +1230,10 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
     ok(of({}).length === 0 && of({ lock: { outcome: 'taken, release failed', before: { state: 'expired' }, why: 'the release was not written' } }).length === 0, 'OP1544 shadow: a rehearsal that took the lock holds nothing');
     ok(of({ lock: { outcome: 'not-taken', why: 'the change lock is held by x' } }).join() === 'the change lock is held by x' && of({ lock: { outcome: 'not-taken (local run: no --write-state)', before: { state: 'held' }, why: 'no change lock held: x' } }).join() === 'no change lock held: x' &&
       of({ lock: { outcome: 'not-taken (local run: no --write-state)', before: { state: 'free' }, why: 'no change lock held: a local run' } }).length === 0, 'OP1544 shadow: a lock that could not be taken holds the tick; a local run that never takes a free lock does not');
+    const local = state => ({ outcome: 'not-taken (local run: no --write-state)', before: { state }, why: 'no change lock held: a local run' });
+    ok(of({ lock: local('expired') }).join() === M.LOCK_UNPROVED && of({ lock: local('absent') }).length === 0, 'OP1558 shadow: an expired lock that a local run did not take is asked about, as live asks when it takes it over');
+    ok(['merging', 'merge-unknown', 'merged-awaiting-verification'].every(phase => M.lockUnproved({ mode: 'live', phase }, null) && M.lockUnproved({ mode: 'live', phase }, () => false) && !M.lockUnproved({ mode: 'live', phase }, () => true)) &&
+      !M.lockUnproved({ mode: 'live', phase: 'taken' }, null) && !M.lockUnproved({ mode: 'dryrun', phase: 'merging' }, null), 'OP1558: only a live lock that came to a merge needs the proof');
     ok(of({ shepherd_jobs: { readable: false, active: [], why: 'unreadable: Jobs' } }).join() === 'F4 unreadable: Jobs' && of({ shepherd_jobs: { readable: true, active: [{}], why: 'a Job' } }).join() === 'F4 a Job', 'OP1544 shadow: F4 holds the tick when a Job runs and when the Jobs cannot be read');
     const max = M.lockConfig(rules).max_gate_age_seconds;
     ok(of({}, { at: NOW + max * 1000 }).length === 0 && new RegExp(`${max + 1}s old when the merge step ended, over ${max}s`).test(of({}, { at: NOW + (max + 1) * 1000 }).join()), 'OP1544 shadow: gates older than live accepts at the merge call hold the tick');
@@ -1267,8 +1272,29 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
   ok(many.prs.length === 5 && many.lane.omitted === 2, 'OP1544 shadow: at most max_prs entries; the rest are counted as omitted', JSON.stringify(many.lane));
   const four = [61005, 61006, 61007].map(n => good(n));
   const fx4 = new Map(four.map(r => [r.pr, facts.get(61005)]));
-  const capped = await shadowOf(four, { factsByPr: fx4, limits: { ...N.SHADOW_LIMITS, max_deep: 1 } });
+  const capped = await shadowOf(four, { factsByPr: fx4, startedAt: 0, limits: { ...N.SHADOW_LIMITS, max_deep: 1 } });
   ok(capped.lane.deep_checked === 1 && JSON.stringify(capped.lane.unchecked) === '[61006,61007]' && /^not checked: at most 1 PRs get the runtime check/.test(capped.prs[2].first_blocker), 'OP1544 shadow: at most max_deep PRs get the read-making runtime check per tick; the others are listed as not checked', JSON.stringify(capped.lane));
+  // OP1558: more PRs than one tick checks take turns, by the time of the tick
+  {
+    const queue = Array.from({ length: N.SHADOW_LIMITS.max_deep + 1 }, (_, i) => good(61040 + i)), green = new Map(queue.map(r => [r.pr, facts.get(61005)]));
+    const refusal = 'the exact head must edit only one third-party tag and digest pin with a known previous digest';
+    const at = async (t, list = queue) => {
+      const r = await shadowOf(list, { factsByPr: green, startedAt: t }), pins = r.prs.filter(p => p.first_blocker === refusal).map(p => p.pr);
+      return { r, pins, order: r.prs.map(p => p.pr).join() === list.map(p => p.pr).join(), rest: r.prs.filter(p => /^not checked: at most/.test(p.first_blocker)).map(p => p.pr) };
+    };
+    const night = Date.parse('2026-11-12T06:00:00Z'), quarter = 15 * 60e3, wrong = [];
+    for (let t = night; t < night + 20 * quarter; t += quarter) {
+      const [a, b] = [await at(t), await at(t + quarter + 7e3)]; // the next tick starts a few seconds late
+      if (new Set([...a.pins, ...b.pins]).size !== queue.length || a.pins.length !== N.SHADOW_LIMITS.max_deep || !a.order || JSON.stringify(a.rest) !== JSON.stringify(a.r.lane.unchecked)) wrong.push({ t, a: a.pins, b: b.pins });
+    }
+    ok(wrong.length === 0, 'OP1558 shadow: six PRs that fail only at the runtime check are all checked within any two ticks in a row; the list keeps the lane\'s order', JSON.stringify(wrong.slice(0, 2)));
+    const starts = await Promise.all([0, 1, 2, 3].map(i => at(night + i * quarter, queue.slice(0, N.SHADOW_LIMITS.max_deep))));
+    ok(starts.every(x => x.rest.length === 0 && x.pins.length === N.SHADOW_LIMITS.max_deep) && [0, 1, 2, 3].every(i => N.shadowStart(night + i * quarter, N.SHADOW_LIMITS.max_deep, N.SHADOW_LIMITS.max_deep) === 0), 'OP1558 shadow: when one tick can check them all, every tick does, in the lane\'s order');
+    const all = [...Array(20).keys()].flatMap(i => Array.from({ length: 5 }, (_, k) => (N.shadowStart(night + i * quarter, 50, 5) + k) % 50));
+    ok(new Set(all).size === 50, 'OP1558 shadow: one night (20 ticks) reaches all 50 PRs that a shadow can hold');
+    const schedule = readFileSync(join(RES, '../helmrelease.yaml'), 'utf8').match(/upgrade-night:[\s\S]*?schedule: "([^"]+)"/)?.[1];
+    ok(schedule === '*/15 1-5 * * *' && N.SHADOW_TURN_MS === quarter, 'OP1558 (static): a turn is as long as the CronJob\'s step', String(schedule));
+  }
   // PRs that are refused already must not use those checks up, tick after tick
   const stuck = Array.from({ length: N.SHADOW_LIMITS.max_deep + 2 }, (_, i) => good(61030 + i, { gates: { blockers: ['settle gate: F2 the target is not settled'] } }));
   calls.length = 0;

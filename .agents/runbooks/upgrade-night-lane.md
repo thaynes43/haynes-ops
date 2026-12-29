@@ -702,7 +702,10 @@ checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), t
 witness, the revert destination, and then what live's merge step reads: `evaluate()` (the
 PR's state and mergeability, its commit, every check and status, whether the head is behind
 main) and the settle gate. For the PR that the tick's own rehearsal was of
-(`summary.merge_step`), it takes the rehearsal's answer. It keeps no copy of a rule. A PR
+(`summary.merge_step`), it takes the rehearsal's answer. Last it asks what live asks as it
+reserves the night's slot: is this exact change in the history, ready (`pilotItem`). A PR the
+lane sees for the first time gets its history item at the end of that tick, so it qualifies
+one tick later, as in live (OP1558). The shadow keeps no copy of a rule. A PR
 that has a blocker gets no further check. Live mode does not run the shadow.
 
 - `summary.pilot_shadow` is a list of `{pr, head, qualifies, first_blocker, blockers}`, at
@@ -710,7 +713,8 @@ that has a blocker gets no further check. Live mode does not run the shadow.
 - `summary.pilot_shadow_lane` lists what belongs to the lane, once: `tick` (the merge
   window, the night CronJob, the history slot, a verifier that did not complete or whose
   configuration is invalid, a pause or rollback stop, a change lock the rehearsal could not
-  take, a shepherd Job that can merge (F4), gates older than live accepts at the merge
+  take, an expired live lock whose merge nobody has proved (a local run takes no lock, and
+  reads this too), a shepherd Job that can merge (F4), gates older than live accepts at the merge
   call), `activation` (what an activation PR sets: live mode with an explicit
   `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
   verdict and claim writes with a token that can merge), `not_checked` (below), `deep_checked` (PRs that got the runtime reads),
@@ -727,13 +731,18 @@ that has a blocker gets no further check. Live mode does not run the shadow.
   `summary.would_merge_broad` and `summary.why_none_broad` keep the broad class comparison
   dry-run made before. That one still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
 - The morning facts carry `pilot_shadow` for the night: each PR's last answer, and when and
-  at which head it last qualified (at most 40 entries). The text does not change.
+  at which head it last qualified (at most 40 entries). An answer `not checked: …` does not
+  replace an earlier real one for the same head; `at` is the time of the answer. The text
+  does not change.
 
 It only reads. Every command goes through the tick's read-only runner. It is handed no
 write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
 source, the leaf's namespace when the tick has not read it, one Prometheus query, the
 revert destination and the merge step's reads), in the order the tick would pick them. A PR
-that is refused before them does not count. While GitHub computes a PR's mergeability the
+that is refused before them does not count. When more than 5 need them, they take turns: each
+tick starts 5 further than the tick 15 minutes before (`shadowStart`). The start comes from
+the tick's own time, so nothing is stored. Six PRs are all checked within two ticks (OP1558).
+While GitHub computes a PR's mergeability the
 shadow waits and reads again as live does, if the wait fits in its budget. The whole
 shadow has a 30-second budget. Each read gets at most 15 seconds and never more than what is
 left, so with a slow API server the shadow adds about 30 seconds to the tick and no more
@@ -2731,7 +2740,8 @@ candidates, evaluated, verified, failed, not yet, cannot tell and needs a person
 `error record only`) and `exit`. A count the tick does not have is null, not 0.
 
 The line is built from the summary only. Every string is cut to 640 characters, scrubbed, and
-cut to 160. The scrub replaces the shapes it knows: GitHub tokens and JWTs, `Authorization`,
+cut to 160. The scrub replaces the shapes it knows: GitHub tokens (also the App tokens of 2026,
+`ghs_<app id>_<JWT>`) and JWTs, `Authorization`,
 `Bearer` and `Basic` values, `name: value` and `name=value` pairs whose name ends in
 `password`, `secret`, `token`, `api-key` or `X-Amz-Signature` (and close variants, also in
 JSON and in JSON inside a string), addresses that carry such a pair in their query,
@@ -2820,6 +2830,12 @@ for the effect of pause and suspension on owed rollback and recovery.
   until verified or escalated. Read `summary.owed_work.outstanding` and the ledger
   for the PR, original squash SHA and pending state. Remove `data.pause` to resume
   ordinary work. The lane's state writes preserve the key.
+
+  The Grafana page Updates then shows "Paused" as the mode of the panel "Night lane"
+  (`upgrade_lane_paused` of the `upgrade-exporter`, OP1558), from the first paused tick to
+  the first tick after the pause. The numbers about haynes-ops stay as they were when the
+  pause began. The warning `UpgradeDataStale` leaves `upgrade-ledger` out for that time. It
+  still fires for `upgrade-lane-state`: a paused lane runs.
 
 - **PR writes only** (story 549): a `halt` in `data.retry_ledger` stops every PR record
   and retry and nothing else. The lane sets it itself in two cases: GitHub reports that a

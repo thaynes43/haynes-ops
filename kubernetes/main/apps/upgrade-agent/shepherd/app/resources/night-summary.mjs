@@ -41,7 +41,7 @@ export function summaryConfig(rules) {
 }
 
 // ── outside text ────────────────────────────────────────────────────────────────────
-const TOKEN = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})\b/g;
+const TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]+_eyJ[\w.-]*|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})\b)/g;
 export function clean(s, cap) {
   let t = String(s ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim().replace(TOKEN, '[redacted]');
   if (cap && [...t].length > cap) t = `${[...t].slice(0, Math.max(1, cap - 3)).join('').trimEnd()}...`;
@@ -222,15 +222,18 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
 
   // OP1544: the night's pilot shadow, facts only (the text does not change). Each lane-A PR's
   // last answer, and, carried through the night's ticks, when and at which head it last
-  // qualified. At most SHADOW_FACTS_MAX entries, the most recently seen first.
+  // qualified. A tick that did not get to a PR ("not checked: ...", the PRs take turns) leaves
+  // the last real answer for the same head. At most SHADOW_FACTS_MAX entries, newest answer first.
   if (pilotShadow !== undefined) {
     const valid = x => x && Number.isSafeInteger(x.pr) && x.pr > 0;
     const prior = same && Array.isArray(prev.facts?.pilot_shadow) ? prev.facts.pilot_shadow.filter(valid) : [];
     const byPr = new Map(prior.map(x => [x.pr, x]));
     for (const x of (Array.isArray(pilotShadow?.prs) ? pilotShadow.prs : []).filter(valid)) {
       const old = byPr.get(x.pr), head = /^[0-9a-f]{40}$/.test(x.head || '') ? x.head : null, yes = x.qualifies === true;
+      const ticks = (Number.isSafeInteger(old?.ticks) ? old.ticks : 0) + 1, unchecked = v => /^not checked: /.test(v.first_blocker || '');
+      if (old && old.head === head && unchecked(x) && !unchecked(old)) { byPr.set(x.pr, { ...old, ticks }); continue; }
       byPr.set(x.pr, { pr: x.pr, head, qualifies: yes, first_blocker: yes ? null : clean(x.first_blocker, R * 2), at: iso(now),
-        qualified_at: yes ? iso(now) : old?.qualified_at ?? null, qualified_head: yes ? head : old?.qualified_head ?? null, ticks: (Number.isSafeInteger(old?.ticks) ? old.ticks : 0) + 1 });
+        qualified_at: yes ? iso(now) : old?.qualified_at ?? null, qualified_head: yes ? head : old?.qualified_head ?? null, ticks });
     }
     facts.pilot_shadow = [...byPr.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.pr - b.pr).slice(0, SHADOW_FACTS_MAX);
     if (pilotShadow?.error || !Array.isArray(pilotShadow?.prs)) facts.pilot_shadow_error = clean(pilotShadow?.error || 'the pilot shadow gave no answer this tick', R * 2);
