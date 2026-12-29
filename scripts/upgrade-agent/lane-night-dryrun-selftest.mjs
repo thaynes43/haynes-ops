@@ -487,6 +487,9 @@ ok(threw, 'runReadOnly throws before running a refused command');
   ok(typeof j?.pilot_first_blocker === 'string' && typeof j.why_none === 'string' && [...j.pilot_first_blocker].length <= 160 && [...j.why_none].length <= 160, 'OP1544: each string in the line is cut to 160 characters');
   const refused = JSON.parse(N.tickEvidence({ mode: 'live', merge_step: { pr: 7, verdict: 'refused', pr_refusals: ['merge state BLOCKED', 'second'], lane_refusals: ['F4 a Job that can merge is running', 'second'] } })).merge_step;
   ok(refused.pr_refusal === 'merge state BLOCKED' && refused.lane_refusal === 'F4 a Job that can merge is running' && j.merge_step.pr_refusal === null && j.merge_step.lane_refusal === null, 'OP1544: a merge step that refuses gives its first reason of each kind in the line', JSON.stringify(refused));
+  const unknown = JSON.parse(N.tickEvidence({ mode: 'dryrun', verify: { verdicts: {} }, pilot_shadow_lane: { error: 'x' } }));
+  ok(['evaluated', 'verified', 'failed', 'not_yet', 'cannot_tell', 'needs_person', 'candidates'].every(k => unknown.verifier[k] === null) && unknown.owed_work.outstanding === null && unknown.pilot_shadow.checked === null && unknown.pilot_shadow.unchecked === null && unknown.github_writes === null,
+    'OP1544: a count the tick does not have reads null, never 0', JSON.stringify(unknown));
   ok(JSON.stringify(j.github_writes_by_kind) === '{"records":2,"retries":1,"mirrors":0,"rollback":0}' &&
     Object.values(j.github_writes_by_kind).reduce((a, b) => a + b, 0) === j.github_writes, 'OP1544: the writes by kind add up to the total');
   ok(JSON.stringify(N.githubWritesByKind({ records: -1, retries: 1.5, mirrors: '2', rollback: 3, merge: 9 })) === '{"records":0,"retries":0,"mirrors":0,"rollback":3}',
@@ -494,7 +497,16 @@ ok(threw, 'runReadOnly throws before running a refused command');
   const big = { ...hostile, why_none: 'y'.repeat(20000), counts: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`kind-${i}-${'z'.repeat(60)}`, i])),
     pilot_shadow: Array.from({ length: 500 }, (_, i) => ({ pr: i + 1, head: 'b'.repeat(40), qualifies: true, first_blocker: null })),
     pilot_shadow_lane: { tick: ['w'.repeat(5000)], not_checked: ['n'.repeat(5000)], error: 'e'.repeat(5000) }, error: 'q'.repeat(9000) };
-  ok(Buffer.byteLength(N.tickEvidence(big, { state: 's'.repeat(999), exit: 2 })) <= 4096, 'OP1544: the worst-case line stays under 4 KiB (cut strings, capped lists)', String(Buffer.byteLength(N.tickEvidence(big))));
+  // the longest line, by what fills every string of it: 160 characters are not 160 bytes
+  const full = c => {
+    const t = `${c.repeat(60)} `.repeat(300), n = Array.from({ length: 50 }, (_, i) => 1e6 + i);
+    return { ...big, mode: t, at: t, window: { local: t, open: true }, why_none: t, error: t, would_merge: { pr: 1e6 }, merge_step: { pr: 1e6, verdict: t, chosen: false, merge_call: t, why: t, pr_refusals: [t, t], lane_refusals: [t, t] },
+      owed_work: { paused: false, control: t, outstanding: n, revert: { outcome: t } }, activity: { action: t, pr: 1e6 }, pilot: { blockers: [t] }, history: { write: t, written: true, events: 1e6 },
+      pilot_shadow: big.pilot_shadow, pilot_shadow_lane: { tick: [t], not_checked: [t], unchecked: n, omitted: 9, error: t }, counts: Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`${i}${t}`, 1e6])) };
+  };
+  const bytes = c => Buffer.byteLength(N.tickEvidence(full(c), { state: c.repeat(999), exit: 2 }));
+  const sizes = { plain: bytes('y'), quotes: bytes('"'), accents: bytes('\u00e9'), emoji: bytes('\u{1f642}'), 'half of an emoji': bytes('\ud83d'), 'control characters': bytes('\u0001x') };
+  ok(sizes.plain <= 4096 && Object.values(sizes).every(n => n > 1000 && n <= 12 * 1024), 'OP1544: the longest line is under 4 KiB of plain text and under 12 KiB whatever the text is', JSON.stringify(sizes));
   ok(JSON.parse(N.tickEvidence(big)).pilot_shadow?.qualifying.length === 10 && JSON.parse(N.tickEvidence(big)).pilot_shadow.checked === 500, 'OP1544: the shadow part of the line lists at most 10 qualifying PRs');
   const evil = { get mode() { throw new Error(`boom ghs_${'a'.repeat(30)}`); } };
   let thrown = false, e = null;
@@ -516,7 +528,29 @@ ok(threw, 'runReadOnly throws before running a refused command');
     ok(got === want && !got.includes(fake) && !got.includes(fake64), `OP1544: the scrub removes ${name}`, got);
     ok(!N.tickEvidence({ mode: 'dryrun', why_none: text, pilot: { blockers: [text] } }).match(new RegExp(`${fake}|${fake64}`)), `OP1544: so the evidence line does not carry ${name}`);
   }
-  for (const text of ['the token cannot merge: minted with checks:read', 'chain external-secrets/onepassword: 77777777 fix(container): a change', 'the change is not one tag and digest pin'])
+  // the shapes the second review found, from the same fake value
+  const esc = v => JSON.stringify(JSON.stringify(v)).slice(1, -1); // JSON inside a JSON string
+  for (const [name, text, want] of [
+    ['an Authorization member in JSON', `before {"Authorization":"token ${fake}"} after`, null],
+    ['a hyphenated name that starts with onepassword', `before onepassword-connect-token: ${fake} after`, 'before [redacted] after'],
+    ['a password in escaped JSON', `before ${esc({ password: `${fake} ${fake}` })} after`, null],
+    ['a password in twice escaped JSON', `before ${esc(esc({ password: fake }))} after`, null],
+    ['a quoted value whose end was cut off', `before "password": "${fake} ${fake}`, 'before "[redacted]'],
+    ['user:password@host without a scheme', `before deploy:${fake}@db.example.test after`, 'before [redacted] after'],
+    ['an AWS signature in a query', `before bucket.example.test/x?X-Amz-Date=1&X-Amz-Signature=${fake} after`, 'before [url] after'],
+    ['an AWS signature alone', `before X-Amz-Signature=${fake} after`, 'before [redacted] after'],
+    ['a short IPv6 address', 'before fe80::1 and ::1 and [fd00:10::a:b]:443 after', 'before [address] and [address] and [[address]]:443 after'],
+  ]) {
+    const got = N.scrubEvidence(text);
+    ok((want === null || got === want) && got.startsWith('before ') && got.endsWith(want === null ? ' after' : want.slice(-5)) && !got.includes(fake) && !/fe80|fd00/.test(got), `OP1544: the scrub removes ${name}`, got);
+  }
+  for (const [name, text] of [['one long word', 'y'.repeat(2e5)], ['a long run of name characters', 'token.'.repeat(4e4)], ['a long run of colons', 'ab:'.repeat(7e4)], ['long prose', 'word '.repeat(4e4)]]) {
+    const t0 = performance.now(), got = N.scrubEvidence(text), ms = performance.now() - t0;
+    ok(got.length <= 160 && got.endsWith('...') && ms < 1000, `OP1544: ${name} (200 KB) is cut before it is scrubbed, so it costs no time`, `${ms} ms ${got.slice(0, 40)}`);
+  }
+  for (const at of [600, 630, 639, 640]) ok(!N.scrubEvidence(`${'a '.repeat(at / 2)}ghs_${'b'.repeat(36)} ${'c '.repeat(300)}`, 2000).includes('ghs_'), `OP1544: a token that the first cut goes through at ${at} is dropped, not left as a piece`);
+  for (const text of [`ghcr.io/fixture/leaf:1.2.3@sha256:${'2'.repeat(64)} to 1.2.4@sha256:${'3'.repeat(20)}`, `main@sha1:${'9'.repeat(40)} is behind`, 'npm:@scope/pkg@1.2.3 at 07:00:00, Class::method, a :: b',
+    'the change lock is held by upgrade-night/other/1 (taken: merge step: #1) until 2026-11-02T07:05:00Z', 'the token cannot merge: minted with checks:read', 'chain external-secrets/onepassword: 77777777 fix(container): a change', 'the change is not one tag and digest pin'])
     ok(N.scrubEvidence(text) === text, `OP1544: the scrub keeps the lane's own words: ${text}`, N.scrubEvidence(text));
 }
 
@@ -2008,16 +2042,27 @@ process.exit(0);
     const r3 = await tick(wl);
     ok(r3.status === 1 && r3.writes.length === 1 && r3.m.metadata?.name === 'upgrade-lane-state' && /failed/i.test(r3.m.data?.error || ''), 'OP754: a failed GitHub read is recorded and still exits failed', `exit ${r3.status} error=${r3.m.data?.error}`);
     const wlf = baseWorld([4477]); wlf.failList = true; wlf.failApply = true;
-    ok((await tick(wlf)).status === 1, 'a failed tick whose error record cannot be written exits 1');
+    const r3f = await tick(wlf);
+    ok(r3f.status === 1, 'a failed tick whose error record cannot be written exits 1');
     const r4 = await tick(baseWorld([4477]), {}, []);
     ok(r4.status === 0 && r4.writes.length === 0 && r4.calls.length > 0, 'without --write-state the tick makes reads only');
-    // OP1544: every exit path leaves exactly one evidence line
+    // OP1544: every way a started tick ends leaves exactly one evidence line, and its state says
+    // what was really written; a run refused before it starts leaves none
     const ev1 = x => (x.evidence.length === 1 ? x.evidence[0] : { count: x.evidence.length });
     ok(ev1(r).owed_work?.paused === true && ev1(r).state === 'written' && ev1(r).exit === 0 && ev1(r).github_writes === 0 &&
       JSON.stringify(ev1(r).github_writes_by_kind) === '{"records":0,"retries":0,"mirrors":0,"rollback":0}' && !r.stderr.includes('tom 2026-11-10') &&
       JSON.stringify(r.summary.github_writes_by_kind) === '{"records":0,"retries":0,"mirrors":0,"rollback":0}', 'OP1544: a paused tick logs one evidence line (paused, no writes) and never the pause text', JSON.stringify(r.evidence));
     ok(ev1(r2).state === 'failed' && ev1(r2).exit === 2, 'OP1544: a tick whose state write failed logs one line with exit 2', JSON.stringify(r2.evidence));
-    ok(ev1(r3).exit === 1 && /the tick failed/.test(ev1(r3).error || '') && ev1(r3).mode === 'dryrun', 'OP1544: a tick that fails logs one line with exit 1 and a short error', JSON.stringify(r3.evidence));
+    ok(ev1(r3).exit === 1 && /the tick failed/.test(ev1(r3).error || '') && ev1(r3).mode === 'dryrun' && ev1(r3).state === 'error record only', 'OP1544: a tick that fails logs one line with exit 1, a short error and that only the error record was written', JSON.stringify(r3.evidence));
+    ok(ev1(r3f).exit === 1 && ev1(r3f).state === 'failed', 'OP1544: a failed tick whose error record was refused says so', JSON.stringify(r3f.evidence));
+    const r3l = await tick(wl, {}, []);
+    ok(r3l.status === 1 && r3l.writes.length === 0 && ev1(r3l).exit === 1 && ev1(r3l).state === 'not written (local run)', 'OP1544: a failed local run says that nothing was written', JSON.stringify(r3l.evidence));
+    const wlu = baseWorld([4477]); wlu.failList = true; wlu.pauseFailFromRead = 1;
+    const r3u = await tick(wlu);
+    ok(r3u.status === 1 && r3u.writes.length === 0 && ev1(r3u).state === 'not written', 'OP1544: a failed tick that cannot read the lane state writes no record and says so', JSON.stringify(r3u.evidence));
+    ok(ev1(malformed).exit === 1 && ev1(malformed).state === 'not written' && ev1(malformed).mode === 'live' && /unreadable: data\.pause/.test(ev1(malformed).error || ''), 'OP1544: a tick that stops at an unreadable control logs one line with the reason', JSON.stringify(malformed.evidence));
+    const refusedRun = await tick(baseWorld([4477]), { UPGRADE_NIGHT_MODE: 'auto' });
+    ok(refusedRun.status === 3 && refusedRun.evidence.length === 0, 'OP1544: a run refused for its settings is not a tick and logs no evidence line');
     ok(ev1(r4).state === 'not written (local run)' && ev1(r4).exit === 0, 'OP1544: a local run logs one line that says nothing was written', JSON.stringify(r4.evidence));
     ok(r4.calls.every(c => L.isReadOnlyCommand(c.cmd, c.argv)), 'every call of a local run is a read');
   }

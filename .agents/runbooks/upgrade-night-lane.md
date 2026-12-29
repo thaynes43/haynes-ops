@@ -2636,7 +2636,7 @@ merge step:
 | `summary.token_permissions` | `names` (for example `checks:read`, `contents:write`, `pull_requests:write`), `can_merge`, `why` |
 | `summary.live_classes` | the allowlist this tick read (git ships `[]`) |
 | `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result appears in `summary.would_merge_broad` and `summary.merge_step` (OP1544). |
-| `summary.pilot_shadow`, `summary.pilot_shadow_lane` | dry-run only: the live pilot's answer for every lane-A PR, and the lane's own conditions (OP1544) |
+| `summary.pilot_shadow`, `summary.pilot_shadow_lane` | dry-run only: what a live tick would answer for every lane-A PR up to its first write, and the lane's own conditions (OP1544) |
 | `summary.change_lock` | `outcome` (`taken-and-released`, `not-taken`, `held after merge …`), `before.state` (`absent`, `free`, `expired`, `held`, `unreadable`), `holder`, `taken_at`, `expires_at`, `released_at`, `took_over_from` and `took_over_phase` (an expired lease taken over), `why` |
 | `summary.merge_step` | `pr`, `head`, `class`, `chosen`, `mode`, `verdict` (`not-run`, `refused`, `would-merge`, `merged`, `merge-failed`, `merge-unknown`), `pr_refusals`, `lane_refusals`, `pr_ready`, `merge_call`, `facts` (`mergeable`, `merge_state`, `mergeable_reads` (story 773), `reference_time`, `main_newer`, `behind_main`) |
 | `summary.owed_work` | the post-merge hook; `built: false` |
@@ -2686,23 +2686,32 @@ For one PR, use the [hand run](#the-hand-run-rehearsal) with `--check-only`.
 ### One evidence line per tick (OP1544)
 
 The state keeps only the last tick of a night. Every tick also writes one JSON object on
-one stderr line, schema `haynes.upgrade-night-tick/v1`, as its last line: the normal end,
-a paused tick, a local run and a failed tick each write one. It holds `mode`, `window`
+one stderr line, schema `haynes.upgrade-night-tick/v1`: the normal end, a paused tick, a
+tick that stops because `data.pause` is unreadable, a local run and a failed tick each
+write one, after their last write. A run that is refused for its settings (exit 3), a Job
+that is killed and a pod that does not start write none. It holds `mode`, `window`
 (`local`, `open`), `would_merge` (a PR number or null), `would_merge_broad` (dry-run only),
-`why_none`, `merge_step` (`pr`, `verdict`, `chosen`, `merge_call`, `why`), `owed_work`
+`why_none`, `merge_step` (`pr`, `verdict`, `chosen`, `merge_call`, `why`, and `pr_refusal`
+and `lane_refusal`: the first of each of the step's lists), `owed_work`
 (`paused`, `control`, `outstanding` as a count, `revert`), `activity` (`action`, `pr`),
-`pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked`, `qualifying`,
-`first_lane_blocker`, `not_checked` (the rollback claim), `error`), `verifier` (counts of
+`pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked` and `unchecked` as counts,
+`qualifying`, `first_lane_blocker`, `not_checked`, `error`), `verifier` (counts of
 candidates, evaluated, verified, failed, not yet, cannot tell and needs a person), `history`
 (`write`, `written`, `events`),
 `github_writes`, `github_writes_by_kind`, `counts`, `error`, `state` (`written`, `failed`,
-`not written (local run)`, `error record only`) and `exit`.
+`written; the verifier memory failed`, `not written`, `not written (local run)`,
+`error record only`) and `exit`. A count the tick does not have is null, not 0.
 
-The line is built from the summary only. Every string is cut to 160 characters, and tokens,
-`Authorization`, `Bearer` and `Basic` values, `name: value` and `name=value` pairs whose name
-ends in `password`, `secret`, `token` or `api-key` (and close variants), addresses that carry
-such a pair in their query, URLs, IP addresses and in-cluster service names are replaced.
-Lists are capped at 10, so a line stays under 4 KiB. Building it never throws.
+The line is built from the summary only. Every string is cut to 640 characters, scrubbed, and
+cut to 160. The scrub replaces the shapes it knows: GitHub tokens and JWTs, `Authorization`,
+`Bearer` and `Basic` values, `name: value` and `name=value` pairs whose name ends in
+`password`, `secret`, `token`, `api-key` or `X-Amz-Signature` (and close variants, also in
+JSON and in JSON inside a string), addresses that carry such a pair in their query,
+`user:password@host`, URLs, IP addresses and in-cluster service names. It is a second line of
+defence and no proof: a secret in another shape passes. Do not put one in a reason. Lists are
+capped at 10. The longest possible line is under 4 KiB of plain text and under 12 KiB with any
+text (quotes, accents and emoji need more bytes), below the 16 KiB at which containerd splits
+a log line. Building it never throws.
 
 ```text
 {namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json

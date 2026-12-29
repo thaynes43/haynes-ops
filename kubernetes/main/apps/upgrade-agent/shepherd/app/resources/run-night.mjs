@@ -923,23 +923,30 @@ export async function safePilotShadow(args) {
 // header, URL or address), every list is capped, and building it never throws.
 export const TICK_SCHEMA = 'haynes.upgrade-night-tick/v1';
 const EVIDENCE_CHARS = 160, EVIDENCE_ITEMS = 10;
-// A name that ends in one of these words (not onepassword, an app here), then : or =, then its
-// value (quoted or one word); and the same pair in a query string, whose whole address goes,
-// with or without a scheme.
-const SECRET_NAME = '(?!onepassword\\b)[\\w.-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|private[-_]?key)';
-const SECRET_PAIR = new RegExp(`(?<![\\w.-])${SECRET_NAME}["']?\\s*[:=]\\s*(?:"[^"]*"|'[^']*'|\\S+)`, 'gi');
+const SCRUB_CHARS = 640; // what the scrub reads of a text: the patterns are slow on a long one
+// A name that ends in one of these words (not onepassword alone, an app here), then : or =, then
+// its value (quoted, to the closing quote or the end, or one word). The quotes may be escaped, as
+// in JSON inside a string. And the same pair in a query string, whose whole address goes, with or
+// without a scheme.
+const SECRET_NAME = '(?!onepassword\\\\*["\']?\\s*[:=])[\\w.-]*(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|x-amz-(?:signature|credential))';
+const SECRET_PAIR = new RegExp(`(?<![\\w.-])${SECRET_NAME}\\\\*["']?\\s*[:=]\\s*(?:\\\\*"[^"]*(?:"|$)|\\\\*'[^']*(?:'|$)|\\S+)`, 'gi');
 const SECRET_QUERY = new RegExp(`(?<![^\\s"'])[^\\s"']*[?&;]${SECRET_NAME}=[^\\s"']*`, 'gi');
 export const WRITE_KINDS = Object.freeze(['records', 'retries', 'mirrors', 'rollback']);
 export function scrubEvidence(text, cap = EVIDENCE_CHARS) {
   if (text === null || text === undefined) return null;
-  let t = String(text).replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-    .replace(/\b(?:authorization|proxy-authorization|cookie|x-[a-z-]*token)\s*[:=]\s*\S+(?:\s+\S+)?/gi, '[redacted]')
+  let t = String(text);
+  // cut first, and drop the word the cut went through: half a token has no shape to recognise
+  if (t.length > SCRUB_CHARS) t = `${t.slice(0, SCRUB_CHARS).replace(/\S*$/, '')}...`;
+  t = t.toWellFormed().replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\b(?:authorization|proxy-authorization|cookie|x-[a-z-]*token)\\*["']?\s*[:=]\s*\S+(?:\s+\S+)?/gi, '[redacted]')
     .replace(/\b(?:bearer|basic)\s+\S+/gi, '[redacted]')
     .replace(SECRET_QUERY, '[url]').replace(SECRET_PAIR, '[redacted]')
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9._-]+)/g, '[redacted]')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
+    .replace(/(?<![\w.%+-])[\w.%+-]+:[^\s/@"'\\]+@(?!sha\d+:)[\w.-]+/g, '[redacted]') // user:password@host, not tag@sha256:
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[address]')
     .replace(/\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b/gi, '[address]')
+    .replace(/(?<![\w:])(?:(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?![\w:])/gi, '[address]') // fe80::1, ::1
     .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.svc(?:\.cluster\.local)?\b(?::\d+)?/gi, '[address]')
     .replace(/\s+/g, ' ').trim();
   if ([...t].length > cap) t = `${[...t].slice(0, cap - 3).join('')}...`;
@@ -1267,7 +1274,11 @@ async function tick() {
   const stateCm = cms ? cm(night.state_configmap) : named?.cm;
   const control = cms || named ? M.pauseState(stateCm) : null;
   const hold = M.pauseRefusal(control, 'at the start of the tick');
-  if (!control) { log(`ERROR upgrade-night: ${hold}`); return 1; }
+  if (!control) {
+    log(`ERROR upgrade-night: ${hold}`);
+    logTickEvidence({ mode: MODE, at: new Date(now).toISOString(), error: hold }, { state: 'not written', exit: 1 });
+    return 1;
+  }
   if (hold) log(`upgrade-night: PAUSED; ${hold}`);
 
   let H = null, snapshot = null, savedHistory = null, history = null, historyItems = [];
@@ -1858,12 +1869,14 @@ if (L.isMain(import.meta.url)) {
   tick().then(code => process.exit(code)).catch(e => {
     const at = new Date().toISOString();
     log(`upgrade-night: FAILED: ${e.message}`);
-    logTickEvidence({ mode: MODE, at, error: `the tick failed: ${M.publicDetail(e.message)}` }, { state: 'error record only', exit: 1 });
     const state = WRITE_STATE ? M.readNamedConfigMap(STATE.name, run) : null;
+    let recorded = WRITE_STATE ? 'not written' : 'not written (local run)';
     if (state && M.pauseState(state.cm)) {
-      try { writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })); }
+      recorded = 'failed';
+      try { if (writeLaneState(stateManifest({ mode: MODE, updated: at, error: String(e.message).slice(0, 2000), summary: JSON.stringify({ mode: MODE, at, error: String(e.message).slice(0, 500), would_merge: null }) })).ok) recorded = 'error record only'; }
       catch (writeError) { log(`upgrade-night: error record failed: ${M.publicDetail(writeError.message)}`); }
     }
+    logTickEvidence({ mode: MODE, at, error: `the tick failed: ${M.publicDetail(e.message)}` }, { state: recorded, exit: 1 });
     process.exit(1);
   });
 }
