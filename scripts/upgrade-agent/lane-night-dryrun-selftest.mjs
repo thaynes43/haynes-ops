@@ -148,15 +148,19 @@ ok(count(merge, /(?<!function )\bcallMerge\(\{/g) === 2, 'night-merge.mjs: callM
 ok(!/callMerge/.test(night) && count(night, /M\.laneMergeStep\(/g) === 1, 'run-night.mjs: never calls callMerge itself; one laneMergeStep call');
 ok(!/--admin|--auto\b|'--force'/.test(merge.replace(/BYPASS_FLAGS = Object\.freeze\(\[[^\]]*\]\)/, '').replace(/\/\^--\(admin\|auto\|force\)\//, '')), 'night-merge.mjs: no bypass flag outside the refusal list');
 {
-  // what git ships (story 752): dryrun and an empty class allowlist (story 556 changes
-  // these together with this test), and a night token with exactly the shepherd's rights
-  // (Tom's ruling Q-548-02). The token can merge, so the guarantee is that dry-run never
-  // reaches a GitHub write call (the checks above and the stub runs below).
+  // what git ships (story 556, the first live night): live mode for one class, one PR, one
+  // exact head and one night, and a night token with exactly the shepherd's rights (Tom's ruling
+  // Q-548-02). The PR that puts the lane back to dry-run changes this test with it. Dry-run
+  // never reaches a GitHub write call (the checks above and the stub runs below).
   const hrl = readFileSync(join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/helmrelease.yaml'), 'utf8');
   const nightCtl = hrl.slice(hrl.indexOf('      upgrade-night:'), hrl.indexOf('    defaultPodOptions:'));
-  ok(/\n\s+UPGRADE_NIGHT_MODE: dryrun\n/.test(nightCtl) && /\n\s+UPGRADE_NIGHT_LIVE_CLASSES: ""\n/.test(nightCtl), 'helmrelease: git ships UPGRADE_NIGHT_MODE dryrun and an empty UPGRADE_NIGHT_LIVE_CLASSES');
-  ok(/\n\s+UPGRADE_NIGHT_REVERT_DRILL_PR: ""\n/.test(nightCtl) && !/UPGRADE_NIGHT_PILOT_(PR|HEAD|NIGHT)/.test(nightCtl) &&
-    rules.night.verify.write_history_events === false && rules.night.claim.write === false, 'OP1236: production has no drill, pilot pin, verdict writes or claim writes');
+  const nightEnv = Object.fromEntries([...nightCtl.slice(nightCtl.indexOf('--write-state')).matchAll(/\n\s+(UPGRADE_[A-Z_]+): (.*)/g)].map(m => [m[1], m[2].replace(/^"|"$/g, '')]));
+  ok(JSON.stringify(nightEnv) === JSON.stringify({ UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: 'stateless-leaf', UPGRADE_NIGHT_PILOT_PR: '5617',
+    UPGRADE_NIGHT_PILOT_HEAD: '1c9c4aa4321b7979d0c381cec915843f05b773e1', UPGRADE_NIGHT_PILOT_NIGHT: '2026-12-30', UPGRADE_NIGHT_REVERT_DRILL_PR: '' }), 'OP556: git ships live mode for the one class, PR, exact head and night of the first live night, and no drill', JSON.stringify(nightEnv));
+  ok(M.pilotPin(nightEnv.UPGRADE_NIGHT_PILOT_PR, nightEnv.UPGRADE_NIGHT_PILOT_HEAD)?.pr === 5617, 'OP556: the lane reads the shipped pin');
+  ok(nightCtl.includes('UPGRADE_NIGHT_PILOT_NIGHT: "2026-12-30"') && ['2026-12-30T06:30:00Z', '2026-12-30T09:45:00Z'].every(at => M.pilotNightRefusal(nightEnv.UPGRADE_NIGHT_PILOT_NIGHT, Date.parse(at), rules.night.timezone) === null) &&
+    ['2026-12-29T06:30:00Z', '2026-12-31T06:30:00Z'].every(at => M.pilotNightRefusal(nightEnv.UPGRADE_NIGHT_PILOT_NIGHT, Date.parse(at), rules.night.timezone)), 'OP556: the shipped night is quoted, and is the window of 2026-12-30 and neither of its neighbours');
+  ok(rules.night.verify.write_history_events === true && rules.night.claim.write === true, 'OP556: verdict and claim writes are on, which a live rollback needs');
   const perms = [...nightCtl.matchAll(/GITHUB_BOT_TOKEN_PERMISSIONS: '([^']*)'/g)].map(m => m[1]);
   const shepherdCtl = hrl.slice(hrl.indexOf('      upgrade-shepherd:'), hrl.indexOf('      triage:'));
   ok(perms.length === 1 && perms[0] === '{"contents":"write","pull_requests":"write","checks":"read"}' && shepherdCtl.includes(`GITHUB_BOT_TOKEN_PERMISSIONS: '${perms[0]}'`), "helmrelease: the upgrade-night token has exactly the shepherd's rights: contents and pull_requests write, checks read (ruling Q-548-02)", JSON.stringify(perms));
@@ -863,6 +867,11 @@ process.exit(0);
   PILOT_RULES.night.claim.write = true;
   const pilotRulesFile = join(tmp, 'pilot-rules.json'), pilotToken = join(tmp, 'pilot-permissions.json'), pilotLib = join(tmp, 'pilot-coordination.sh');
   writeFileSync(pilotRulesFile, JSON.stringify(PILOT_RULES));
+  // the rules before an activation: verdict and claim writes off
+  const RULES_OFF = structuredClone(rules), rulesOffFile = join(tmp, 'rules-off.json');
+  RULES_OFF.night.verify.write_history_events = false;
+  RULES_OFF.night.claim.write = false;
+  writeFileSync(rulesOffFile, JSON.stringify(RULES_OFF));
   writeFileSync(pilotToken, '{"contents":"write","pull_requests":"write","checks":"read"}');
   writeFileSync(pilotLib, 'collect_regressions() { SIG_PODS_STATUS=ok; REG_IDS=""; }\n');
   const PILOT_LIVE = { UPGRADE_NIGHT_MODE: 'live', UPGRADE_NIGHT_LIVE_CLASSES: M.PILOT_CLASS, UPGRADE_NIGHT_PILOT_PR: String(PILOT_PR),
@@ -1897,15 +1906,15 @@ process.exit(0);
     ok(paused.merges.length === 0 && paused.summary.merge_step?.pr_refusals.some(b => /paused at the merge call/.test(b)) &&
       History.parseDoc(JSON.parse(readFileSync(historyFile, 'utf8'))).doc.meta.pilot?.state === 'no-merge',
     'OP1236 pauses an ordinary merge after reservation and keeps the spent slot', JSON.stringify(paused.summary.merge_step));
-    const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: join(RES, 'upgrade-rules.json') });
+    const rehearsal = await tick(pilotWorld(), { ...PILOT_LIVE, UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '', UPGRADE_RULES: rulesOffFile });
     ok(rehearsal.merges.length === 0 && rehearsal.summary.pilot.app?.key === 'internal_fixture-leaf' &&
       rehearsal.summary.pilot.blockers.some(b => /rollback is unavailable/.test(b)) && rehearsal.summary.would_merge_broad?.pr === PILOT_PR,
       'OP1236 dry-run reports leaf and Gatus evidence along with its live blockers and legacy class result', JSON.stringify(rehearsal.summary.pilot));
 
-    // OP1544: the pilot shadow through the real tick, as git ships it (dry-run, no pin, an empty
-    // class list, verdict and claim writes off): each lane-A PR answered as live would with that
+    // OP1544: the pilot shadow through the real tick, before an activation (dry-run, no pin, an
+    // empty class list, verdict and claim writes off): each lane-A PR answered as live would with that
     // PR pinned at its head; would_merge is that rule; the broad comparison stays apart.
-    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken };
+    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken, UPGRADE_RULES: rulesOffFile };
     const sh = (r, pr = PILOT_PR) => (r.summary.pilot_shadow || []).find(x => x.pr === pr) || {};
     const morningOf = r => { try { return JSON.parse(JSON.parse(r.writes.find(c => c.argv.includes('--field-manager=upgrade-night-summary') && JSON.parse(c.stdin).metadata.name === 'upgrade-lane-state').stdin).data.morning); } catch { return null; } };
     const writeShape = r => r.writes.map(c => `${c.cmd} ${c.argv.join(' ')}`);
@@ -2209,7 +2218,7 @@ process.exit(0);
     const noProof = await tick(orphan, { ...PILOT_LIVE, FAKE_NOW: later(afterLease) });
     ok(noProof.merges.length === 0 && noProof.lockWrites.length === 0 && /needs a proved outcome/.test(noProof.summary.change_lock.why),
       'OP1245 an expired legacy merging lease without matching proof cannot be taken over on absence alone');
-    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken };
+    const DRY = { GH_TOKEN_PERMISSIONS_FILE: pilotToken, UPGRADE_RULES: rulesOffFile };
     const noProofDry = await tick(orphan, { ...DRY, FAKE_NOW: later(afterLease) });
     ok(noProofDry.summary.would_merge === null && noProofDry.summary.why_none === noProof.summary.change_lock.why && noProofDry.lockWrites.length === 0 && noProofDry.summary.pilot_shadow?.[0]?.qualifies === true,
       'OP1544: a dry run holds the tick for that lock in live\'s words, and leaves it alone', JSON.stringify({ why: noProofDry.summary.why_none, s: noProofDry.summary.pilot_shadow }));

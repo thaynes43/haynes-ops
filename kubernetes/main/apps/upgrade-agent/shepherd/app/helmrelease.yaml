@@ -326,16 +326,16 @@ spec:
               readOnlyRootFilesystem: true
               capabilities:
                 drop: ["ALL"]
-      # ── Nightly upgrade lane (OP512), DRY-RUN in git ─────────────────────────────
+      # ── Nightly upgrade lane (OP512), LIVE in git for ONE pinned PR (OP556) ──────
       # Deterministic (no LLM, no Anthropic credential). Every 15 min from 01:00 to
       # 05:45 New York it classifies the open Renovate PRs (lane-classify.mjs), works
       # out which ONE it would merge, runs the merge step's preflight on it while it
       # holds ConfigMap upgrade-change-lock (night-merge.mjs, story 752), releases the
       # lock, and writes the result to ConfigMap upgrade-lane-state and the log.
-      # Live mode exists behind UPGRADE_NIGHT_MODE=live and merges only a class named
-      # in UPGRADE_NIGHT_LIVE_CLASSES, which is empty: switching a class live is story
-      # 556. Any other mode, or an unknown class, exits 3 before a read. Dry-run never
-      # reaches the merge call (scripts/upgrade-agent/lane-night-dryrun-selftest.mjs,
+      # UPGRADE_NIGHT_MODE=live merges only the PR and exact head pinned below, on the one
+      # night named there, and only while UPGRADE_NIGHT_LIVE_CLASSES is stateless-leaf
+      # alone (story 556). Any other mode, or an unknown class, exits 3 before a read.
+      # Dry-run never reaches the merge call (scripts/upgrade-agent/lane-night-dryrun-selftest.mjs,
       # lane-merge-step-selftest.mjs). The minted token below carries the shepherd's
       # rights (contents and pull_requests write, checks read; ruling Q-548-02); each
       # tick logs the permission names, never the token.
@@ -375,9 +375,9 @@ spec:
               - /opt/upgrade-shepherd/github-app-token.sh > /creds/gh_token && chmod 0400 /creds/gh_token && printf '%s' "${GITHUB_BOT_TOKEN_PERMISSIONS}" > /creds/gh_token_permissions && chmod 0444 /creds/gh_token_permissions
             env:
               # The shepherd's rights (Tom's ruling Q-548-02, 2026-11-11: "Both now"):
-              # a merge needs contents and pull_requests write. Git still ships dryrun
-              # with an empty class allowlist, so the lane merges nothing, and dry-run
-              # never reaches the merge call (lane-night-dryrun-selftest.mjs). The merge
+              # a merge needs contents and pull_requests write. The lane can merge only
+              # the pinned PR (UPGRADE_NIGHT_PILOT_PR below), and dry-run never reaches
+              # the merge call (lane-night-dryrun-selftest.mjs). The merge
               # step refuses a token with less, or with more, than these three.
               GITHUB_BOT_TOKEN_PERMISSIONS: '{"contents":"write","pull_requests":"write","checks":"read"}'
             envFrom:
@@ -395,10 +395,16 @@ spec:
               tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command: ["/usr/local/bin/node", "/opt/shepherd/run-night.mjs", "--write-state"]
             env:
-              UPGRADE_NIGHT_MODE: dryrun
-              # Lane-A classes live mode may merge (comma-separated). Empty: live mode
-              # would merge nothing. Story 556 names the first class.
-              UPGRADE_NIGHT_LIVE_CLASSES: ""
+              # OP556, the first live night: one PR, at this exact head, on this one night (the
+              # New York date of the merge window; keep the quotes), from 01:30 to 03:45, and
+              # nothing else.
+              # The day after, when the merge is verified (or reverted and that is
+              # verified), a second PR sets dryrun, "" and no pin again.
+              UPGRADE_NIGHT_MODE: live
+              UPGRADE_NIGHT_LIVE_CLASSES: stateless-leaf
+              UPGRADE_NIGHT_PILOT_PR: "5617"
+              UPGRADE_NIGHT_PILOT_HEAD: "1c9c4aa4321b7979d0c381cec915843f05b773e1"
+              UPGRADE_NIGHT_PILOT_NIGHT: "2026-12-30"
               # OP753: one merged PR number for a rollback drill. Empty during normal runs.
               UPGRADE_NIGHT_REVERT_DRILL_PR: ""
             resources:
