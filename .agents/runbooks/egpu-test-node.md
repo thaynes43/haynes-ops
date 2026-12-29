@@ -166,8 +166,10 @@ cluster is not Ready. Talos upgrades still proceed, while a **Kubernetes version
 stalls at "waiting for the cluster to be ready"** until the box joins or leaves the template.
 
 1. Read the hardware (read-only Reader SA) and check it against the machine block:
-   `omnictl get machinestatus 77d65c00-5811-11ef-b65b-a8751caa6100 -o yaml`. As of
-   2026-10-02 the block matches this box:
+   `omnictl get machinestatus 77d65c00-5811-11ef-b65b-a8751caa6100 -o json | jq '.spec | {hardware, network, securitystate}'`.
+   Never print the whole record: it holds the join token
+   ([talos-omni-gotchas](../reference/talos-omni-gotchas.md) §9). As of 2026-10-02 the
+   block matches this box:
    - CPU AMD Ryzen 9 8945HS, so `amd-ucode`. Swap to `intel-ucode` on an Intel board.
    - NICs: eth0 is RTL8125 `58:47:ca:77:8d:d7` (cabled, metric 100) and eth1 is RTL8125
      `58:47:ca:77:8d:d6` (metric 2000), both pinned by lowercase MAC (gotcha #1). A new

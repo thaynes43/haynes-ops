@@ -7,7 +7,7 @@
 // "The morning summary (story 554)". Node 24 only, no dependencies.
 //
 // WHAT. Every tick composes from what the tick supplies: the open-PR records (the table),
-// the dashboard's pre-PR pending names, the verifier's records (data.verify), the
+// the dashboard's pre-PR names (two sections), the verifier's records (data.verify), the
 // history document (upgrade-ledger, as the history phase left it), the history's own verdict
 // and the claims step, plus work orders that held Lane A during the merge window. The text
 // is in plain words, at most night.summary.max_bytes (1000, under
@@ -41,7 +41,7 @@ export function summaryConfig(rules) {
 }
 
 // ── outside text ────────────────────────────────────────────────────────────────────
-const TOKEN = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})\b/g;
+const TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9]+_eyJ[\w.-]*|(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,})\b)/g;
 export function clean(s, cap) {
   let t = String(s ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').replace(/\s+/g, ' ').trim().replace(TOKEN, '[redacted]');
   if (cap && [...t].length > cap) t = `${[...t].slice(0, Math.max(1, cap - 3)).join('').trimEnd()}...`;
@@ -49,9 +49,23 @@ export function clean(s, cap) {
 }
 const bytes = s => Buffer.byteLength(s, 'utf8');
 
-// The caller checks the issue's identity. A missing section means clear only in a
-// recognizable dashboard with its dependency inventory. An incomplete section is unknown.
-export function parsePendingApproval(body) {
+// Two sections of the Renovate dashboard hold updates without a pull request. Renovate writes
+// no heading for an empty section (getBranchesListMd in its dependency-dashboard.ts, read at
+// 45.57.0). So no heading means zero only when the rest is what Renovate writes: the inventory,
+// which comes last, is there and closed, and every heading and checkbox is one of these.
+const DASHBOARD_HEADINGS = new Set(['Config Migration Needed', 'Config Migration Needed (Blocked)', 'Repository Problems', 'Deprecations / Replacements',
+  'Abandoned Dependencies', 'Pending Approval', 'Group Size Not Met', 'Awaiting Schedule', 'Rate-Limited', 'Errored', 'PR Creation Approval Required',
+  'PR Edited (Blocked)', 'Pending Status Checks', 'Pending Branch Automerge', 'Other Branches', 'Open', 'PR Closed (Blocked)', 'Vulnerabilities']);
+const DASHBOARD_BOX = /^- \[[ xX]\] <!-- (?:(?:approve|approveGroup|approvePr|other|rebase|recreate|retry|unlimit|unpend|unschedule)-branch=\S+|approve-all-pending-prs|create-all-(?:awaiting-schedule|rate-limited)-prs|create-config-migration-pr|rebase-all-open-prs) -->/;
+const knownLayout = lines => lines.map(line => line.trim()).every(line => /^##?[ \t]/.test(line)
+  ? DASHBOARD_HEADINGS.has(line.replace(/^##[ \t]+/, '')) : !/^[-*+] \[.?\]/.test(line) || DASHBOARD_BOX.test(line));
+
+export const parsePendingApproval = body => parseSection(body, 'Pending Approval', 'approve', 'approve-all-pending-prs', 'The following branches are pending approval.');
+export const parseAwaitingSchedule = body => parseSection(body, 'Awaiting Schedule', 'unschedule', 'create-all-awaiting-schedule-prs', 'The following updates are awaiting their schedule.');
+
+// The names of the rows without a pull request, [] when the section is empty, null for
+// unknown. The caller checks the issue's identity.
+function parseSection(body, title, box, bulk, intro) {
   if (typeof body !== 'string' || body.length > 64 * 1024) return null;
   const lines = body.split(/\r?\n/);
   const inventory = lines.findIndex(line => line.trimEnd() === '## Detected Dependencies');
@@ -67,25 +81,28 @@ export function parsePendingApproval(body) {
   }
   if (containers.length) return null;
 
-  const headings = lines.flatMap((line, i) => /^ {0,3}#{1,6}[ \t]+Pending[ \t]+Approval\b/i.test(line) ? [i] : []);
-  if (!headings.length) return /<!--\s*approve-(?:branch|all-pending-prs)\b/.test(body) ? null : [];
-  const [start] = headings;
-  if (headings.length !== 1 || start >= inventory || lines[start].trimEnd() !== '## Pending Approval') return null;
-  const end = lines.findIndex((line, i) => i > start && /^ {0,3}#{1,2}[ \t]+/.test(line));
+  const heading = new RegExp(`^ {0,3}#{1,6}[ \\t]+${title.replace(' ', '[ \\t]+')}\\b`, 'i');
+  const [start = -1, second] = lines.flatMap((line, i) => heading.test(line) ? [i] : []);
+  const end = start < 0 ? 0 : lines.findIndex((line, i) => i > start && /^ {0,3}#{1,2}[ \t]+/.test(line));
+  const mark = new RegExp(`<!--\\s*(?:${box}-branch|${bulk})\\b`);
+  if (lines.some((line, i) => (i < start || i >= end) && mark.test(line))) return null; // its rows are somewhere else too
+  if (start < 0) return knownLayout(lines.slice(0, inventory)) ? [] : null;
+  if (second !== undefined || start >= inventory || lines[start].trimEnd() !== `## ${title}`) return null;
+  const bulkRow = new RegExp(`^- \\[[ xX]\\] <!-- ${bulk} -->[ \\t]*.+$`);
+  const branchRow = new RegExp(`^- \\[[ xX]\\] <!-- ${box}-branch=(renovate\\/[\\w./@+-]+) -->[ \\t]*([^<>]+)$`);
   const namesByBranch = new Map();
   for (const line of lines.slice(start + 1, end)) {
     const row = line.trim();
     // Renovate can start the label immediately after the checkbox marker.
-    if (!row || /^The following branches are pending approval\./.test(row) || /^### [^#]/.test(row)
-      || /^- \[[ xX]\] <!-- approve-all-pending-prs -->[ \t]*.+$/.test(row)) continue;
-    const match = /^- \[[ xX]\] <!-- approve-branch=(renovate\/[\w./@+-]+) -->[ \t]*([^<>]+)$/.exec(row);
+    if (!row || row.startsWith(intro) || /^### [^#]/.test(row) || bulkRow.test(row)) continue;
+    const match = branchRow.exec(row);
     if (!match) return null;
-    const [, branch, title] = match;
-    if (/^\[.+\]\(\.\.\/pull\/\d+\)(?: \(.+\))?$/.test(title)) {
+    const [, branch, text] = match;
+    if (/^\[.+\]\(\.\.\/pull\/\d+\)(?: \(.+\))?$/.test(text)) {
       namesByBranch.set(branch, null);
       continue;
     }
-    const name = clean(title.replaceAll('`', ''))
+    const name = clean(text.replaceAll('`', ''))
       .replace(/^[a-z]+(?:\([^)]+\))?!?: /i, '')
       .replace(/^(?:update|pin) (?:(?:docker )?image |chart |dependency )?/i, '')
       .replace(/^\S+/, word => {
@@ -129,9 +146,12 @@ function shortReason(klass, reason) {
 // in: { now, mode, rules, prev (parseMorning), records (open-PR lane records), verify (the
 // verifier's records, data.verify items), doc (the history document or null), historyNote
 // ({ needs_person, line } from the history phase), claims (summary.claims), and workOrders
-// ({ inWindow, claimed } from the tick's work-order gate), and pendingApproval (names
-// from this tick, or null for unknown) }.
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval }) {
+// ({ inWindow, claimed } from the tick's work-order gate), pendingApproval and
+// awaitingSchedule (names from this tick, or null for unknown; the message shows only the
+// first), dashboardAt (when the Renovate issue last changed, or null), and pilotShadow (OP1544, dry-run only: { prs, error }
+// from the tick's pilot shadow; undefined adds nothing) }.
+export const SHADOW_FACTS_MAX = 40;
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -141,11 +161,10 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   const inWindow = at => { const t = Date.parse(at); return Number.isFinite(t) && t > Date.parse(from) && t <= now; };
   const N = cfg.max_name_chars || 40, R = cfg.max_reason_chars || 90;
   const facts = { night, window_from: from, mode, merged: [], verified: [], checking: [], failed: [], reverted: [], waits: { needs_person: [], awaiting_pin: [], blocked: [], owner: [], history: null }, claims: [], unreadable: [] };
-  if (pendingApproval !== undefined) {
-    facts.renovate_pending_approval = pendingApproval === null
-      ? { count: null, names: [] }
-      : { count: pendingApproval.length, names: pendingApproval.map(name => clean(name, N)) };
-  }
+  const listed = names => ({ count: names?.length ?? null, names: (names ?? []).map(name => clean(name, N)) });
+  if (pendingApproval !== undefined) facts.renovate_pending_approval = listed(pendingApproval);
+  if (awaitingSchedule !== undefined) facts.renovate_awaiting_schedule = listed(awaitingSchedule);
+  if (dashboardAt !== undefined) facts.renovate_issue_updated_at = Number.isFinite(Date.parse(dashboardAt)) ? iso(Date.parse(dashboardAt)) : null;
 
   // merged and reverted: the history's events in the window
   if (!doc || !Array.isArray(doc.events)) facts.unreadable.push('the history (upgrade-ledger): what merged and what was reverted are not known');
@@ -200,6 +219,25 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     }
   }
   facts.work_orders = orders;
+
+  // OP1544: the night's pilot shadow, facts only (the text does not change). Each lane-A PR's
+  // last answer, and, carried through the night's ticks, when and at which head it last
+  // qualified. A tick that did not get to a PR ("not checked: ...", the PRs take turns) leaves
+  // the last real answer for the same head. At most SHADOW_FACTS_MAX entries, newest answer first.
+  if (pilotShadow !== undefined) {
+    const valid = x => x && Number.isSafeInteger(x.pr) && x.pr > 0;
+    const prior = same && Array.isArray(prev.facts?.pilot_shadow) ? prev.facts.pilot_shadow.filter(valid) : [];
+    const byPr = new Map(prior.map(x => [x.pr, x]));
+    for (const x of (Array.isArray(pilotShadow?.prs) ? pilotShadow.prs : []).filter(valid)) {
+      const old = byPr.get(x.pr), head = /^[0-9a-f]{40}$/.test(x.head || '') ? x.head : null, yes = x.qualifies === true;
+      const ticks = (Number.isSafeInteger(old?.ticks) ? old.ticks : 0) + 1, unchecked = v => /^not checked: /.test(v.first_blocker || '');
+      if (old && old.head === head && unchecked(x) && !unchecked(old)) { byPr.set(x.pr, { ...old, ticks }); continue; }
+      byPr.set(x.pr, { pr: x.pr, head, qualifies: yes, first_blocker: yes ? null : clean(x.first_blocker, R * 2), at: iso(now),
+        qualified_at: yes ? iso(now) : old?.qualified_at ?? null, qualified_head: yes ? head : old?.qualified_head ?? null, ticks });
+    }
+    facts.pilot_shadow = [...byPr.values()].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0) || a.pr - b.pr).slice(0, SHADOW_FACTS_MAX);
+    if (pilotShadow?.error || !Array.isArray(pilotShadow?.prs)) facts.pilot_shadow_error = clean(pilotShadow?.error || 'the pilot shadow gave no answer this tick', R * 2);
+  }
   return facts;
 }
 
@@ -427,12 +465,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.

@@ -1,0 +1,16 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/servicemonitor_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: upgrade-exporter
+  namespace: observability
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: upgrade-exporter
+  endpoints:
+    - port: metrics
+      interval: 1m
+      # Two reads of the Kubernetes API may take 10 seconds each.
+      scrapeTimeout: 30s

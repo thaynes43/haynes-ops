@@ -50,8 +50,9 @@ is where the cost is:
   the node** (non-destructive; not a wipe). See
   [`talos-omni-gotchas.md`](talos-omni-gotchas.md) §2.
 - **omni#2382 reboot-loop trap:** only add a kernel arg where it is NOT already
-  in the running cmdline. Check `talosctl -n <ip> read /proc/cmdline` first; a
-  duplicate can wedge the node in an endless reboot loop.
+  in the running cmdline. Check for that one argument first, as shown in
+  [`talos-omni-gotchas.md`](talos-omni-gotchas.md) §2 (the whole line holds the join
+  token); a duplicate can wedge the node in an endless reboot loop.
 - **Vector side:** kernel logs land on **UDP :6050**. When enabling this, add a
   second `socket` source (`address: 0.0.0.0:6050`) + a `talos-kernel` port on the
   vector LB service + a `loki` sink with `log_type="kernel"`. The port convention

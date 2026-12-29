@@ -1,0 +1,15 @@
+{
+ "apiVersion": "v1",
+ "kind": "ConfigMap",
+ "metadata": {
+  "name": "upgrade-lane-state",
+  "namespace": "upgrade-agent"
+ },
+ "data": {
+  "mode": "dryrun",
+  "morning": "{\"schema\":\"haynes.upgrade-morning/v1\",\"night\":\"2026-12-28\",\"facts\":{\"renovate_pending_approval\":{\"count\":4,\"names\":[\"home-assistant group (ghcr.io/coder/c...\",\"goauthentik/server to v2026.11.1\",\"authentik to 2026.11.1\",\"ha-mcp to v10\"]}}}",
+  "summary": "{\"mode\":\"dryrun\",\"at\":\"2026-12-28T10:45:06.050Z\",\"owed_work\":{\"built\":true,\"mode\":\"dryrun\",\"paused\":false,\"outstanding\":[],\"control\":\"open\"},\"history\":{\"configmap\":\"upgrade-agent/upgrade-ledger\",\"read\":\"read at resourceVersion 1011116314\",\"written\":false,\"write\":\"not-needed\",\"why_not\":\"nothing new this tick\"}}",
+  "updated": "2026-12-28T10:45:06.050Z",
+  "verify": "{\"done\":{\"renovate-pr:d97248723235528680629660\":\"failed 2026-12-04T06:45:06.794Z\",\"renovate-pr:ae063e3f084367cf790d9480\":\"verified 2026-12-15T06:15:06.447Z\",\"renovate-pr:6a4bee47aca8a8b4ebd2aa88\":\"verified 2026-12-15T07:15:06.446Z\",\"renovate-pr:a3a63ecff33e3ae8269224fd\":\"failed 2026-12-15T07:15:06.446Z\",\"renovate-pr:b64d6a189df39ca49659d190\":\"verified 2026-12-23T06:30:06.688Z\",\"renovate-pr:59be0b1d03a1be85c4f39f01\":\"verified 2026-12-25T09:45:05.283Z\",\"renovate-pr:781213d5bec6069c9af0a4a2\":\"given-up 2026-12-26T06:00:28.184Z\",\"renovate-pr:e8e217ac74374d0d8c5538a5\":\"verified 2026-12-28T06:30:05.975Z\",\"renovate-pr:e6239a4eeb84c86e009aa8c1\":\"verified 2026-12-28T06:30:05.975Z\",\"renovate-pr:498cb9a4a7b9796ce9d7fbae\":\"verified 2026-12-28T06:30:05.975Z\",\"renovate-pr:9b2841d7e1c2052684418d0a\":\"verified 2026-12-28T06:30:05.975Z\"},\"schema\":\"haynes.upgrade-verify/v1\",\"since\":\"2026-11-16T13:02:37.000Z\",\"items\":{},\"at\":\"2026-12-28T10:45:06.050Z\"}"
+ }
+}

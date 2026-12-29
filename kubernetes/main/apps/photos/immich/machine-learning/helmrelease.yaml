@@ -89,7 +89,7 @@ spec:
               # Renovate's docker versioning treats the suffix as part of the
               # version's compatibility, so it only ever proposes other -cuda tags,
               # and the immich monorepo group still bumps it with the server.
-              tag: v4.0.0-cuda@sha256:32c589803e46cfbc8bab0994e4974a6d3266e79abf65c4ae7394d5efd58128d8
+              tag: v4.0.1-cuda@sha256:2706febbca9f005b4eddb8c0e4dac827f627e510a6c68d8212acb24775cfd92f
             env:
               TZ: America/New_York
               IMMICH_MEDIA_LOCATION: /usr/src/app/upload
