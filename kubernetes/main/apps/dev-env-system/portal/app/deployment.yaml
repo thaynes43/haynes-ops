@@ -79,7 +79,9 @@ spec:
           # Current pin: dev-env main 2a6dd173 (dev-env#1388, OP1547, and dev-env#1394, OP219); publish run 52623228012 signed and verified this exact digest.
           # The page of one open session gains a "Resources" part: requested, configured and actual CPU and memory, the /tmp cap and free HOME.
           # It says Unknown where the operator has no reading. During a routine Claude login refresh Remote Control reads "login changing over", not "login required" (dev-env#1370).
-          # A slow or failed sign-in shows a page that leads back to the same request (dev-env#1394). An expired or used login still signs nobody in.
+          # A slow or failed sign-in shows a page that leads back to the same request if the login can still be matched, and otherwise to the Asks list (dev-env#1394).
+          # An expired or used login still signs nobody in.
+          # The pod is ready before it has used its database: open one page signed in after a pin, before calling it proved.
           # With operator sha-e0dfaa2 it works too: Resources says Unknown, and a refresh still reads "Login required".
           # Also since b0bcebdd: shared session types, pgx 5.14.1 and Go 1.27.5.
           # Rollback target: sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325.
