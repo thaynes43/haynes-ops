@@ -439,9 +439,12 @@ The `upgrade-night` controller's settings govern ordinary merges.
 | `UPGRADE_NIGHT_MODE` | `dryrun` | `dryrun` or `live`. Anything else exits 3 before a read. |
 | `UPGRADE_NIGHT_LIVE_CLASSES` | `""` | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
 | `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | Unset | Both are required. The PR number and full SHA must match the same open candidate on every read. |
+| `UPGRADE_NIGHT_PILOT_NIGHT` | Unset | Required with the pin: the one night it is good for, as a quoted `"YYYY-MM-DD"`. The night is the New York date on which its merge window (01:30 to 04:45) opens. Missing, malformed or another date: no merge. |
 
 - OP556 owns activation. OP1236 ships dry-run, an empty allowlist and drill, both
-  write switches off, and both pin fields unset. The isolated tests assert those settings.
+  write switches off, and the pin fields unset. The isolated tests assert those settings.
+- The night (OP556) holds a new merge only. A merge already made is still verified and, when
+  it fails, still reverted, on any later night and whatever the setting says by then.
 - Live mode, and any run with `--write-state`, refuses (exit 3, before a read) when
   `UPGRADE_NIGHT_NOW` is set. A lock taken at a pinned future time would carry that
   time's expiry. The variable is for a local read-only run. The selftests pin the clock
@@ -655,6 +658,13 @@ The outcome of the call:
   URL and have a settled artifact. The tick checks its UID, generation and
   artifact revision again under the change lock. The exact-head image pin proof
   still limits the proposed change to one line in the HelmRelease.
+- The pilot waits for every earlier merge that reaches its target, its chain or a
+  cluster-wide part and has no final verdict yet (OP556). With one open, a failure could not
+  be pinned on the pilot, and the lane would not revert it. The tick looks in the history and
+  at main's newest Renovate commits that the history does not hold yet, at selection and again
+  just before the merge call. Unreadable holds. An earlier merge usually settles on its second
+  reading, 15 to 30 minutes after the first tick that sees it. A change that lands *after* the
+  pilot's merge still makes the result `cannot-tell`, or `escalated` with no revert.
 - The leaf needs one unique Gatus inventory mapping and one matching raw Prometheus
   series with a fresh successful sample. After the merge, verification requires the
   squash revision to be applied, the exact expected image digest on the new pods,
@@ -699,7 +709,8 @@ A dry-run tick asks of every open lane-A PR what a live tick would answer if tha
 pinned at its own head, up to live's first write. It calls the functions live calls, in
 the same order: the record rule (`pilotRecordRefusal`), the PR's gates, the exact-head
 checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), the Gatus
-witness, the revert destination, and then what live's merge step reads: `evaluate()` (the
+witness, the earlier merges without a final verdict (`openMergesRefusal`), the revert
+destination, and then what live's merge step reads: `evaluate()` (the
 PR's state and mergeability, its commit, every check and status, whether the head is behind
 main) and the settle gate. For the PR that the tick's own rehearsal was of
 (`summary.merge_step`), it takes the rehearsal's answer. Last it asks what live asks as it
@@ -716,7 +727,7 @@ that has a blocker gets no further check. Live mode does not run the shadow.
   take, an expired live lock whose merge nobody has proved (a local run takes no lock, and
   reads this too), a shepherd Job that can merge (F4), gates older than live accepts at the merge
   call), `activation` (what an activation PR sets: live mode with an explicit
-  `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
+  `UPGRADE_NIGHT_PILOT_PR`, `_HEAD` and `_NIGHT`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
   verdict and claim writes with a token that can merge), `not_checked` (below), `deep_checked` (PRs that got the runtime reads),
   `unchecked` (the PRs that did not get every check this tick, because of the limit of 5 or
   of the time), `omitted` (PRs past the 50th) and `error`.

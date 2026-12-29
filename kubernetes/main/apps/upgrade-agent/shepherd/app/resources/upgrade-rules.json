@@ -1485,6 +1485,7 @@
           "kubernetes/main/apps/home-automation/zwave/app",
           "kubernetes/main/apps/media",
           "kubernetes/main/apps/network/multus/app",
+          "kubernetes/main/apps/observability/alloy/app",
           "kubernetes/main/apps/observability/gatus/app",
           "kubernetes/main/apps/observability/kromgo/app",
           "kubernetes/main/apps/observability/mcp-grafana/app",

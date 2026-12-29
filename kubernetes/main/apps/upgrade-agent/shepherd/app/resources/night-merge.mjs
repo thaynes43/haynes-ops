@@ -120,6 +120,16 @@ export function parseLiveClasses(text) {
 export function pilotPin(pr, head) {
   return /^[1-9]\d*$/.test(pr || '') && Number.isSafeInteger(Number(pr)) && SHA.test(head || '') ? { pr: Number(pr), head } : null;
 }
+// The one night a pin is good for (OP556, UPGRADE_NIGHT_PILOT_NIGHT): the date, in
+// night.timezone (New York), on which that night's merge window opens. The window (01:30 to
+// 04:45) lies inside one local date, so a time belongs to the night when nightOf() gives that
+// date. Missing, malformed or another date holds the merge. It holds only a NEW merge, and it
+// is no startup refusal (exit 3): that would also stop verification and an owed revert.
+export function pilotNightRefusal(night, at, tz) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(night || '')) return 'UPGRADE_NIGHT_PILOT_NIGHT must name the one night of the pin, as YYYY-MM-DD';
+  const today = tz ? nightOf(at, tz) : 'an unknown date';
+  return today === night ? null : `the pin is for the night of ${night} only, and this is ${today}`;
+}
 
 // ── the token: the permission JSON the mint-token init container sent to GitHub ─────
 // GitHub mints exactly the permissions requested or refuses the mint, so this file names
@@ -645,8 +655,9 @@ export function scopeHits(path, scope, rules) {
 // READ-ONLY: the commits from base (exclusive) to head (inclusive), each with its files.
 // One compare, then one commit read per commit. complete false (and why) when the range
 // cannot be read in full: a failed read, more than max commits, a diverged base, a commit
-// with 300 or more files (GitHub's first page).
-export function readCommitRange(repo, base, head, run, max = 50) {
+// with 300 or more files (GitHub's first page). keep (OP556): a test of a listed commit; the
+// commits it turns down are left out, and their files are not read.
+export function readCommitRange(repo, base, head, run, max = 50, keep = null) {
   const out = { base, head, status: null, commits: [], complete: false, why: null };
   if (!SHA.test(base || '') || !/^([0-9a-f]{40}|main)$/.test(head || '')) { out.why = `unreadable: the range ${short(base)}...${head}`; return out; }
   const cmp = parse(tryRun(run, 'gh', ['api', `repos/${repo}/compare/${base}...${head}?per_page=100`]));
@@ -656,7 +667,7 @@ export function readCommitRange(repo, base, head, run, max = 50) {
   const list = Array.isArray(cmp.commits) ? cmp.commits : null;
   if (!list) { out.why = `unreadable: the commits of compare ${short(base)}...${head}`; return out; }
   if (cmp.ahead_by > max || (Number.isInteger(cmp.total_commits) && cmp.total_commits !== list.length) || list.length !== cmp.ahead_by) { out.why = `${cmp.ahead_by} commits in ${short(base)}...${head}, more than one read can attribute (limit ${max}, listed ${list.length})`; return out; }
-  for (const c of list) {
+  for (const c of keep ? list.filter(keep) : list) {
     const full = parse(tryRun(run, 'gh', ['api', `repos/${repo}/commits/${c.sha}`]));
     const files = Array.isArray(full?.files) ? full.files : null;
     if (!SHA.test(c?.sha || '') || !files) { out.why = `unreadable: the files of commit ${short(c?.sha)}`; return out; }

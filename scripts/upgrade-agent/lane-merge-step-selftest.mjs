@@ -1268,10 +1268,10 @@ M.laneMergeStep({ mode: 'live', subject: { pr: 3915, head: '${HEAD}', class: 'cl
     'OP1544 shadow (static): its source calls no write, merge, lock, history, claim, spawn or fetch function', body.length);
   const assess = src.slice(src.indexOf('async function assessPilot('), src.indexOf('// ── OP1544: the pilot shadow'));
   const adds = [...assess.matchAll(/\badd\(([A-Za-z.]+)\(/g)].map(m => m[1]);
-  ok(JSON.stringify(adds) === JSON.stringify(['strictCheckRefusal', 'pilotControllerRefusal', 'H.pilotHistoryRefusal', 'pilotRecoveryRefusal', 'recoverable']) &&
-    ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotVerifierRefusal(', 'pilotWritesRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
+  ok(JSON.stringify(adds) === JSON.stringify(['strictCheckRefusal', 'pilotControllerRefusal', 'H.pilotHistoryRefusal', 'pilotRecoveryRefusal', 'openMerges', 'recoverable']) &&
+    ['pilotRecordRefusal(', 'strictCheckRefusal(', 'pilotControllerRefusal(', 'H.pilotHistoryRefusal(', 'pilotVerifierRefusal(', 'pilotWritesRefusal(', 'V.pilotImageChange(', 'imagePinHold(', 'pilotLeaf(', 'V.pilotAppWitness(', 'V.openMergesRefusal(', 'M.pilotRevertRefusal('].every(f => body.includes(f)) &&
     /const item = pilotItem\(/.test(readFileSync(join(RES, 'upgrade-history.mjs'), 'utf8').split('export function reservePilot(')[1]) && body.includes('H.pilotItem(') &&
-    N.NOT_CHECKED[0] === 'the rollback claim' && src.includes('const reason = pilotRecordRefusal(candidate, PILOT);'),
+    N.NOT_CHECKED[0] === 'the rollback claim' && src.includes('const reason = pilotRecordRefusal(candidate, PILOT) ?? M.pilotNightRefusal('),
   'OP1544 shadow (static): the live preflight\'s rule calls are the known set, and the shadow calls each of them (the recovery rule as its two halves, the claim listed as not checked)', JSON.stringify(adds));
   // live's merge step: what it asks between the lock take and the dry-run answer, and between that
   // and the merge call. A new check there must be added to the shadow (or to NOT_CHECKED), then here.
