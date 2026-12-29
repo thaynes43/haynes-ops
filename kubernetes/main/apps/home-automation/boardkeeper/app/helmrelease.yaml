@@ -71,6 +71,25 @@ spec:
     defaultPodOptions:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      # Never on one node with Home Assistant (OP1570; README, "Where it runs"). There the HTTP rule of networkpolicy.yaml gives 503 for
+      # as long as both stay, and no restart helps. Home Assistant is bound to zone m, so this one is bound to zone w. The two network
+      # labels are the cause itself: a node with an address in a network where Home Assistant has a card. They hold also if zones change.
+      # No podAntiAffinity: it would bind Home Assistant too, and that one must always be able to start.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: topology.kubernetes.io/zone
+                    operator: In
+                    values: ["w"]
+                  - key: network.haynesops.com/sonos
+                    operator: DoesNotExist
+                  - key: network.haynesops.com/iot
+                    operator: DoesNotExist
+                  # talosw04 has no Ceph driver, so the volume could not come along.
+                  - key: haynesops.com/gpu-test
+                    operator: DoesNotExist
       # Ask for the exact name first. The policy lets no other through.
       dnsConfig:
         options:
