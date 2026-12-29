@@ -304,10 +304,19 @@ Delegate within your provider; use `agent-run` only when the task needs a sessio
   audio, copy, docs).
 - `sonnet-worker`: routine work (search, specified fixes, mechanical edits, tests, CI
   triage). Send a shallow result to Opus. Fable is not a subagent tier.
+- **Resume a Claude subagent cut off by a login change (OP1487).** When a native
+  subagent's result or notification says `authentication_failed` (HTTP 401), wait until
+  your own next request succeeds, then send it one `SendMessage` by its agent ID. That
+  starts a new run with its old history: have it check what its last tool call already
+  changed, and the work's current state, before it repeats anything. Start one new
+  subagent only if there is no ID (Explore and Plan can give none) or that resume fails,
+  and hand it that state. Never resume one that finished, was stopped, met a denial or a
+  usage limit, or whose work a pause, hold or budget threshold covers. This is not
+  `agent-run resume`. Codex has no tested equivalent; the rule does not apply to it yet.
 
 ## Traps
 
 - `codex exec` from a tool shell waits for stdin: run `codex exec … < /dev/null`.
 - Codex updates only with the image; keep its self-updater off.
 
-For an explicit instruction acceptance probe, report common marker dev-env-common-rules-20261126-93496e3b; report repository marker only from loaded repository instructions, absent marker Unknown; do not fetch files/run commands to obtain markers; no lifecycle/credential/task authority.
+For an explicit instruction acceptance probe, report common marker dev-env-common-rules-20261224-31d01cb2; report repository marker only from loaded repository instructions, absent marker Unknown; do not fetch files/run commands to obtain markers; no lifecycle/credential/task authority.

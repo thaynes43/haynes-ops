@@ -38,7 +38,7 @@ ARG KUBECTL_VERSION=v1.37.4
 # renovate: datasource=github-releases depName=fluxcd/flux2
 ARG FLUX_VERSION=2.10.2
 # renovate: datasource=github-releases depName=cli/cli
-ARG GH_VERSION=2.107.0
+ARG GH_VERSION=2.108.0
 # renovate: datasource=github-releases depName=helm/helm
 ARG HELM_VERSION=4.3.3
 # renovate: datasource=github-releases depName=kubernetes-sigs/kustomize extractVersion=^kustomize/v(?<version>.+)$
@@ -52,21 +52,21 @@ ARG YQ_VERSION=4.55.1
 # renovate: datasource=github-releases depName=go-task/task extractVersion=^v(?<version>.+)$
 ARG TASK_VERSION=3.55.0
 # renovate: datasource=github-releases depName=opentofu/opentofu extractVersion=^v(?<version>.+)$
-ARG OPENTOFU_VERSION=1.13.11
+ARG OPENTOFU_VERSION=1.13.14
 # renovate: datasource=github-releases depName=restic/restic extractVersion=^v(?<version>.+)$
 ARG RESTIC_VERSION=0.20.0
 # talosctl — read-only node triage (dmesg/logs/get) via apid; MUST track the cluster's
 # Talos version (nodes run v1.13.3). Same style as kubectl: the `v` lives in the ARG.
 # renovate: datasource=github-releases depName=siderolabs/talos
-ARG TALOSCTL_VERSION=v1.14.8
+ARG TALOSCTL_VERSION=v1.15.0
 # omnictl — read-only Omni machine/cluster status against SaaS Omni (the self-hosted
 # instance was decommissioned 2026-09-22); tracks upstream siderolabs/omni releases,
 # which stay API-compatible with nearby omnictl versions. renovate: datasource=github-releases depName=siderolabs/omni
-ARG OMNICTL_VERSION=v1.14.2
+ARG OMNICTL_VERSION=v1.15.2
 # renovate: datasource=github-releases depName=coder/code-server extractVersion=^v(?<version>.+)$
-ARG CODE_SERVER_VERSION=4.150.0
+ARG CODE_SERVER_VERSION=4.151.0
 # renovate: datasource=github-releases depName=astral-sh/uv
-ARG UV_VERSION=0.13.15
+ARG UV_VERSION=0.14.0
 # ── claude-code ── NOTE: this prose sits ABOVE the `# renovate:` line ON PURPOSE.
 # See the "version numbers in comments" warning at the top of this ARG block.
 # 2.1.251 (2026-08-29): catching up 35 releases of drift. 2.1.217 was pinned by
@@ -96,8 +96,13 @@ ARG UV_VERSION=0.13.15
 # >=2.1.284, and this version also repoints the `sonnet` alias to it. That floor is
 # load-bearing: Sonnet 5.5 is the subagent tier for routine coding and tests in
 # config/claude/CLAUDE.md, and it has an agent-run picker row.
+# 2.1.354 (2026-12-28): Claude Opus 5.6. This is the first version that knows
+# `claude-opus-5-6`. An older CLI does not reject the id: it runs it as unrecognized,
+# with a 32K output cap and effort `high` when no --effort is passed. That floor is
+# load-bearing for the dev-env-ops wo-* and rem-* lanes. This version also repoints
+# the `opus` and `sonnet` aliases to 5.6.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.347
+ARG CLAUDE_CODE_VERSION=2.1.358
 # Codex is installed at BOOT as the managed STANDALONE (dev-init.sh), not via npm —
 # only the standalone can run `codex remote-control`. This pins that standalone
 # version; @openai/codex npm releases track the same numbers as the rust-v* GitHub
@@ -129,9 +134,9 @@ ARG CLAUDE_CODE_VERSION=2.1.347
 # CLAUDE.md since 2026-10-03 and does not exist to an older client: 0.158.0's cache
 # never lists it.
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.177.4
+ARG CODEX_VERSION=0.180.0
 # renovate: datasource=npm depName=tsx
-ARG TSX_VERSION=4.23.16
+ARG TSX_VERSION=4.23.17
 # ── pnpm ── prose ABOVE the annotation on purpose (see the warning above).
 # This global pnpm is only the FALLBACK. Since pnpm 11, a repo whose package.json
 # pins `packageManager: pnpm@<x>` gets that exact version downloaded and run
@@ -147,9 +152,9 @@ ARG TSX_VERSION=4.23.16
 # whatever this ARG happened to be. It never did — Renovate had been rewriting the
 # number inside the comment on every bump, manufacturing a fact that was never true.)
 # renovate: datasource=npm depName=pnpm
-ARG PNPM_VERSION=12.29.0
+ARG PNPM_VERSION=12.31.0
 # renovate: datasource=npm depName=@playwright/mcp
-ARG PLAYWRIGHT_MCP_VERSION=0.0.87
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

@@ -7,7 +7,11 @@ metadata:
 data:
   # URLS
   IMMICH_SERVER_URL: http://immich-server.photos.svc.cluster.local:2283
-  IMMICH_MACHINE_LEARNING_URL: http://immich-machine-learning.photos.svc.cluster.local:3003
+  # Immich v4 renamed IMMICH_MACHINE_LEARNING_URL (deprecated, still honoured
+  # by v4) to the layered-config override for machineLearning.urls. A comma
+  # list or JSON array is accepted; setting it makes that field read-only in
+  # Administration -> Settings.
+  IMMICH_CONFIG_MACHINE_LEARNING_URLS: http://immich-machine-learning.photos.svc.cluster.local:3003
   PUBLIC_IMMICH_SERVER_URL: https://immich.haynesops.com
   
   # SETTINGS

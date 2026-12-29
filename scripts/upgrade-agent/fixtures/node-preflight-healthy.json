@@ -1,0 +1,3305 @@
+{
+ "doc": "Answers of the cluster to the reads of node_preflight.py for talosm03 on a healthy day. Recorded read-only on 2026-12-28 and trimmed to the fields the script reads: no environment, images, addresses of pods, or node.kubernetes.io tolerations. The one Plex stream in it is invented. A read that is a table is a list of lines.",
+ "recorded": 1798497955,
+ "node": "talosm03",
+ "reads": {
+  "nodes": {
+   "argv": ["kubectl", "get", "-o", "json", "nodes"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {
+       "name": "talosm01",
+       "labels": {
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosm01",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "",
+        "topology.kubernetes.io/zone": "m"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosm02",
+       "labels": {
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosm02",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "",
+        "topology.kubernetes.io/zone": "m"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosm03",
+       "labels": {
+        "feature.node.kubernetes.io/nvidia-2000-ada-gpu": "true",
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosm03",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "",
+        "topology.kubernetes.io/zone": "m"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosm04",
+       "labels": {
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosm04",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "",
+        "topology.kubernetes.io/zone": "m"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosm05",
+       "labels": {
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosm05",
+        "kubernetes.io/os": "linux",
+        "node-role.kubernetes.io/control-plane": "",
+        "topology.kubernetes.io/zone": "m"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosw01",
+       "labels": {
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosw01",
+        "kubernetes.io/os": "linux",
+        "network.haynesops.com/vpn": "true",
+        "topology.kubernetes.io/zone": "w"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosw02",
+       "labels": {
+        "feature.node.kubernetes.io/intel-arrow-lake-gpu": "true",
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosw02",
+        "kubernetes.io/os": "linux",
+        "network.haynesops.com/vpn": "true",
+        "topology.kubernetes.io/zone": "w"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosw03",
+       "labels": {
+        "feature.node.kubernetes.io/intel-arrow-lake-gpu": "true",
+        "kubernetes.io/arch": "amd64",
+        "kubernetes.io/hostname": "talosw03",
+        "kubernetes.io/os": "linux",
+        "network.haynesops.com/vpn": "true",
+        "topology.kubernetes.io/zone": "w"
+       }
+      },
+      "spec": {},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "talosw04",
+       "labels": {"kubernetes.io/arch": "amd64", "kubernetes.io/hostname": "talosw04", "kubernetes.io/os": "linux", "topology.kubernetes.io/zone": "w"}
+      },
+      "spec": {"taints": [{"effect": "NoSchedule", "key": "haynesops.com/gpu-test", "value": "true"}]},
+      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+     }
+    ]
+   }
+  },
+  "talosconfig": {"argv": ["omnictl", "talosconfig", "TALOSCONFIG", "-c", "haynes-ops"], "answer": []},
+  "omni-machines": {
+   "argv": ["omnictl", "get", "clustermachinestatus", "-o", "json", "-l", "omni.sidero.dev/cluster=haynes-ops"],
+   "answer": [
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosm04"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosm05"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosw02"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosw04"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosw01"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosm01"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosw03"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosm03"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    },
+    {
+     "metadata": {"labels": {"omni.sidero.dev/cluster": "haynes-ops", "omni.sidero.dev/hostname": "talosm02"}},
+     "spec": {"ready": true, "stage": 4, "configuptodate": true, "lastconfigerror": ""}
+    }
+   ]
+  },
+  "omni-backup": {
+   "argv": ["omnictl", "get", "etcdbackupstatus", "haynes-ops", "-o", "json"],
+   "answer": [
+    {
+     "metadata": {"id": "haynes-ops"},
+     "spec": {
+      "error": "",
+      "lastbackupattempt": {"nanos": 845038044, "seconds": 1798490719},
+      "lastbackuptime": {"nanos": 845038044, "seconds": 1798490719},
+      "status": 1
+     }
+    }
+   ]
+  },
+  "etcd-members": {
+   "argv": ["talosctl", "--talosconfig", "TALOSCONFIG", "-n", "talosm01,talosm02,talosm03,talosm04,talosm05", "etcd", "members"],
+   "answer": [
+    "NODE       ID                 HOSTNAME   PEER URLS                    CLIENT URLS                  LEARNER",
+    "talosm05   0c40e2f3b237be6c   talosm05   https://192.168.40.79:2380   https://192.168.40.79:2379   false",
+    "talosm05   437a208e713ff7e5   talosm01   https://192.168.40.93:2380   https://192.168.40.93:2379   false",
+    "talosm05   c3ba6a785416f2c1   talosm02   https://192.168.40.59:2380   https://192.168.40.59:2379   false",
+    "talosm05   c83152defdcf4575   talosm03   https://192.168.40.10:2380   https://192.168.40.10:2379   false",
+    "talosm05   ee9acfc4fbce3d79   talosm04   https://192.168.40.6:2380    https://192.168.40.6:2379    false",
+    "talosm02   0c40e2f3b237be6c   talosm05   https://192.168.40.79:2380   https://192.168.40.79:2379   false",
+    "talosm02   437a208e713ff7e5   talosm01   https://192.168.40.93:2380   https://192.168.40.93:2379   false",
+    "talosm02   c3ba6a785416f2c1   talosm02   https://192.168.40.59:2380   https://192.168.40.59:2379   false",
+    "talosm02   c83152defdcf4575   talosm03   https://192.168.40.10:2380   https://192.168.40.10:2379   false",
+    "talosm02   ee9acfc4fbce3d79   talosm04   https://192.168.40.6:2380    https://192.168.40.6:2379    false",
+    "talosm03   0c40e2f3b237be6c   talosm05   https://192.168.40.79:2380   https://192.168.40.79:2379   false",
+    "talosm03   437a208e713ff7e5   talosm01   https://192.168.40.93:2380   https://192.168.40.93:2379   false",
+    "talosm03   c3ba6a785416f2c1   talosm02   https://192.168.40.59:2380   https://192.168.40.59:2379   false",
+    "talosm03   c83152defdcf4575   talosm03   https://192.168.40.10:2380   https://192.168.40.10:2379   false",
+    "talosm03   ee9acfc4fbce3d79   talosm04   https://192.168.40.6:2380    https://192.168.40.6:2379    false",
+    "talosm01   0c40e2f3b237be6c   talosm05   https://192.168.40.79:2380   https://192.168.40.79:2379   false",
+    "talosm01   437a208e713ff7e5   talosm01   https://192.168.40.93:2380   https://192.168.40.93:2379   false",
+    "talosm01   c3ba6a785416f2c1   talosm02   https://192.168.40.59:2380   https://192.168.40.59:2379   false",
+    "talosm01   c83152defdcf4575   talosm03   https://192.168.40.10:2380   https://192.168.40.10:2379   false",
+    "talosm01   ee9acfc4fbce3d79   talosm04   https://192.168.40.6:2380    https://192.168.40.6:2379    false",
+    "talosm04   0c40e2f3b237be6c   talosm05   https://192.168.40.79:2380   https://192.168.40.79:2379   false",
+    "talosm04   437a208e713ff7e5   talosm01   https://192.168.40.93:2380   https://192.168.40.93:2379   false",
+    "talosm04   c3ba6a785416f2c1   talosm02   https://192.168.40.59:2380   https://192.168.40.59:2379   false",
+    "talosm04   c83152defdcf4575   talosm03   https://192.168.40.10:2380   https://192.168.40.10:2379   false",
+    "talosm04   ee9acfc4fbce3d79   talosm04   https://192.168.40.6:2380    https://192.168.40.6:2379    false"
+   ]
+  },
+  "etcd-status": {
+   "argv": ["talosctl", "--talosconfig", "TALOSCONFIG", "-n", "talosm01,talosm02,talosm03,talosm04,talosm05", "etcd", "status"],
+   "answer": [
+    "NODE       MEMBER             DB SIZE   IN USE            LEADER             RAFT INDEX   RAFT TERM   RAFT APPLIED INDEX   LEARNER   PROTOCOL   STORAGE   ERRORS",
+    "talosm02   c3ba6a785416f2c1   572 MB    233 MB (40.65%)   ee9acfc4fbce3d79   1069437031   169         1069437031           false     3.6.12     3.6.0     ",
+    "talosm04   ee9acfc4fbce3d79   567 MB    233 MB (41.00%)   ee9acfc4fbce3d79   1069437031   169         1069437031           false     3.6.12     3.6.0     ",
+    "talosm01   437a208e713ff7e5   567 MB    233 MB (41.04%)   ee9acfc4fbce3d79   1069437031   169         1069437031           false     3.6.12     3.6.0     ",
+    "talosm03   c83152defdcf4575   570 MB    233 MB (40.84%)   ee9acfc4fbce3d79   1069437031   169         1069437031           false     3.6.12     3.6.0     ",
+    "talosm05   0c40e2f3b237be6c   572 MB    233 MB (40.64%)   ee9acfc4fbce3d79   1069437031   169         1069437031           false     3.6.12     3.6.0     "
+   ]
+  },
+  "cni-bin": {
+   "argv": [
+    "talosctl",
+    "--talosconfig",
+    "TALOSCONFIG",
+    "-n",
+    "talosm01,talosm02,talosm03,talosm04,talosm05,talosw01,talosw02,talosw03,talosw04",
+    "ls",
+    "-l",
+    "/opt/cni/bin"
+   ],
+   "answer": [
+    "NODE       MODE         UID   GID   SIZE(B)    LASTMOD           LABEL                               NAME",
+    "talosm02   drwxr-xr-x   0     0     4096       Dec 28 22:15:25   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm01   drwxr-xr-x   0     0     4096       Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm02   -rw-r--r--   0     0     11357      Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm03   drwxr-xr-x   0     0     4096       Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm03   -rw-r--r--   0     0     11357      Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm02   -rw-r--r--   0     0     2343       Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm02   -rwxr-xr-x   0     0     6259693    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosm01   -rw-r--r--   0     0     11357      Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm01   -rw-r--r--   0     0     2343       Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm01   -rwxr-xr-x   0     0     6259693    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosm01   -rwxr-xr-x   0     0     9347851    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm01   -rwxr-xr-x   0     0     17406776   Dec 19 09:02:44   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm01   -rwxr-xr-x   0     0     15336356   Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosm01   -rwxr-xr-x   0     0     8840214    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosm01   -rwxr-xr-x   0     0     6737591    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosm02   -rwxr-xr-x   0     0     9347851    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm02   -rwxr-xr-x   0     0     17406776   Dec 19 09:03:04   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm02   -rwxr-xr-x   0     0     15336356   Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosm02   -rwxr-xr-x   0     0     8840214    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosm04   drwxr-xr-x   0     0     4096       Dec 19 09:02:44   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm04   -rw-r--r--   0     0     11357      Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm04   -rw-r--r--   0     0     2343       Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm03   -rw-r--r--   0     0     2343       Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm03   -rwxr-xr-x   0     0     6259693    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosm03   -rwxr-xr-x   0     0     9347851    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm01   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw01   drwxr-xr-x   0     0     4096       Dec 19 09:02:10   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm03   -rwxr-xr-x   0     0     17406776   Dec 25 14:30:59   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm03   -rwxr-xr-x   0     0     15336356   Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosw01   -rw-r--r--   0     0     11357      Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosw01   -rw-r--r--   0     0     2343       Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm04   -rwxr-xr-x   0     0     6259693    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosm04   -rwxr-xr-x   0     0     9347851    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm02   -rwxr-xr-x   0     0     6737591    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosm02   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw02   drwxr-xr-x   0     0     4096       Dec 19 09:02:11   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm02   -rwxr-xr-x   0     0     8820680    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosm02   -rwxr-xr-x   0     0     5606278    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosm02   -rwxr-xr-x   0     0     8864997    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosm02   -rwxr-xr-x   0     0     5332267    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosm02   -rwxr-xr-x   0     0     8899791    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosm02   -rwxr-xr-x   0     0     52318892   Dec 28 22:15:25   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosm02   -rwxr-xr-x   0     0     6398844    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm04   -rwxr-xr-x   0     0     17406776   Dec 19 09:02:44   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm03   -rwxr-xr-x   0     0     8840214    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosm04   -rwxr-xr-x   0     0     15336356   Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosm03   -rwxr-xr-x   0     0     6737591    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosw02   -rw-r--r--   0     0     11357      Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm02   -rwxr-xr-x   0     0     9147409    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosw01   -rwxr-xr-x   0     0     6259693    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosw04   drwxr-xr-x   0     0     24         Dec 19 09:03:06   system_u:object_r:cni_plugin_t:s0   .",
+    "talosw04   -rwxr-xr-x   0     0     3977378    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosw04   -rwxr-xr-x   0     0     17406776   Dec 19 09:03:06   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosw03   drwxr-xr-x   0     0     4096       Dec 19 09:02:27   system_u:object_r:cni_plugin_t:s0   .",
+    "talosw04   -rwxr-xr-x   0     0     3936418    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosm04   -rwxr-xr-x   0     0     8840214    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosw03   -rw-r--r--   0     0     11357      Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm03   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw02   -rw-r--r--   0     0     2343       Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm02   -rwxr-xr-x   0     0     5576217    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosw01   -rwxr-xr-x   0     0     9347851    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosw01   -rwxr-xr-x   0     0     17406776   Dec 19 09:02:10   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosw01   -rwxr-xr-x   0     0     15336356   Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosw03   -rw-r--r--   0     0     2343       Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosw04   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosm04   -rwxr-xr-x   0     0     6737591    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosw02   -rwxr-xr-x   0     0     6259693    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosm03   -rwxr-xr-x   0     0     8820680    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosm02   -rwxr-xr-x   0     0     4921234    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   static",
+    "talosm02   -rwxr-xr-x   0     0     9051124    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm02   -rwxr-xr-x   0     0     5415563    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosw04   -rwxr-xr-x   0     0     3006626    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosw01   -rwxr-xr-x   0     0     8840214    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosw01   -rwxr-xr-x   0     0     6737591    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosw04   -rwxr-xr-x   0     0     2961570    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosm04   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw02   -rwxr-xr-x   0     0     9347851    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm03   -rwxr-xr-x   0     0     5606278    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosm02   -rwxr-xr-x   0     0     8862220    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosw03   -rwxr-xr-x   0     0     6259693    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosw01   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw04   -rwxr-xr-x   0     0     3543202    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm04   -rwxr-xr-x   0     0     8820680    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosm04   -rwxr-xr-x   0     0     5606278    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosm04   -rwxr-xr-x   0     0     8864997    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosm04   -rwxr-xr-x   0     0     5332267    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosm04   -rwxr-xr-x   0     0     8899791    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosm04   -rwxr-xr-x   0     0     52318892   Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosm02   -rwxr-xr-x   0     0     5738406    Dec 28 22:15:24   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosw02   -rwxr-xr-x   0     0     17406776   Dec 19 09:02:11   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm03   -rwxr-xr-x   0     0     8864997    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosw03   -rwxr-xr-x   0     0     9347851    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosw01   -rwxr-xr-x   0     0     8820680    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosw01   -rwxr-xr-x   0     0     5606278    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosw01   -rwxr-xr-x   0     0     8864997    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosw01   -rwxr-xr-x   0     0     5332267    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosw01   -rwxr-xr-x   0     0     8899791    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosm03   -rwxr-xr-x   0     0     5332267    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosw02   -rwxr-xr-x   0     0     15336356   Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosw03   -rwxr-xr-x   0     0     17406776   Dec 19 09:02:27   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosw01   -rwxr-xr-x   0     0     52318892   Nov 10 05:35:27   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosm03   -rwxr-xr-x   0     0     8899791    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosw02   -rwxr-xr-x   0     0     8840214    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosw03   -rwxr-xr-x   0     0     15336356   Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosw01   -rwxr-xr-x   0     0     6398844    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosw02   -rwxr-xr-x   0     0     6737591    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosw03   -rwxr-xr-x   0     0     8840214    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosm03   -rwxr-xr-x   0     0     52318892   Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosw01   -rwxr-xr-x   0     0     9147409    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosw02   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw03   -rwxr-xr-x   0     0     6737591    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosw01   -rwxr-xr-x   0     0     5576217    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosw01   -rwxr-xr-x   0     0     4921234    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   static",
+    "talosw01   -rwxr-xr-x   0     0     9051124    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosw01   -rwxr-xr-x   0     0     5415563    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosw01   -rwxr-xr-x   0     0     8862220    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosw01   -rwxr-xr-x   0     0     5738406    Nov 10 05:35:26   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosw02   -rwxr-xr-x   0     0     8820680    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosw03   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosw03   -rwxr-xr-x   0     0     8820680    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosw03   -rwxr-xr-x   0     0     5606278    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosw03   -rwxr-xr-x   0     0     8864997    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosw03   -rwxr-xr-x   0     0     5332267    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosw03   -rwxr-xr-x   0     0     8899791    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosw03   -rwxr-xr-x   0     0     52318892   Nov 10 05:33:09   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosw03   -rwxr-xr-x   0     0     6398844    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosw03   -rwxr-xr-x   0     0     9147409    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosw03   -rwxr-xr-x   0     0     5576217    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosw03   -rwxr-xr-x   0     0     4921234    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   static",
+    "talosw03   -rwxr-xr-x   0     0     9051124    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosw03   -rwxr-xr-x   0     0     5415563    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosw03   -rwxr-xr-x   0     0     8862220    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosw03   -rwxr-xr-x   0     0     5738406    Nov 10 05:33:08   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosw02   -rwxr-xr-x   0     0     5606278    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosw02   -rwxr-xr-x   0     0     8864997    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosw02   -rwxr-xr-x   0     0     5332267    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosw02   -rwxr-xr-x   0     0     8899791    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosw02   -rwxr-xr-x   0     0     52318892   Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosw02   -rwxr-xr-x   0     0     6398844    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosw02   -rwxr-xr-x   0     0     9147409    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosw02   -rwxr-xr-x   0     0     5576217    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosw02   -rwxr-xr-x   0     0     4921234    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   static",
+    "talosw02   -rwxr-xr-x   0     0     9051124    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm05   drwxr-xr-x   0     0     4096       Dec 19 09:03:20   system_u:object_r:cni_plugin_t:s0   .",
+    "talosm05   -rw-r--r--   0     0     11357      Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   LICENSE",
+    "talosm05   -rw-r--r--   0     0     2343       Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   README.md",
+    "talosm01   -rwxr-xr-x   0     0     8820680    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosm03   -rwxr-xr-x   0     0     6398844    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm04   -rwxr-xr-x   0     0     6398844    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm04   -rwxr-xr-x   0     0     9147409    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosm04   -rwxr-xr-x   0     0     5576217    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosm05   -rwxr-xr-x   0     0     6259693    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   bandwidth",
+    "talosw02   -rwxr-xr-x   0     0     5415563    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosm01   -rwxr-xr-x   0     0     5606278    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosm03   -rwxr-xr-x   0     0     9147409    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosm03   -rwxr-xr-x   0     0     5576217    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosm03   -rwxr-xr-x   0     0     4921234    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   static",
+    "talosm03   -rwxr-xr-x   0     0     9051124    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm03   -rwxr-xr-x   0     0     5415563    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosm03   -rwxr-xr-x   0     0     8862220    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosm03   -rwxr-xr-x   0     0     5738406    Dec 25 14:31:29   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosm04   -rwxr-xr-x   0     0     4921234    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   static",
+    "talosm04   -rwxr-xr-x   0     0     9051124    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm04   -rwxr-xr-x   0     0     5415563    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosm04   -rwxr-xr-x   0     0     8862220    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosw02   -rwxr-xr-x   0     0     8862220    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosm04   -rwxr-xr-x   0     0     5738406    Dec 11 12:26:53   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosw02   -rwxr-xr-x   0     0     5738406    Nov 10 05:34:04   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosm01   -rwxr-xr-x   0     0     8864997    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosm05   -rwxr-xr-x   0     0     9347851    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   bridge",
+    "talosm05   -rwxr-xr-x   0     0     17406776   Dec 19 09:03:20   system_u:object_r:cni_plugin_t:s0   cilium-cni",
+    "talosm05   -rwxr-xr-x   0     0     15336356   Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   dhcp",
+    "talosm05   -rwxr-xr-x   0     0     8840214    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   dummy",
+    "talosm05   -rwxr-xr-x   0     0     6737591    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   firewall",
+    "talosm05   -rwxr-xr-x   0     0     2891938    Aug 18 14:14:19   system_u:object_r:cni_plugin_t:s0   flannel",
+    "talosm05   -rwxr-xr-x   0     0     8820680    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   host-device",
+    "talosm05   -rwxr-xr-x   0     0     5606278    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   host-local",
+    "talosm05   -rwxr-xr-x   0     0     8864997    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   ipvlan",
+    "talosm05   -rwxr-xr-x   0     0     5332267    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosm05   -rwxr-xr-x   0     0     8899791    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosm01   -rwxr-xr-x   0     0     5332267    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   loopback",
+    "talosm01   -rwxr-xr-x   0     0     8899791    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   macvlan",
+    "talosm05   -rwxr-xr-x   0     0     52318892   Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosm01   -rwxr-xr-x   0     0     52318892   Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   multus-shim",
+    "talosm01   -rwxr-xr-x   0     0     6398844    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm01   -rwxr-xr-x   0     0     9147409    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosm01   -rwxr-xr-x   0     0     5576217    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosm01   -rwxr-xr-x   0     0     4921234    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   static",
+    "talosm01   -rwxr-xr-x   0     0     9051124    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm01   -rwxr-xr-x   0     0     5415563    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosm05   -rwxr-xr-x   0     0     6398844    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   portmap",
+    "talosm05   -rwxr-xr-x   0     0     9147409    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   ptp",
+    "talosm05   -rwxr-xr-x   0     0     5576217    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   sbr",
+    "talosm05   -rwxr-xr-x   0     0     4921234    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   static",
+    "talosm05   -rwxr-xr-x   0     0     9051124    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   tap",
+    "talosm05   -rwxr-xr-x   0     0     5415563    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   tuning",
+    "talosm05   -rwxr-xr-x   0     0     8862220    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosm05   -rwxr-xr-x   0     0     5738406    Nov 10 05:32:42   system_u:object_r:cni_plugin_t:s0   vrf",
+    "talosm01   -rwxr-xr-x   0     0     8862220    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   vlan",
+    "talosm01   -rwxr-xr-x   0     0     5738406    Dec 28 22:15:05   system_u:object_r:cni_plugin_t:s0   vrf"
+   ]
+  },
+  "cni-conf": {
+   "argv": [
+    "talosctl",
+    "--talosconfig",
+    "TALOSCONFIG",
+    "-n",
+    "talosm01,talosm02,talosm03,talosm04,talosm05,talosw01,talosw02,talosw03,talosw04",
+    "ls",
+    "-l",
+    "/etc/cni/net.d"
+   ],
+   "answer": [
+    "NODE       MODE         UID   GID   SIZE(B)   LASTMOD           LABEL                             NAME",
+    "talosm04   drwxr-xr-x   0     0     54        Nov 10 05:34:44   system_u:object_r:cni_conf_t:s0   .",
+    "talosm04   -rw-------   0     0     191       Dec 11 12:27:28   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosm04   -rw-------   0     0     191       Oct  4 02:05:02   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosw02   drwxr-xr-x   0     0     54        Nov 10 05:34:06   system_u:object_r:cni_conf_t:s0   .",
+    "talosw03   drwxr-xr-x   0     0     54        Nov 10 05:33:11   system_u:object_r:cni_conf_t:s0   .",
+    "talosw04   drwxr-xr-x   0     0     32        Oct  3 02:34:05   system_u:object_r:cni_conf_t:s0   .",
+    "talosw04   -rw-------   0     0     191       Oct  3 02:34:05   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosw02   -rw-------   0     0     191       Nov 10 05:34:06   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosw03   -rw-------   0     0     191       Nov 10 05:33:11   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosw03   -rw-r--r--   0     0     191       Jul 30 16:18:13   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosw02   -rw-r--r--   0     0     191       Jul 30 16:18:10   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosm02   drwxr-xr-x   0     0     54        Dec 28 22:15:27   system_u:object_r:cni_conf_t:s0   .",
+    "talosm02   -rw-------   0     0     191       Dec 28 22:15:27   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosm02   -rw-r--r--   0     0     191       Jul 30 16:17:24   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosm05   drwxr-xr-x   0     0     54        Nov 10 05:32:44   system_u:object_r:cni_conf_t:s0   .",
+    "talosm05   -rw-------   0     0     191       Nov 10 05:32:44   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosm05   -rw-------   0     0     191       Oct  4 01:55:59   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosw01   drwxr-xr-x   0     0     54        Nov 10 05:35:29   system_u:object_r:cni_conf_t:s0   .",
+    "talosm03   drwxr-xr-x   0     0     54        Dec 25 14:31:32   system_u:object_r:cni_conf_t:s0   .",
+    "talosm01   drwxr-xr-x   0     0     54        Dec 28 22:15:08   system_u:object_r:cni_conf_t:s0   .",
+    "talosm01   -rw-------   0     0     191       Dec 28 22:15:08   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosm01   -rw-------   0     0     191       Jul 30 16:17:24   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosw01   -rw-------   0     0     191       Nov 10 05:35:29   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosw01   -rw-------   0     0     191       Jul 30 16:17:49   system_u:object_r:cni_conf_t:s0   05-cilium.conflist",
+    "talosm03   -rw-------   0     0     191       Dec 25 14:31:32   system_u:object_r:cni_conf_t:s0   00-multus.conf",
+    "talosm03   -rw-------   0     0     191       Jul 30 16:17:46   system_u:object_r:cni_conf_t:s0   05-cilium.conflist"
+   ]
+  },
+  "ceph": {
+   "argv": ["kubectl", "get", "-o", "json", "cephclusters.ceph.rook.io", "-n", "rook-ceph", "rook-ceph"],
+   "answer": {
+    "metadata": {"name": "rook-ceph", "namespace": "rook-ceph", "generation": 30},
+    "spec": {"mon": {"count": 5}},
+    "status": {
+     "ceph": {
+      "health": "HEALTH_OK",
+      "lastChecked": "2026-12-28T22:45:42Z",
+      "details": {
+       "AUTH_EMERGENCY_CIPHERS_SET": {"message": "Monitors are configured to use emergency allowed ciphers", "severity": "HEALTH_WARN"},
+       "AUTH_INSECURE_CLIENT_KEY_TYPE": {"message": "4 auth client entities with insecure key types", "severity": "HEALTH_WARN"},
+       "AUTH_INSECURE_KEYS_ALLOWED": {"message": "Monitors are configured to allow auth using insecure key types", "severity": "HEALTH_WARN"},
+       "AUTH_INSECURE_KEYS_CREATABLE": {"message": "Monitors are configured to allow creation of insecure key types", "severity": "HEALTH_WARN"}
+      }
+     }
+    }
+   }
+  },
+  "ceph-metrics": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/query?query=%7B__name__%3D~%22ceph_pg_total%7Cceph_pg_active%7Cceph_pg_clean%7Cceph_osd_up%7Cceph_osd_metadata%7Cceph_mon_quorum_status%7Cceph_mon_metadata%22%2Cnamespace%3D%22rook-ceph%22%7D"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "vector",
+     "result": [
+      {"metric": {"__name__": "ceph_mon_quorum_status", "ceph_daemon": "mon.b"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_quorum_status", "ceph_daemon": "mon.i"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_quorum_status", "ceph_daemon": "mon.j"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_quorum_status", "ceph_daemon": "mon.l"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_quorum_status", "ceph_daemon": "mon.m"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_metadata", "ceph_daemon": "mon.b", "hostname": "talosm02"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_metadata", "ceph_daemon": "mon.i", "hostname": "talosm03"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_metadata", "ceph_daemon": "mon.j", "hostname": "talosm01"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_metadata", "ceph_daemon": "mon.l", "hostname": "talosm05"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_mon_metadata", "ceph_daemon": "mon.m", "hostname": "talosm04"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.0", "hostname": "talosm01"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.1", "hostname": "talosm01"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.2", "hostname": "talosm02"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.3", "hostname": "talosm03"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.4", "hostname": "talosm02"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.5", "hostname": "talosm03"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.6", "hostname": "talosm04"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.7", "hostname": "talosm05"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.8", "hostname": "talosm04"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_metadata", "ceph_daemon": "osd.9", "hostname": "talosm05"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "1"}, "value": [1798497953.299, "128"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "10"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "11"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "12"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "2"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "3"}, "value": [1798497953.299, "16"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "4"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "5"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "6"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "7"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "8"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_total", "pool_id": "9"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.0"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.1"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.2"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.3"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.4"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.5"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.6"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.7"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.8"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_osd_up", "ceph_daemon": "osd.9"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "1"}, "value": [1798497953.299, "128"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "10"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "11"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "12"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "2"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "3"}, "value": [1798497953.299, "16"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "4"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "5"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "6"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "7"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "8"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_active", "pool_id": "9"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "1"}, "value": [1798497953.299, "128"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "10"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "11"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "12"}, "value": [1798497953.299, "1"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "2"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "3"}, "value": [1798497953.299, "16"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "4"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "5"}, "value": [1798497953.299, "32"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "6"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "7"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "8"}, "value": [1798497953.299, "8"]},
+      {"metric": {"__name__": "ceph_pg_clean", "pool_id": "9"}, "value": [1798497953.299, "8"]}
+     ]
+    }
+   }
+  },
+  "pods": {
+   "argv": ["kubectl", "get", "-o", "json", "pods", "-A", "--field-selector", "spec.nodeName=talosm03"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {
+       "name": "comfyui-0",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "comfyui", "app.kubernetes.io/instance": "comfyui", "app.kubernetes.io/name": "comfyui"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "comfyui"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"feature.node.kubernetes.io/nvidia-2000-ada-gpu": "true"},
+       "volumes": [{"persistentVolumeClaim": {"claimName": "comfyui-data"}}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "comfyui-output-retention-29974215-bq9r7",
+       "namespace": "ai",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "comfyui-output-retention-29974215"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "ollama-assist02-volsync-unlock-29973885-kf86p",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "ollama-assist02-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ollama-assist02-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "ollama-prime-volsync-unlock-29973885-fs5p6",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "ollama-prime-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ollama-prime-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "open-webui-volsync-unlock-29973885-f49fw",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "open-webui-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "open-webui-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "piper-volsync-unlock-29973885-86gqf",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "piper-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "piper-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "speech-to-phrase-models-volsync-unlock-29973885-w2g4g",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "speech-to-phrase-models-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "speech-to-phrase-models-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "speech-to-phrase-volsync-unlock-29973885-wg5v2",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "speech-to-phrase-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "speech-to-phrase-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "whisper-volsync-unlock-29973885-mtvpt",
+       "namespace": "ai",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "whisper-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "whisper-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "gasha01-rbd-ceph-csi-rbd-nodeplugin-gcgr7",
+       "namespace": "ceph-csi",
+       "generation": 1,
+       "labels": {"app": "ceph-csi-rbd"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "gasha01-rbd-ceph-csi-rbd-nodeplugin"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "postgres16-1",
+       "namespace": "database",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "postgres16",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "postgres16",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "postgres16-1"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "dev-env-v2-portal-7c9555b66c-m7ww7",
+       "namespace": "dev-agents",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "dev-env-v2-portal"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "dev-env-v2-portal-7c9555b66c"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "dev-env-operator-5755b67b87-j5c4l",
+       "namespace": "dev-env-system",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "dev-env-operator",
+        "app.kubernetes.io/instance": "dev-env-operator",
+        "app.kubernetes.io/name": "dev-env-operator"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "dev-env-operator-5755b67b87"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "openproject-agent-credentials-b448cc75b-rjzf9",
+       "namespace": "dev",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "openproject-agent-credentials"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "openproject-agent-credentials-b448cc75b"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "kapowarr-volsync-unlock-29973885-hccxl",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "kapowarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "kapowarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "lazylibrarian-library-scan-29974150-dwn4k",
+       "namespace": "downloads",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "lazylibrarian-library-scan-29974150"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "lazylibrarian-volsync-unlock-29973885-drmqt",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "lazylibrarian-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "lazylibrarian-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "prowlarr-volsync-unlock-29973885-hxcwq",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "prowlarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "prowlarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "qbittorrent-volsync-unlock-29973885-dg97l",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "qbittorrent-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "qbittorrent-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-fast-scratch-cleanup-29972740-7l9pt",
+       "namespace": "downloads",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-fast-scratch-cleanup-29972740"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-fast-scratch-cleanup-29972740-t9ph6",
+       "namespace": "downloads",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-fast-scratch-cleanup-29972740"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-fast-volsync-unlock-29973885-lz7nf",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sabnzbd-fast-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-fast-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-scratch-cleanup-29972730-c5xb7",
+       "namespace": "downloads",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-scratch-cleanup-29972730"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-scratch-cleanup-29972730-rlggl",
+       "namespace": "downloads",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-scratch-cleanup-29972730"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sabnzbd-volsync-unlock-29973885-jm27z",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sabnzbd-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sabnzbd-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "slskd-volsync-unlock-29973885-784bl",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "slskd-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "slskd-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "ytdl-sub-peloton-29974770-2hcnc",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "ytdl-sub", "app.kubernetes.io/instance": "ytdl-sub-peloton", "app.kubernetes.io/name": "ytdl-sub-peloton"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ytdl-sub-peloton-29974770"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "ytdl-sub-peloton-29974935-gq8cb",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "ytdl-sub", "app.kubernetes.io/instance": "ytdl-sub-peloton", "app.kubernetes.io/name": "ytdl-sub-peloton"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ytdl-sub-peloton-29974935"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "ytdl-sub-youtube-29974890-9x77s",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "ytdl-sub", "app.kubernetes.io/instance": "ytdl-sub-youtube", "app.kubernetes.io/name": "ytdl-sub-youtube"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ytdl-sub-youtube-29974890"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "ytdl-sub-youtube-29974935-np4cx",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "ytdl-sub", "app.kubernetes.io/instance": "ytdl-sub-youtube", "app.kubernetes.io/name": "ytdl-sub-youtube"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "ytdl-sub-youtube-29974935"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "cigar-journal-credential-expiry-29974380-bpfwq",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "credential-expiry", "app.kubernetes.io/name": "cigar-journal"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "cigar-journal-credential-expiry-29974380"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "cigar-journal-main-9d9985f4c-ttwbt",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "cigar-journal", "app.kubernetes.io/name": "cigar-journal"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "cigar-journal-main-9d9985f4c"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "cigar-journal-mcp-64bd456bb8-9pzdh",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "mcp", "app.kubernetes.io/instance": "cigar-journal", "app.kubernetes.io/name": "cigar-journal"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "cigar-journal-mcp-64bd456bb8"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-activity-scan-29970151-8cj6l",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "sync-activity-scan",
+        "app.kubernetes.io/instance": "haynesnetwork",
+        "app.kubernetes.io/name": "haynesnetwork"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-activity-scan-29970151"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-ai-usage-29974932-fkdmm",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-ai-usage", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-ai-usage-29974932"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-collections-29974917-ppbvg",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-collections", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-collections-29974917"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-failure-digest-29973725-zwdhk",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "sync-failure-digest",
+        "app.kubernetes.io/instance": "haynesnetwork",
+        "app.kubernetes.io/name": "haynesnetwork"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-failure-digest-29973725"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-format-pairing-29970152-gd9mx",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "sync-format-pairing",
+        "app.kubernetes.io/instance": "haynesnetwork",
+        "app.kubernetes.io/name": "haynesnetwork"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-format-pairing-29970152"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-format-pairing-29970152-nwt84",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "sync-format-pairing",
+        "app.kubernetes.io/instance": "haynesnetwork",
+        "app.kubernetes.io/name": "haynesnetwork"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-format-pairing-29970152"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-full-29974170-mmkdc",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-full", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-full-29974170"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-mam-governor-29970154-cpxht",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-mam-governor", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-mam-governor-29970154"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-mam-governor-29970154-xhsz2",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-mam-governor", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-mam-governor-29970154"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-metadata-29974635-l4vqc",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-metadata", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-metadata-29974635"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-plex-match-29974912-m6ps2",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-plex-match", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-plex-match-29974912"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-poster-guard-29970157-52gf8",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-poster-guard", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-poster-guard-29970157"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-poster-guard-29970157-dlqpd",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-poster-guard", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-poster-guard-29970157"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-seerr-issues-29970156-pst4z",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-seerr-issues", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-seerr-issues-29970156"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-seerr-issues-29970156-v6fdk",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-seerr-issues", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-seerr-issues-29970156"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-space-policy-29974937-tp2bc",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-space-policy", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-space-policy-29974937"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-title-check-29970155-5jgqp",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-title-check", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-title-check-29970155"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-title-check-29970155-rvcwt",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-title-check", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-title-check-29970155"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-watch-29970153-pjwf8",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-watch", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-watch-29970153"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "haynesnetwork-sync-watch-29970153-w7m5t",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "sync-watch", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "haynesnetwork-sync-watch-29970153"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "outline-backup-29971200-hrmjt",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "backup", "app.kubernetes.io/name": "outline"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "outline-backup-29971200"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "outline-files"}}]},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "outline-backup-29972640-gvg7r",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "backup", "app.kubernetes.io/name": "outline"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "outline-backup-29972640"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "outline-files"}}]},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "outline-backup-29974080-8b8sj",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "backup", "app.kubernetes.io/name": "outline"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "outline-backup-29974080"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "outline-files"}}]},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sigoalumni-legacy-digest-29971500-vthsr",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sigoalumni-legacy-digest"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sigoalumni-legacy-digest-29971500"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sigoalumni-legacy-digest-29972940-rw62n",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sigoalumni-legacy-digest"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sigoalumni-legacy-digest-29972940"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sigoalumni-legacy-digest-29974380-j6phd",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sigoalumni-legacy-digest"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sigoalumni-legacy-digest-29974380"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "wowforever-purge-29974937-zpzxj",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "purge", "app.kubernetes.io/instance": "wowforever", "app.kubernetes.io/name": "wowforever"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "wowforever-purge-29974937"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "boardkeeper-5b49d7cd74-nh9bg",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "boardkeeper", "app.kubernetes.io/name": "boardkeeper"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "boardkeeper-5b49d7cd74"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "boardkeeper"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "esphome-volsync-unlock-29973885-46rzg",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "esphome-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "esphome-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "home-assistant-55f97f488d-pvx44",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "home-assistant", "app.kubernetes.io/instance": "home-assistant", "app.kubernetes.io/name": "home-assistant"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "home-assistant-55f97f488d"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"topology.kubernetes.io/zone": "m"},
+       "volumes": [{"persistentVolumeClaim": {"claimName": "home-assistant"}}]
+      },
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "home-assistant-5b95dcb458-8r5kx",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "home-assistant", "app.kubernetes.io/instance": "home-assistant", "app.kubernetes.io/name": "home-assistant"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "home-assistant-5b95dcb458"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"topology.kubernetes.io/zone": "m"},
+       "volumes": [{"persistentVolumeClaim": {"claimName": "home-assistant"}}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "home-assistant-volsync-unlock-29973885-g6lvn",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "home-assistant-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "home-assistant-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "music-assistant-5bb8bc4cfc-26trt",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "music-assistant",
+        "app.kubernetes.io/instance": "music-assistant",
+        "app.kubernetes.io/name": "music-assistant"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "music-assistant-5bb8bc4cfc"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"topology.kubernetes.io/zone": "m"},
+       "volumes": [{"persistentVolumeClaim": {"claimName": "music-assistant"}}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "music-assistant-volsync-unlock-29973885-rwwjm",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "music-assistant-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "music-assistant-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "panel-gateway-578d6b654f-2lrs2",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "panel-gateway", "app.kubernetes.io/name": "panel-gateway"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "panel-gateway-578d6b654f"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "zigbee2mqtt-volsync-unlock-29973885-g9zf2",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "zigbee2mqtt-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "zigbee2mqtt-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "zwave-7d7dbb8c86-bvt9b",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "zwave", "app.kubernetes.io/instance": "zwave", "app.kubernetes.io/name": "zwave"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "zwave-7d7dbb8c86"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"topology.kubernetes.io/zone": "m"}, "volumes": [{"persistentVolumeClaim": {"claimName": "zwave"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "zwave-volsync-unlock-29973885-m9spt",
+       "namespace": "home-automation",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "zwave-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "zwave-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "k8tz-2bv7c",
+       "namespace": "k8tz",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "k8tz", "app.kubernetes.io/name": "k8tz"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "k8tz"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "cilium-xftjh",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "cilium-agent", "app.kubernetes.io/part-of": "cilium"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "cilium"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"kubernetes.io/os": "linux"},
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [{"operator": "Exists"}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "kube-apiserver-talosm03",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "control-plane", "app.kubernetes.io/name": "kube-apiserver"},
+       "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "talosm03"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "kube-controller-manager-talosm03",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "control-plane", "app.kubernetes.io/name": "kube-controller-manager"},
+       "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "talosm03"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "kube-scheduler-talosm03",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "control-plane", "app.kubernetes.io/name": "kube-scheduler"},
+       "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": "talosm03"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "node-feature-discovery-worker-5nqsn",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "node-feature-discovery", "app.kubernetes.io/name": "node-feature-discovery"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "node-feature-discovery-worker"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "nvidia-device-plugin-6t6wh",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "nvidia-device-plugin", "app.kubernetes.io/name": "nvidia-device-plugin"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "nvidia-device-plugin"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [{"effect": "NoSchedule", "key": "haynesops.com/gpu-test", "operator": "Exists"}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "spegel-9cbh7",
+       "namespace": "kube-system",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/component": "spegel", "app.kubernetes.io/instance": "spegel", "app.kubernetes.io/name": "spegel"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "spegel"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"kubernetes.io/os": "linux"},
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [
+        {"key": "CriticalAddonsOnly", "operator": "Exists"},
+        {"effect": "NoExecute", "operator": "Exists"},
+        {"effect": "NoSchedule", "operator": "Exists"}
+       ]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "audiobookshelf-volsync-unlock-29973885-t2b5f",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "audiobookshelf-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "audiobookshelf-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "bazarr-volsync-unlock-29973885-rnmkm",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "bazarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "bazarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "kavita-volsync-unlock-29973885-zrjwz",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "kavita-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "kavita-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "lidarr-volsync-unlock-29973885-zft92",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "lidarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "lidarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "maintainerr-volsync-unlock-29973885-mv9d7",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "maintainerr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "maintainerr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "plex-hw-canary-29971620-wp2gp",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "plex-hw-canary"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "plex-hw-canary-29971620"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "plex-hw-canary-29973060-69fxp",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "plex-hw-canary"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "plex-hw-canary-29973060"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "plex-hw-canary-29974500-p9d8s",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "plex-hw-canary"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "plex-hw-canary-29974500"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "plex-volsync-unlock-29973885-prhvn",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "plex-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "plex-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "plexops-volsync-unlock-29973885-pb4st",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "plexops-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "plexops-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "radarr-volsync-unlock-29973885-7mm7h",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "radarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "radarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "seerr-volsync-unlock-29973885-cctkf",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "seerr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "seerr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "sonarr-volsync-unlock-29973885-kbs9q",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "sonarr-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "sonarr-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "tautulli-k8plex-volsync-unlock-29973885-5j4mj",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "tautulli-k8plex-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "tautulli-k8plex-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "tautulli-volsync-unlock-29973885-rtscl",
+       "namespace": "media",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "tautulli-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "tautulli-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "external-dns-cloudflare-7c5d599c5f-pwbbm",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "external-dns-cloudflare", "app.kubernetes.io/name": "external-dns"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "external-dns-cloudflare-7c5d599c5f"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "external-dns-unifi-5747b669f8-65mjk",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "external-dns-unifi", "app.kubernetes.io/name": "external-dns"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "external-dns-unifi-5747b669f8"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-wbntw",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "gatus-0",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "gatus", "app.kubernetes.io/instance": "gatus", "app.kubernetes.io/name": "gatus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "gatus"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "preferredDuringSchedulingIgnoredDuringExecution": [{"preference": {"matchExpressions": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"}]}, "weight": 100}]
+        }
+       },
+       "volumes": [{"persistentVolumeClaim": {"claimName": "config-gatus-0"}}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "mcp-unifi-7f98447b7-ttcl2",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "mcp-unifi", "app.kubernetes.io/instance": "mcp-unifi", "app.kubernetes.io/name": "mcp-unifi"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "mcp-unifi-7f98447b7"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "node-exporter-qzgdl",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "metrics",
+        "app.kubernetes.io/instance": "kube-prometheus-stack",
+        "app.kubernetes.io/name": "prometheus-node-exporter",
+        "app.kubernetes.io/part-of": "prometheus-node-exporter"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "node-exporter"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"kubernetes.io/os": "linux"},
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [{"effect": "NoSchedule", "operator": "Exists"}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "nvidia-gpu-exporter-59b7v",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "app", "app.kubernetes.io/instance": "nvidia-gpu-exporter", "app.kubernetes.io/name": "nvidia-gpu-exporter"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "nvidia-gpu-exporter"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [
+        {"effect": "NoSchedule", "key": "node-role.kubernetes.io/control-plane", "operator": "Exists"},
+        {"effect": "NoSchedule", "key": "haynesops.com/gpu-test", "operator": "Exists"}
+       ]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "promtail-qr8tb",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "promtail", "app.kubernetes.io/name": "promtail"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "promtail"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [
+        {"effect": "NoSchedule", "key": "node-role.kubernetes.io/master", "operator": "Exists"},
+        {"effect": "NoSchedule", "key": "node-role.kubernetes.io/control-plane", "operator": "Exists"},
+        {"effect": "NoSchedule", "key": "haynesops.com/gpu-test", "operator": "Exists"}
+       ]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "smartctl-exporter-0-f7tn2",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/instance": "smartctl-exporter", "app.kubernetes.io/name": "prometheus-smartctl-exporter"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "smartctl-exporter-0"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       },
+       "tolerations": [{"effect": "NoSchedule", "operator": "Exists"}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "unpoller-5d5dbdf449-2htrt",
+       "namespace": "observability",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "unpoller", "app.kubernetes.io/instance": "unpoller", "app.kubernetes.io/name": "unpoller"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "unpoller-5d5dbdf449"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "paperless-ngx-volsync-unlock-29973885-7pcpv",
+       "namespace": "office",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "paperless-ngx-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "paperless-ngx-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "hass-immich-addon-759fd4c889-8wpb7",
+       "namespace": "photos",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "hass-immich-addon",
+        "app.kubernetes.io/instance": "hass-immich-addon",
+        "app.kubernetes.io/name": "hass-immich-addon"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "hass-immich-addon-759fd4c889"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "immich-machine-learning-volsync-unlock-29973885-zbxth",
+       "namespace": "photos",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "immich-machine-learning-volsync-unlock"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "immich-machine-learning-volsync-unlock-29973885"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "immich-queue-missing-29973990-p24ts",
+       "namespace": "photos",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "immich-queue-missing"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "immich-queue-missing-29973990"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-crashcollector-talosm03-5f9dcb4869-clrnb",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph-crashcollector"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-crashcollector-talosm03-5f9dcb4869"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-crashcollector-talosm03-5f9dcb4869-wjrzq",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph-crashcollector"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-crashcollector-talosm03-5f9dcb4869"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-exporter-talosm03-9c4866d54-hvm8q",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph-exporter"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-exporter-talosm03-9c4866d54"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-exporter-talosm03-9c4866d54-sf7dv",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph-exporter"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-exporter-talosm03-9c4866d54"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-mon-i-5fb7c586db-gjkwb",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-mon",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "i",
+        "app.kubernetes.io/name": "ceph-mon",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-mon-i-5fb7c586db"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"kubernetes.io/hostname": "talosm03"},
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-mon-i-5fb7c586db-vn5r5",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-mon",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "i",
+        "app.kubernetes.io/name": "ceph-mon",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-mon-i-5fb7c586db"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "nodeSelector": {"kubernetes.io/hostname": "talosm03"},
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists"}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd-3-7d694fc7bf-7b64x",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-osd",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "3",
+        "app.kubernetes.io/name": "ceph-osd",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-osd-3-7d694fc7bf"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd-3-7d694fc7bf-mqrm7",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-osd",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "3",
+        "app.kubernetes.io/name": "ceph-osd",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-osd-3-7d694fc7bf"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd-5-6cf8d4c88f-8hbpf",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-osd",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "5",
+        "app.kubernetes.io/name": "ceph-osd",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-osd-5-6cf8d4c88f"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd-5-6cf8d4c88f-kj6mf",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-ceph-osd",
+        "app.kubernetes.io/component": "cephclusters.ceph.rook.io",
+        "app.kubernetes.io/instance": "5",
+        "app.kubernetes.io/name": "ceph-osd",
+        "app.kubernetes.io/part-of": "rook-ceph"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph-osd-5-6cf8d4c88f"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Failed", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd-prepare-talosm03-h487f",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph-osd-prepare"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "rook-ceph-osd-prepare-talosm03"}]
+      },
+      "spec": {"nodeName": "talosm03", "nodeSelector": {"kubernetes.io/hostname": "talosm03"}},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph.cephfs.csi.ceph.com-ctrlplugin-6ffd4ff895-p9pp5",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph.cephfs.csi.ceph.com-ctrlplugin"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "rook-ceph.cephfs.csi.ceph.com-ctrlplugin-6ffd4ff895"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph.cephfs.csi.ceph.com-nodeplugin-dp8gf",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph.cephfs.csi.ceph.com-nodeplugin"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "rook-ceph.cephfs.csi.ceph.com-nodeplugin"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph.rbd.csi.ceph.com-nodeplugin-25lpb",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {"app": "rook-ceph.rbd.csi.ceph.com-nodeplugin"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "rook-ceph.rbd.csi.ceph.com-nodeplugin"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rook-discover-f62lv",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "labels": {
+        "app": "rook-discover",
+        "app.kubernetes.io/component": "rook-discover",
+        "app.kubernetes.io/instance": "rook-discover",
+        "app.kubernetes.io/name": "rook-discover",
+        "app.kubernetes.io/part-of": "rook-ceph-operator"
+       },
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "rook-discover"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "rsync-photos-29974620-h8mrf",
+       "namespace": "storage-util",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "rsync", "app.kubernetes.io/instance": "rsync-photos", "app.kubernetes.io/name": "rsync-photos"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "rsync-photos-29974620"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "rsync-scans-29974620-mmmrr",
+       "namespace": "storage-util",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "rsync", "app.kubernetes.io/instance": "rsync-scans", "app.kubernetes.io/name": "rsync-scans"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "rsync-scans-29974620"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "dev-env-ops-curation-order-29974515-w4nsk",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "curation-order", "app.kubernetes.io/instance": "dev-env-ops", "app.kubernetes.io/name": "dev-env-ops"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "dev-env-ops-curation-order-29974515"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-health-gate-29974890-r88l4",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-health-gate",
+        "app.kubernetes.io/instance": "upgrade-health-gate",
+        "app.kubernetes.io/name": "upgrade-health-gate"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-health-gate-29974890"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-health-gate-29974920-7vpk2",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-health-gate",
+        "app.kubernetes.io/instance": "upgrade-health-gate",
+        "app.kubernetes.io/name": "upgrade-health-gate"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-health-gate-29974920"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-health-gate-morning-summary-29971410-xgdcm",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "morning-summary",
+        "app.kubernetes.io/instance": "upgrade-health-gate",
+        "app.kubernetes.io/name": "upgrade-health-gate"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-health-gate-morning-summary-29971410"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-health-gate-morning-summary-29972850-bwjzq",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "morning-summary",
+        "app.kubernetes.io/instance": "upgrade-health-gate",
+        "app.kubernetes.io/name": "upgrade-health-gate"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-health-gate-morning-summary-29972850"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-health-gate-morning-summary-29974290-wbgcz",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "morning-summary",
+        "app.kubernetes.io/instance": "upgrade-health-gate",
+        "app.kubernetes.io/name": "upgrade-health-gate"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-health-gate-morning-summary-29974290"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-29974380-pc7wx",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-shepherd",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-29974380"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-29974620-vnhpd",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-shepherd",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-29974620"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-29974860-qrcjj",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-shepherd",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-29974860"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-triage-29974890-trjnt",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "triage", "app.kubernetes.io/instance": "upgrade-shepherd", "app.kubernetes.io/name": "upgrade-shepherd"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-triage-29974890"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-triage-29974920-dmck4",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "triage", "app.kubernetes.io/instance": "upgrade-shepherd", "app.kubernetes.io/name": "upgrade-shepherd"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-triage-29974920"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-upgrade-night-29974215-s2bkx",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-night",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-upgrade-night-29974215"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-upgrade-night-29974230-frrtm",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-night",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-upgrade-night-29974230"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-shepherd-upgrade-night-29974245-sjhpw",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/controller": "upgrade-night",
+        "app.kubernetes.io/instance": "upgrade-shepherd",
+        "app.kubernetes.io/name": "upgrade-shepherd"
+       },
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-shepherd-upgrade-night-29974245"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-unifi-29971215-pfj5k",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "upgrade-unifi"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-unifi-29971215"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-unifi-29972655-zgvjh",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "upgrade-unifi"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-unifi-29972655"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     },
+     {
+      "metadata": {
+       "name": "upgrade-unifi-29974095-twrrd",
+       "namespace": "upgrade-agent",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/name": "upgrade-unifi"},
+       "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": "upgrade-unifi-29974095"}]
+      },
+      "spec": {"nodeName": "talosm03"},
+      "status": {"phase": "Succeeded", "conditions": [{"type": "Ready", "status": "False"}]}
+     }
+    ]
+   }
+  },
+  "volumes": {
+   "argv": ["kubectl", "get", "-o", "json", "persistentvolumes"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {"name": "pvc-081a1258-3cd3-41cb-84a0-39fd76295461"},
+      "spec": {
+       "claimRef": {"namespace": "observability", "name": "alertmanager-kube-prometheus-stack-db-alertmanager-kube-prometheus-stack-0"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw03"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-1474a85e-7e3c-49ba-b733-95bd9094121e"},
+      "spec": {
+       "claimRef": {"namespace": "downloads", "name": "sabnzbd-incomplete"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw02"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-167b9981-5416-4b57-b897-199a7366de08"},
+      "spec": {
+       "claimRef": {"namespace": "database", "name": "postgres16-pgvecto-1"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw03"]}]}]}}
+      }
+     },
+     {"metadata": {"name": "pvc-223fc301-b78a-4fe3-8fe5-7b47490b5990"}, "spec": {"claimRef": {"namespace": "home-automation", "name": "zwave"}}},
+     {
+      "metadata": {"name": "pvc-25ac1c02-ab39-4cec-8525-230a5b3b96c1"},
+      "spec": {
+       "claimRef": {"namespace": "openebs-system", "name": "export-openebs-minio-2"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosm03"]}]}]}}
+      }
+     },
+     {"metadata": {"name": "pvc-29e5b141-a63b-404d-8099-9fc9c5e27cfb"}, "spec": {"claimRef": {"namespace": "home-automation", "name": "appdaemon"}}},
+     {
+      "metadata": {"name": "pvc-2c01b6aa-e6bd-4aaa-a15c-196fb641e569"},
+      "spec": {
+       "claimRef": {"namespace": "openebs-system", "name": "export-openebs-minio-0"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw01"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-31817b95-62ce-4865-b312-3b0efbcb1660"},
+      "spec": {
+       "claimRef": {"namespace": "database", "name": "postgres16-7"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw02"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-3be8458c-22fa-412f-8b56-edf4d8ee370c"},
+      "spec": {"claimRef": {"namespace": "home-automation", "name": "home-assistant"}}
+     },
+     {
+      "metadata": {"name": "pvc-51afda01-bc97-4818-b87a-2ff3c10604f8"},
+      "spec": {
+       "claimRef": {"namespace": "database", "name": "postgres16-11"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw03"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-803d7ebb-0ff5-4679-8a46-639f3f95970e"},
+      "spec": {
+       "claimRef": {"namespace": "downloads", "name": "ytdrivarr-postgres16-1"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw02"]}]}]}}
+      }
+     },
+     {"metadata": {"name": "pvc-84977241-5bef-47ac-be51-5c912c105c49"}, "spec": {"claimRef": {"namespace": "home-automation", "name": "zigbee2mqtt"}}},
+     {"metadata": {"name": "pvc-85fef821-e6a8-42e0-8a94-90d80b04e53b"}, "spec": {"claimRef": {"namespace": "home-automation", "name": "esphome"}}},
+     {
+      "metadata": {"name": "pvc-bfc8c0d1-009a-402e-87c4-8117a0e75933"},
+      "spec": {
+       "claimRef": {"namespace": "observability", "name": "alertmanager-kube-prometheus-stack-db-alertmanager-kube-prometheus-stack-1"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw02"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-cceeda2d-6a80-48f2-8ccd-7e726df43a26"},
+      "spec": {"claimRef": {"namespace": "home-automation", "name": "music-assistant"}}
+     },
+     {
+      "metadata": {"name": "pvc-dc89d355-5b10-4c28-bac2-b5919cadd35f"},
+      "spec": {
+       "claimRef": {"namespace": "downloads", "name": "sabnzbd-fast-incomplete"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw02"]}]}]}}
+      }
+     },
+     {
+      "metadata": {"name": "pvc-eeaf164a-a227-45fe-8cf2-8127ace66c45"},
+      "spec": {
+       "claimRef": {"namespace": "database", "name": "postgres16-1"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosm03"]}]}]}}
+      }
+     },
+     {"metadata": {"name": "pvc-f3db462f-9163-4884-bc44-78be82025397"}, "spec": {"claimRef": {"namespace": "home-automation", "name": "boardkeeper"}}},
+     {
+      "metadata": {"name": "pvc-f56ac994-fed9-4ea9-94a4-e26acef28375"},
+      "spec": {
+       "claimRef": {"namespace": "openebs-system", "name": "export-openebs-minio-1"},
+       "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": ["talosw03"]}]}]}}
+      }
+     }
+    ]
+   }
+  },
+  "budgets": {
+   "argv": ["kubectl", "get", "-o", "json", "poddisruptionbudgets", "-A"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {"name": "studio-api", "namespace": "ai", "generation": 1},
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "studio-api"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "studio-mcp", "namespace": "ai", "generation": 1},
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "studio-mcp"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "studio-web", "namespace": "ai", "generation": 1},
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "studio-web"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "vexa-vexa-admin-api-pdb", "namespace": "ai", "generation": 1},
+      "spec": {
+       "minAvailable": 1,
+       "selector": {"matchLabels": {"app.kubernetes.io/component": "admin-api", "app.kubernetes.io/instance": "vexa", "app.kubernetes.io/name": "vexa"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {
+       "name": "dragonfly",
+       "namespace": "database",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "dragonflydb.io/v1alpha1", "kind": "Dragonfly", "name": "dragonfly"}]
+      },
+      "spec": {
+       "maxUnavailable": 1,
+       "selector": {"matchLabels": {"app": "dragonfly", "app.kubernetes.io/name": "dragonfly", "app.kubernetes.io/part-of": "dragonfly"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {
+       "name": "postgres16",
+       "namespace": "database",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"cnpg.io/cluster": "postgres16", "cnpg.io/instanceRole": "replica"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {
+       "name": "postgres16-primary",
+       "namespace": "database",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"cnpg.io/cluster": "postgres16", "cnpg.io/instanceRole": "primary"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 1, "desiredHealthy": 1, "disruptionsAllowed": 0, "expectedPods": 1}
+     },
+     {
+      "metadata": {"name": "dev-env-v2-portal", "namespace": "dev-agents", "generation": 1},
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"app.kubernetes.io/name": "dev-env-v2-portal"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "dev-env-broker", "namespace": "dev-env-system", "generation": 3},
+      "spec": {
+       "minAvailable": 1,
+       "selector": {
+        "matchLabels": {"app.kubernetes.io/controller": "dev-env-broker", "app.kubernetes.io/instance": "dev-env-broker", "app.kubernetes.io/name": "dev-env-broker"}
+       }
+      },
+      "status": {"observedGeneration": 3, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "dev-env-operator", "namespace": "dev-env-system", "generation": 1},
+      "spec": {
+       "minAvailable": 1,
+       "selector": {
+        "matchLabels": {
+         "app.kubernetes.io/controller": "dev-env-operator",
+         "app.kubernetes.io/instance": "dev-env-operator",
+         "app.kubernetes.io/name": "dev-env-operator"
+        }
+       }
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "haynesnetwork-main", "namespace": "frontend", "generation": 1},
+      "spec": {
+       "minAvailable": 2,
+       "selector": {
+        "matchLabels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "haynesnetwork", "app.kubernetes.io/name": "haynesnetwork"}
+       }
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 3, "desiredHealthy": 2, "disruptionsAllowed": 1, "expectedPods": 3}
+     },
+     {
+      "metadata": {"name": "outline", "namespace": "frontend", "generation": 1},
+      "spec": {
+       "minAvailable": 2,
+       "selector": {"matchLabels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "outline", "app.kubernetes.io/name": "outline"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 3, "desiredHealthy": 2, "disruptionsAllowed": 1, "expectedPods": 3}
+     },
+     {
+      "metadata": {"name": "sigoalumni", "namespace": "frontend", "generation": 1},
+      "spec": {
+       "minAvailable": 2,
+       "selector": {"matchLabels": {"app.kubernetes.io/controller": "main", "app.kubernetes.io/instance": "sigoalumni", "app.kubernetes.io/name": "sigoalumni"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 3, "desiredHealthy": 2, "disruptionsAllowed": 1, "expectedPods": 3}
+     },
+     {
+      "metadata": {"name": "kyverno-admission-controller", "namespace": "kyverno", "generation": 1},
+      "spec": {
+       "minAvailable": 1,
+       "selector": {
+        "matchLabels": {"app.kubernetes.io/component": "admission-controller", "app.kubernetes.io/instance": "kyverno", "app.kubernetes.io/part-of": "kyverno"}
+       }
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "traefik-external", "namespace": "network", "generation": 1},
+      "spec": {
+       "minAvailable": 2,
+       "selector": {"matchLabels": {"app.kubernetes.io/instance": "traefik-external-network", "app.kubernetes.io/name": "traefik"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 3, "desiredHealthy": 2, "disruptionsAllowed": 1, "expectedPods": 3}
+     },
+     {
+      "metadata": {"name": "traefik-internal", "namespace": "network", "generation": 1},
+      "spec": {
+       "minAvailable": 2,
+       "selector": {"matchLabels": {"app.kubernetes.io/instance": "traefik-internal-network", "app.kubernetes.io/name": "traefik"}}
+      },
+      "status": {"observedGeneration": 1, "currentHealthy": 3, "desiredHealthy": 2, "disruptionsAllowed": 1, "expectedPods": 3}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-mds-ceph-filesystem",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "ceph.rook.io/v1", "kind": "CephFilesystem", "name": "ceph-filesystem"}]
+      },
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"rook_file_system": "ceph-filesystem"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "rook-ceph-mgr-pdb", "namespace": "rook-ceph", "generation": 1},
+      "spec": {"maxUnavailable": 1, "selector": {"matchLabels": {"app": "rook-ceph-mgr"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     },
+     {
+      "metadata": {"name": "rook-ceph-mon-pdb", "namespace": "rook-ceph", "generation": 400},
+      "spec": {"maxUnavailable": 2, "selector": {"matchLabels": {"app": "rook-ceph-mon"}}},
+      "status": {"observedGeneration": 400, "currentHealthy": 5, "desiredHealthy": 3, "disruptionsAllowed": 2, "expectedPods": 5}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-osd",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "ceph.rook.io/v1", "kind": "CephCluster", "name": "rook-ceph"}]
+      },
+      "spec": {"maxUnavailable": 1, "selector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["rook-ceph-osd"]}]}},
+      "status": {"observedGeneration": 1, "currentHealthy": 10, "desiredHealthy": 9, "disruptionsAllowed": 1, "expectedPods": 10}
+     },
+     {
+      "metadata": {
+       "name": "rook-ceph-rgw-ceph-objectstore",
+       "namespace": "rook-ceph",
+       "generation": 1,
+       "ownerReferences": [{"apiVersion": "ceph.rook.io/v1", "kind": "CephObjectStore", "name": "ceph-objectstore"}]
+      },
+      "spec": {"minAvailable": 1, "selector": {"matchLabels": {"rgw": "ceph-objectstore"}}},
+      "status": {"observedGeneration": 1, "currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
+     }
+    ]
+   }
+  },
+  "databases": {
+   "argv": ["kubectl", "get", "-o", "json", "clusters.postgresql.cnpg.io", "-A"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {"name": "postgres16", "namespace": "database", "generation": 21},
+      "spec": {"instances": 3},
+      "status": {"currentPrimary": "postgres16-1", "targetPrimary": "postgres16-1", "readyInstances": 3, "phase": "Cluster in healthy state"}
+     },
+     {
+      "metadata": {"name": "postgres16-pgvecto", "namespace": "database", "generation": 4},
+      "spec": {"instances": 1},
+      "status": {"currentPrimary": "postgres16-pgvecto-1", "targetPrimary": "postgres16-pgvecto-1", "readyInstances": 1, "phase": "Cluster in healthy state"}
+     },
+     {
+      "metadata": {"name": "ytdrivarr-postgres16", "namespace": "downloads", "generation": 3},
+      "spec": {"instances": 1},
+      "status": {
+       "currentPrimary": "ytdrivarr-postgres16-1",
+       "targetPrimary": "ytdrivarr-postgres16-1",
+       "readyInstances": 1,
+       "phase": "Cluster in healthy state"
+      }
+     },
+     {
+      "metadata": {"name": "openproject-db", "namespace": "frontend", "generation": 1},
+      "spec": {"instances": 1},
+      "status": {"currentPrimary": "openproject-db-1", "targetPrimary": "openproject-db-1", "readyInstances": 1, "phase": "Cluster in healthy state"}
+     }
+    ]
+   }
+  },
+  "database-pods": {
+   "argv": ["kubectl", "get", "-o", "json", "pods", "-A", "-l", "cnpg.io/podRole=instance"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {
+       "name": "postgres16-1",
+       "namespace": "database",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "postgres16",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "postgres16",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"nodeName": "talosm03", "volumes": [{"persistentVolumeClaim": {"claimName": "postgres16-1"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "postgres16-11",
+       "namespace": "database",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "postgres16",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "postgres16",
+        "cnpg.io/instanceRole": "replica",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"nodeName": "talosw03", "volumes": [{"persistentVolumeClaim": {"claimName": "postgres16-11"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "postgres16-7",
+       "namespace": "database",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "postgres16",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "postgres16",
+        "cnpg.io/instanceRole": "replica",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16"}]
+      },
+      "spec": {"nodeName": "talosw02", "volumes": [{"persistentVolumeClaim": {"claimName": "postgres16-7"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "postgres16-pgvecto-1",
+       "namespace": "database",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "postgres16-pgvecto",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "postgres16-pgvecto",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "postgres16-pgvecto"}]
+      },
+      "spec": {"nodeName": "talosw03", "volumes": [{"persistentVolumeClaim": {"claimName": "postgres16-pgvecto-1"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "ytdrivarr-postgres16-1",
+       "namespace": "downloads",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "ytdrivarr-postgres16",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "ytdrivarr-postgres16",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "ytdrivarr-postgres16"}]
+      },
+      "spec": {"nodeName": "talosw02", "volumes": [{"persistentVolumeClaim": {"claimName": "ytdrivarr-postgres16-1"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "openproject-db-1",
+       "namespace": "frontend",
+       "generation": 1,
+       "labels": {
+        "app.kubernetes.io/component": "database",
+        "app.kubernetes.io/instance": "openproject-db",
+        "app.kubernetes.io/name": "postgresql",
+        "cnpg.io/cluster": "openproject-db",
+        "cnpg.io/instanceRole": "primary",
+        "cnpg.io/podRole": "instance"
+       },
+       "ownerReferences": [{"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster", "name": "openproject-db"}]
+      },
+      "spec": {"nodeName": "talosm01", "volumes": [{"persistentVolumeClaim": {"claimName": "openproject-db-1"}}]},
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     }
+    ]
+   }
+  },
+  "database-streams": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/query?query=cnpg_pg_replication_is_wal_receiver_up"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "vector",
+     "result": [
+      {"metric": {"namespace": "downloads", "pod": "ytdrivarr-postgres16-1"}, "value": [1798497953.967, "0"]},
+      {"metric": {"namespace": "database", "pod": "postgres16-pgvecto-1"}, "value": [1798497953.967, "0"]},
+      {"metric": {"namespace": "frontend", "pod": "openproject-db-1"}, "value": [1798497953.967, "0"]},
+      {"metric": {"namespace": "database", "pod": "postgres16-1"}, "value": [1798497953.967, "0"]},
+      {"metric": {"namespace": "database", "pod": "postgres16-11"}, "value": [1798497953.967, "1"]},
+      {"metric": {"namespace": "database", "pod": "postgres16-7"}, "value": [1798497953.967, "1"]}
+     ]
+    }
+   }
+  },
+  "activities": {"argv": ["kubectl", "get", "-o", "json", "activities.dev-env.haynesops.com", "-A"], "answer": {"items": []}},
+  "work-orders": {
+   "argv": ["kubectl", "get", "-o", "json", "configmap", "-n", "upgrade-agent", "upgrade-work-orders"],
+   "answer": {
+    "data": {
+     "digest.last": "{\"status\": \"meta\"}",
+     "esc-rem-5d2bcb77": "{\"status\": \"done\"}",
+     "esc-shepherd-1fa7ee1b": "{\"status\": \"done\"}",
+     "rem-responder-5d2bcb77": "{\"status\": \"escalated\"}",
+     "wo-5377": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261215": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261216": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261217": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261218": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261219": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261220": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261221": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261222": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261223": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261224": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261225": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261226": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261227": "{\"status\": \"done\"}",
+     "wo-cigar-curate-20261228": "{\"status\": \"done\"}"
+    }
+   }
+  },
+  "change-lock": {
+   "argv": ["kubectl", "get", "-o", "json", "configmap", "-n", "upgrade-agent", "upgrade-change-lock"],
+   "answer": {
+    "data": {
+     "holder": "",
+     "last_holder": "upgrade-night/upgrade-shepherd-upgrade-night-29974245-sjhpw/fd7d03cd",
+     "last_note": "refused",
+     "last_purpose": "dry-run exercise: #5314 f31fa189",
+     "last_taken_at": "2026-12-28T10:46:04.361Z",
+     "phase": "released",
+     "released_at": "2026-12-28T10:46:11.795Z",
+     "schema": "haynes.upgrade-change-lock/v1"
+    }
+   }
+  },
+  "v1-pods": {
+   "argv": ["kubectl", "get", "-o", "json", "pods", "-n", "dev", "-l", "app.kubernetes.io/name=dev-env"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {
+       "name": "dev-env-658f645b49-r6krr",
+       "namespace": "dev",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "dev-env", "app.kubernetes.io/instance": "dev-env", "app.kubernetes.io/name": "dev-env"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "dev-env-658f645b49"}]
+      },
+      "spec": {
+       "nodeName": "talosm02",
+       "nodeSelector": {"node-role.kubernetes.io/control-plane": ""},
+       "volumes": [{"persistentVolumeClaim": {"claimName": "dev-env-home"}}]
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     }
+    ]
+   }
+  },
+  "v1-cpu": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/query?query=max%28max_over_time%28rate%28container_cpu_usage_seconds_total%7Bnamespace%3D%22dev%22%2Cpod%3D~%22dev-env-%5Ba-z0-9%5D%2B-%5Ba-z0-9%5D%7B5%7D%22%2Ccontainer%3D%22app%22%7D%5B10m%5D%29%5B8h%3A10m%5D%29%29"
+   ],
+   "answer": {"status": "success", "data": {"resultType": "vector", "result": [{"metric": {}, "value": [1798497954.217, "0.017977748250014414"]}]}}
+  },
+  "plex-sessions": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/loki:3100/proxy/loki/api/v1/query_range?since=24h&direction=forward&limit=5000&query=%7Bapp%3D~%22tautulli%7Ctautulli-k8plex%22%7D%20%7C%3D%20%22ActivityHandler%22%20%7C~%20%22Session%20%5B0-9%5D%2B%20%28started%7Cstopped%29%22"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "streams",
+     "result": [
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1798434000000000000", "2026-12-28 00:00:00 - INFO :: Thread-20 (run) : Tautulli ActivityHandler :: Session 1 started by user REDACTED"],
+        ["1798437600000000000", "2026-12-28 01:00:00 - INFO :: Thread-20 (run) : Tautulli ActivityHandler :: Session 1 stopped."]
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "plex-watcher": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/loki:3100/proxy/loki/api/v1/query_range?since=720h&limit=200&query=%7Bapp%3D~%22tautulli%7Ctautulli-k8plex%22%7D%20%7C%3D%20%22WebSocket%20%3A%3A%22"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "streams",
+     "result": [
+      {
+       "stream": {"app": "tautulli-k8plex"},
+       "values": [
+        ["1796304539076317624", "2026-12-03 08:28:59 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Reconnection attempt 5."],
+        ["1796304534072676777", "2026-12-03 08:28:54 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Reconnection attempt 4."],
+        ["1796304529068990484", "2026-12-03 08:28:49 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Reconnection attempt 3."],
+        ["1796304524064359610", "2026-12-03 08:28:44 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Reconnection attempt 2."],
+        ["1796304519044763939", "2026-12-03 08:28:39 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Reconnection attempt 1."],
+        ["1796304519044395377", "2026-12-03 08:28:39 - WARNING :: Thread-25 (run) : Tautulli WebSocket :: Connection has closed."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli-k8plex"},
+       "values": [
+        ["1796304569087863875", "2026-12-03 08:29:29 - ERROR :: Thread-26 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304539078728407", "2026-12-03 08:28:59 - ERROR :: Thread-25 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304534075451572", "2026-12-03 08:28:54 - ERROR :: Thread-25 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304529071839251", "2026-12-03 08:28:49 - ERROR :: Thread-25 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304524068197672", "2026-12-03 08:28:44 - ERROR :: Thread-25 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304519063486819", "2026-12-03 08:28:39 - ERROR :: Thread-25 (run) : Tautulli WebSocket :: [Errno 104] Connection reset by peer."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli-k8plex"},
+       "values": [
+        ["1796797045167801912", "2026-12-09 01:17:25 - INFO :: MainThread : Tautulli WebSocket :: Disconnecting websocket..."],
+        ["1796304599090877896", "2026-12-03 08:29:59 - INFO :: Thread-27 (run) : Tautulli WebSocket :: The Plex Media Server is back up."],
+        ["1796304599090481194", "2026-12-03 08:29:59 - INFO :: Thread-27 (run) : Tautulli WebSocket :: Ready"],
+        ["1796304599087605916", "2026-12-03 08:29:59 - INFO :: Thread-27 (run) : Tautulli WebSocket :: Opening websocket."],
+        ["1796304569086437327", "2026-12-03 08:29:29 - INFO :: Thread-26 (run) : Tautulli WebSocket :: Opening websocket."],
+        [
+         "1796304539079537465",
+         "2026-12-03 08:28:59 - INFO :: Thread-25 (run) : Tautulli WebSocket :: Unable to get a response from the server, Plex server is down."
+        ],
+        ["1796304539079123760", "2026-12-03 08:28:59 - INFO :: Thread-25 (run) : Tautulli WebSocket :: Disconnecting websocket..."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli-k8plex"},
+       "values": [
+        ["1796797053964971098", "2026-12-09 01:17:33 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Ready"],
+        ["1796797053961782803", "2026-12-09 01:17:33 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Opening websocket."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli-k8plex"},
+       "values": [
+        ["1796797045169034017", "2026-12-09 01:17:25 - DEBUG :: Thread-27 (run) : Tautulli WebSocket :: Leaving thread."],
+        ["1796304569091511759", "2026-12-03 08:29:29 - DEBUG :: Thread-26 (run) : Tautulli WebSocket :: Leaving thread."],
+        ["1796304539083476589", "2026-12-03 08:28:59 - DEBUG :: Thread-25 (run) : Tautulli WebSocket :: Leaving thread."],
+        [
+         "1796304539080056143",
+         "2026-12-03 08:28:59 - DEBUG :: Thread-25 (run) : Tautulli WebSocket :: Scheduling Plex server down callback in 60 seconds."
+        ]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1796304541283455119", "2026-12-03 08:29:01 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Reconnection attempt 5."],
+        ["1796304536279840879", "2026-12-03 08:28:56 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Reconnection attempt 4."],
+        ["1796304531275803818", "2026-12-03 08:28:51 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Reconnection attempt 3."],
+        ["1796304526271906832", "2026-12-03 08:28:46 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Reconnection attempt 2."],
+        ["1796304521267453554", "2026-12-03 08:28:41 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Reconnection attempt 1."],
+        ["1796304521267126898", "2026-12-03 08:28:41 - WARNING :: Thread-20 (run) : Tautulli WebSocket :: Connection has closed."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1796304571297415617", "2026-12-03 08:29:31 - ERROR :: Thread-21 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304541286635308", "2026-12-03 08:29:01 - ERROR :: Thread-20 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304536282892636", "2026-12-03 08:28:56 - ERROR :: Thread-20 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304531279239964", "2026-12-03 08:28:51 - ERROR :: Thread-20 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304526275283935", "2026-12-03 08:28:46 - ERROR :: Thread-20 (run) : Tautulli WebSocket :: [Errno 113] Host is unreachable."],
+        ["1796304521270877385", "2026-12-03 08:28:41 - ERROR :: Thread-20 (run) : Tautulli WebSocket :: [Errno 111] Connection refused."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1796797044008887772", "2026-12-09 01:17:24 - INFO :: MainThread : Tautulli WebSocket :: Disconnecting websocket..."],
+        ["1796304601299510023", "2026-12-03 08:30:01 - INFO :: Thread-22 (run) : Tautulli WebSocket :: The Plex Media Server is back up."],
+        ["1796304601299202232", "2026-12-03 08:30:01 - INFO :: Thread-22 (run) : Tautulli WebSocket :: Ready"],
+        ["1796304601294947199", "2026-12-03 08:30:01 - INFO :: Thread-22 (run) : Tautulli WebSocket :: Opening websocket."],
+        ["1796304571295736298", "2026-12-03 08:29:31 - INFO :: Thread-21 (run) : Tautulli WebSocket :: Opening websocket."],
+        [
+         "1796304541287441773",
+         "2026-12-03 08:29:01 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Unable to get a response from the server, Plex server is down."
+        ],
+        ["1796304541287122607", "2026-12-03 08:29:01 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Disconnecting websocket..."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1796797053093156592", "2026-12-09 01:17:33 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Ready"],
+        ["1796797053090826390", "2026-12-09 01:17:33 - INFO :: Thread-20 (run) : Tautulli WebSocket :: Opening websocket."]
+       ]
+      },
+      {
+       "stream": {"app": "tautulli"},
+       "values": [
+        ["1796797044009585958", "2026-12-09 01:17:24 - DEBUG :: Thread-22 (run) : Tautulli WebSocket :: Leaving thread."],
+        ["1796304571308628980", "2026-12-03 08:29:31 - DEBUG :: Thread-21 (run) : Tautulli WebSocket :: Leaving thread."],
+        ["1796304541291915269", "2026-12-03 08:29:01 - DEBUG :: Thread-20 (run) : Tautulli WebSocket :: Leaving thread."],
+        [
+         "1796304541287910206",
+         "2026-12-03 08:29:01 - DEBUG :: Thread-20 (run) : Tautulli WebSocket :: Scheduling Plex server down callback in 60 seconds."
+        ]
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "plex-events": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/loki:3100/proxy/loki/api/v1/query?query=sum%20by%20%28app%29%28count_over_time%28%7Bapp%3D~%22tautulli%7Ctautulli-k8plex%22%7D%20%7C~%20%22TimelineHandler%7CActivityHandler%22%5B24h%5D%29%29"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "vector",
+     "result": [{"metric": {"app": "tautulli"}, "value": [1798498535.446, "202"]}, {"metric": {"app": "tautulli-k8plex"}, "value": [1798498535.446, "3095"]}]
+    }
+   }
+  },
+  "plex-traffic": {
+   "argv": [
+    "kubectl",
+    "get",
+    "--raw",
+    "/api/v1/namespaces/observability/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/query?query=max%20by%20%28pod%29%28max_over_time%28rate%28container_network_transmit_bytes_total%7Bnamespace%3D%22media%22%2Cinterface%3D%22eth0%22%2Cpod%3D~%22plex%28ops%29%3F-%5Ba-z0-9%5D%2B-%5Ba-z0-9%5D%7B5%7D%22%7D%5B5m%5D%29%5B10m%3A1m%5D%29%29"
+   ],
+   "answer": {
+    "status": "success",
+    "data": {
+     "resultType": "vector",
+     "result": [
+      {"metric": {"pod": "plex-6d6c9d6568-zlmbh"}, "value": [1798497954.994, "553.1978801636485"]},
+      {"metric": {"pod": "plexops-58c6d7c4cc-lwpns"}, "value": [1798497954.994, "2361.127043045079"]}
+     ]
+    }
+   }
+  },
+  "multus-pods": {
+   "argv": ["kubectl", "get", "-o", "json", "pods", "-n", "network", "-l", "app.kubernetes.io/name=multus"],
+   "answer": {
+    "items": [
+     {
+      "metadata": {
+       "name": "multus-drrsv",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm04",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm04"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-fqvb6",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm01",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm01"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-ktp8w",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosw02",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosw02"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-rxjxs",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm02",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm02"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-tnkl2",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosw01",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosw01"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-wbntw",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-xh8f4",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosw03",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosw03"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     },
+     {
+      "metadata": {
+       "name": "multus-ztf2x",
+       "namespace": "network",
+       "generation": 1,
+       "labels": {"app.kubernetes.io/controller": "multus", "app.kubernetes.io/instance": "multus", "app.kubernetes.io/name": "multus"},
+       "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "multus"}]
+      },
+      "spec": {
+       "nodeName": "talosm05",
+       "affinity": {
+        "nodeAffinity": {
+         "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["talosm05"]}]}]}
+        }
+       }
+      },
+      "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]}
+     }
+    ]
+   }
+  }
+ }
+}

@@ -105,6 +105,11 @@ instantly. So agent-run strips the env var for mode=both, meaning:
    then force-sync the ES. Reloader rolls the dev-env pod on the secret change
    (bounces live sessions — pick a quiet window).
 4. Verify in-pod: `claude -p "Reply with exactly: POD-AUTH-OK" --model haiku`.
+5. Change the date in the credential register,
+   `kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`,
+   to one year from today. This token is `claude-setup-token-sessions`. The shepherd's
+   token has the same ceremony with 1Password item `claude-code` and is
+   `claude-setup-token-automation`.
 
 ## Goal
 

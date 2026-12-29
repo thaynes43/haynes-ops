@@ -47,7 +47,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command:
               - /bin/bash
               - -c
@@ -69,13 +69,13 @@ spec:
           app:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command: ["/bin/bash", "/opt/shepherd/run-shepherd.sh"]
             env:
               UPGRADE_AGENT_MODE: auto     # Phase D: vet + `gh pr merge --auto` (server-side gated)
               # Latest Opus, pinned id (policy + probe note in run-shepherd.sh).
-              # 2026-09-23: Opus 5.5 — needs claude-code >=2.1.280 in the image (#3119).
-              UPGRADE_AGENT_MODEL: claude-opus-5-5
+              # 2026-12-28: Opus 5.6 — needs claude-code >=2.1.354 in the image.
+              UPGRADE_AGENT_MODEL: claude-opus-5-6
               # THE RAMP (single definition, 2026-07-06): a component list. The path
               # map lives in run-shepherd.sh (ramp_globs_for) and derives the
               # deterministic pre-filter globs; the run also asserts every component
@@ -271,7 +271,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command:
               - /bin/bash
               - -c
@@ -290,10 +290,10 @@ spec:
           triage:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command: ["/bin/bash", "/opt/shepherd/triage.sh"]
             env:
-              UPGRADE_AGENT_MODEL: claude-opus-5-5   # same floor note as the shepherd container above
+              UPGRADE_AGENT_MODEL: claude-opus-5-6   # same floor note as the shepherd container above
               TRIAGE_MERGE_LOOKBACK_HOURS: "3"
               # ANTHROPIC_API_KEY needed only if triage decides to summon remediate.
               # Now the FALLBACK — triage runs run-shepherd.sh IN THIS CONTAINER (it
@@ -365,7 +365,7 @@ spec:
           mint-token:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             # Also records the permission JSON it sent to GitHub (names and levels, no
             # secret) next to the token, so each tick can log them and the merge step
             # can refuse a token that cannot merge (story 752).
@@ -392,7 +392,7 @@ spec:
           night:
             image:
               repository: ghcr.io/thaynes43/upgrade-shepherd
-              tag: 0.1.0@sha256:00b43faf62be0db2a4cb2c8820d6dcf9e4ed42ec9c10825a1594d76b27617c8b
+              tag: 0.1.0@sha256:7d0d7794f1308a70dde02188e54a63ffe0ac9be24524c385fab0937ccf01e069
             command: ["/usr/local/bin/node", "/opt/shepherd/run-night.mjs", "--write-state"]
             env:
               UPGRADE_NIGHT_MODE: dryrun

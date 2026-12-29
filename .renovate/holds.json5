@@ -155,6 +155,25 @@
     },
     {
       description: [
+        'HELD kubectl 1.38 and newer in our toolchain images (scripts/dev-env, scripts/upgrade-agent and scripts/upgrade-shepherd Dockerfiles) and in the alpine/kubectl image of two CronJobs (kube-system/node-out-of-service and media/plex-hw-canary). 1.37.x patches stay allowed.',
+        'Reason: the cluster runs Kubernetes 1.35.5, and kubectl supports a server one minor away. These pins are already two minors ahead at 1.37.4; 1.38 would be three. kubectl 1.38.0 read this cluster correctly in a check on 2026-12-28, but it warns about the skew, and its drain and uncordon now also write DrainInProgress and Drained node conditions. The kubectl bump sat in the same group PRs as the Claude Code bumps and blocked them.',
+        'Issue: Renovate PRs https://github.com/thaynes43/haynes-ops/pull/5325 and https://github.com/thaynes43/haynes-ops/pull/5326 (1.38.0 inside each group), and https://github.com/thaynes43/haynes-ops/pull/5370 (alpine/kubectl 1.38.0).',
+        'Resume: MANUAL — delete this rule when the cluster runs Kubernetes 1.37 or newer (OP586).',
+        'Recorded: 2026-12-28 by claude (OP733). Scope: these five files. Not covered: frontend/headlamp already runs alpine/kubectl 1.38.0, only to write its kubeconfig, and is left as it is.',
+      ],
+      matchDatasources: ['github-releases', 'docker'],
+      matchPackageNames: ['kubernetes/kubernetes', 'alpine/kubectl', 'docker.io/alpine/kubectl'],
+      matchFileNames: [
+        'scripts/dev-env/Dockerfile',
+        'scripts/upgrade-agent/Dockerfile',
+        'scripts/upgrade-shepherd/Dockerfile',
+        'kubernetes/main/apps/kube-system/node-out-of-service/app/cronjob.yaml',
+        'kubernetes/main/apps/media/plex-hw-canary/app/cronjob.yaml',
+      ],
+      allowedVersions: '<1.38.0',
+    },
+    {
+      description: [
         'HELD huggingface-hub: 2.0.0 and newer — drops the transitive httpx dependency that scripts/audio-authoring/test_service.py imports directly.',
         "Reason: huggingface-hub 2.0.0 replaces its HTTP stack with httpx2 (per the v2.0.0 release notes: 'clients and transport exceptions now come from httpx2/httpcore2 instead of httpx/httpcore'). httpx is NOT a direct dependency in scripts/audio-authoring/requirements.txt — it rides in transitively via huggingface-hub 1.x's own HTTP stack. test_service.py (the Dockerfile's `target: test` smoke test, run by .github/workflows/audio-authoring-build.yml with no network) does `import httpx` and calls httpx.get/Client/AsyncClient directly against the service's own /healthz and /readyz. On 2.0.0 that transitive httpx is gone, so the test image fails at run time with `ModuleNotFoundError: No module named httpx` — confirmed from the failing build-and-push run's log, not a flaky/transient failure.",
         'Issue: https://github.com/huggingface/huggingface_hub/releases/tag/v2.0.0 (migration guide: https://huggingface.co/docs/huggingface_hub/main/en/concepts/migration_v2)',
@@ -249,18 +268,19 @@
       matchFileNames: ['scripts/authentik-userinfo-redaction/Dockerfile'],
       enabled: false,
     },
-    // The four holds below constrain 4-part image tags (e.g. 4.0.20.3012) with a plain range, like the other docker holds here. Docker versioning has no ranges, so Renovate falls back to npm semver and coerces the tag (4.0.21.3030 -> 4.0.21) before comparing; checked against Renovate 44.224.2 filterVersions.
+    // The three holds below constrain 4-part image tags (e.g. 4.0.20.3012) with a plain range, like the other docker holds here. Docker versioning has no ranges, so Renovate falls back to npm semver and coerces the tag (4.0.21.3030 -> 4.0.21) before comparing; checked against Renovate 44.224.2 filterVersions.
     {
       description: [
-        'HELD ghcr.io/home-operations/qbittorrent 5.3.0 and newer: the private tracker\'s approved-client list stops at the 5.2.x line. 5.2.x patches stay allowed.',
-        'Reason: MyAnonaMouse approves clients per minor line and says not to auto-update. Its public page https://www.myanonamouse.net/tor/allowed_clients.php read 2026-11-09T23:51Z says "qBittorrent latest 5.2.x recommended from 5.0.1 to latest 5.2.x line" and "do not auto update clients, as new versions not listed below are not automatically allowed". The 5.3.0 image also moves libtorrent from the 2.0 line to the 2.1 line.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4150 (5.3.0, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift (widen to the newly listed line) when https://www.myanonamouse.net/tor/allowed_clients.php lists the 5.3.x line; an agent can read the page without a login. Then merge the bump by hand per the autoMerge.json5 qBittorrent carve-out.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
+        'HELD ghcr.io/home-operations/qbittorrent to 5.3.1 and newer inside the 5.3 line. Everything else (5.2.5, 5.3.0, 5.4 and up) is not on the private tracker\'s approved-client list.',
+        'Reason: MyAnonaMouse approves clients by version. Its public page https://www.myanonamouse.net/tor/allowed_clients.php read 2026-12-29T00:20Z lists for qBittorrent "5.3.1 to latest 5.3.x line" and "from 5.0.1 to 5.2.4", and says "do not auto update clients, as new versions not listed below are not automatically allowed". An unlisted client is refused as "Unauthorized Client". On 2026-11-09 the page still said "5.0.1 to latest 5.2.x line", so it can close a line later.',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4150 (5.3.0, closed under the first form of this hold).',
+        'Resume: MANUAL — change the pattern when the page lists a newer line (5.4), and also when it closes the 5.3 line at a version; an agent can read the page without a login. Then merge the bump by hand per the autoMerge.json5 qBittorrent carve-out. Going back to 5.2.4 needs no change here: put the old tag back and keep this rule.',
+        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Amended: 2026-12-29 under story 677 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/677), was <5.3.0.',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/qbittorrent'],
-      allowedVersions: '<5.3.0',
+      // A regex, unlike its neighbours: this hold needs a lower and an upper bound, and lane-classify.mjs reads one comparison or a regex, not '>=5.3.1 <5.4.0'.
+      allowedVersions: '/^5\\.3\\.[1-9]\\d*$/',
     },
     {
       description: [
@@ -276,27 +296,15 @@
     },
     {
       description: [
-        'HELD ghcr.io/home-operations/radarr 7.0.0 and newer: v7 is prerelease upstream; hold until a stable v7. 6.x releases stay allowed.',
-        'Reason: v7.0.0 to v7.0.2 are all marked prerelease upstream. v7 adds one database migration and upstream makes no downgrade statement. Owner ruling 2026-11-09: hold until stable.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4304 (v7, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift when Radarr/Radarr publishes a non-prerelease v7 release (check with `gh api repos/Radarr/Radarr/releases`); then upgrade after a nightly backup.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
+        'HELD ghcr.io/home-operations/radarr 7.2.0 and newer: the 7.2 line is prerelease upstream; hold until a stable release at 7.2.0 or newer. 7.0.x and 7.1.x releases stay allowed.',
+        'Reason: the v7 hold is lifted. Upstream marked v7.0.3.10918 stable on 2026-11-16 and v7.1.2.11103 on 2026-12-20. v7.2.0.11156 (2026-12-27) is marked prerelease and adds two more database migrations (244 and 245); upstream makes no downgrade statement. Without this bound Renovate opens it as a minor update and merges it by itself, possibly the same night as the move to v7. The owner ruling of 2026-11-09 (hold until stable) was about v7; keeping 7.2.0 back follows the same idea and is not a separate ruling.',
+        'Issue: https://github.com/Radarr/Radarr/releases/tag/v7.2.0.11156. Earlier: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4304 (v7, closed under the first form of this hold).',
+        'Resume: MANUAL — delete this rule when Radarr/Radarr publishes a non-prerelease release at 7.2.0 or newer (check with `gh api repos/Radarr/Radarr/releases`); then upgrade after a nightly backup.',
+        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Narrowed from 7.0.0 to 7.2.0 on 2026-12-28 under story 677 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/677).',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/radarr'],
-      allowedVersions: '<7.0.0',
-    },
-    {
-      description: [
-        'HELD ghcr.io/home-operations/prowlarr 3.0.0 and newer: v3 is prerelease upstream; hold until a stable v3. 2.x releases stay allowed.',
-        'Reason: v3.0.0 and v3.0.1 are marked prerelease upstream. 3.0.1 changes MyAnonamouse JSON handling, and MyAnonamouse is the indexer the governor job drives. Owner ruling 2026-11-09: hold until stable.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4609 (v3, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift when Prowlarr/Prowlarr publishes a non-prerelease v3 release (check with `gh api repos/Prowlarr/Prowlarr/releases`); then upgrade after a nightly backup and re-check the MyAnonamouse indexer.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
-      ],
-      matchDatasources: ['docker'],
-      matchPackageNames: ['ghcr.io/home-operations/prowlarr'],
-      allowedVersions: '<3.0.0',
+      allowedVersions: '<7.2.0',
     },
     // The three holds below (OP513, 2026-11-10) are file-scoped with matchFileNames, so the same packages elsewhere in the repo are not held. nvidia/cuda and python tags carry suffixes (12.9.2-cudnn-runtime-ubuntu24.04, 3.12-slim-bookworm) that npm-semver would read as a prerelease, so those two use a regex like the Python hold above. The k8s.io hold uses a plain range: gomod versions are plain semver.
     {
@@ -345,6 +353,18 @@
     },
     {
       description: [
+        'HELD every pip update of the ControlFoley image requirements (scripts/controlfoley/requirements.txt): the file is one pinned closure, not a list of independent packages. Renovate opens no PR for it.',
+        'Reason: the file is the full Python 3.11 / torch 2.5.1+cu121 inference closure that the digest-pinned pytorch/pytorch 2.5.1-cuda12.1-cudnn9-runtime base installs as a whole, and Renovate bumps it one package at a time. Its two group PRs can never pass the image build. #5309 (minor and patch): earlier heads failed building av 14.4.0 from source (the image has no Cython, pkg-config or C compiler), and head 5a874d48 fails because networkx 3.7 needs Python 3.12 or newer (Actions job 161998791578). It also moves torch to 2.16.0 and the nvidia-*-cu12 libraries to 12.9 and newer, past the cu121 base. #5312 (major): head cf12a602 fails because numpy 2.6.0 needs Python 3.12 or newer (Actions job 161999143287); it also moves transformers to 5.x and tokenizers to 1.x.',
+        'Not held: the Dockerfile base image. Its tag is the newest one with its cuda12.1-cudnn9-runtime suffix and its digest has not changed since 2024-10-29, so Renovate has proposed nothing for it.',
+        'Resume: MANUAL — OP541 resolves the whole set against one chosen torch and CUDA line, with one real GPU inference on the built image. Delete this rule in the PR that lands that set. The controlfoley group in groups.json5 stays for that day.',
+        'Recorded: 2026-12-28 by claude (OP541). Related: PR #5309, PR #5312. Scope: this one file.',
+      ],
+      matchManagers: ['pip_requirements'],
+      matchFileNames: ['scripts/controlfoley/requirements.txt'],
+      enabled: false,
+    },
+    {
+      description: [
         'HELD docker.io/openproject/openproject auto-merge for all update types during Ceph monitor recovery.',
         'Reason: an OpenProject rollout writes to its Ceph-backed database while OP995 is active. Keep Renovate update PRs available for review.',
         'Resume: MANUAL — delete this rule when OP995 closes and a reviewed release window for OP1001 is agreed.',
@@ -370,7 +390,7 @@
         'HELD ghcr.io/home-operations/lidarr 4.0.0 and newer: every upstream v4 release is a pre-release; hold until a stable v4. 3.x releases stay allowed.',
         'Reason: Tom (2026-12-15, by phone, OP1217): hold until Lidarr 4 is a stable release. Renovate PR #5233 (v4) closed.',
         'Resume: when Lidarr 4 is a stable upstream release — delete this rule (or widen allowedVersions) then, and let Renovate re-propose.',
-        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr, radarr and prowlarr holds above.',
+        'Recorded: 2026-12-15 by claude (OP1217) per Tom. Same shape as the sonarr and radarr holds above.',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/lidarr'],
@@ -405,6 +425,91 @@
       matchDepTypes: ['uses-with'],
       matchFileNames: ['.github/workflows/flux-local.yaml'],
       allowedVersions: '/^3\\.12(?:\\.\\d+)?$/',
+    },
+    {
+      description: [
+        'TEMPORARY HOLD ghcr.io/music-assistant/server auto-merge for every update type (approved on OP1532 note 14499): Renovate still opens the PR, and a person merges it. The night lane reads this rule and does not put such a PR in lane A.',
+        'Reason: a Music Assistant rollout has twice been followed by the Kitchen Sonos speaker going unavailable, and the room stayed down until someone acted. 2026-12-28: Kitchen went unavailable at 03:10:40Z and the 2.11.3 pod was created at 03:10:41Z (PR #5521, merged by Renovate at 03:04:43Z). 2026-12-25: it went unavailable at 04:55:16Z and the 2.11.2 ReplicaSet was created at 04:55:18Z (PR #5505, merged by Renovate at 04:41:35Z). Measured from ReplicaSets and Home Assistant history. The rollout is not shown to be the whole cause: two separate faults were found on 2026-12-28 (OP1529 notes 14472 and 14481), the Kitchen room not being rediscovered and Home Assistant keeping the server\'s old address. This rule does not fix either fault and does not bring Kitchen back.',
+        'Scope: this one image. The busybox init container in the same HelmRelease and every other home-automation app keep their auto-merge tier.',
+        'Resume: restore automatic merges (delete this rule) when a real Music Assistant rollout has kept, or by itself regained, both the Home Assistant connection to Music Assistant and the Kitchen room, shown on OP1532.',
+        'Review by 2027-01-11: lift it or renew it on OP1532; not a standing manual queue.',
+        'Recorded: 2026-12-28 by claude (OP1532). Related: OP1529.',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/music-assistant/server'],
+      automerge: false,
+    },
+    {
+      description: [
+        'HELD Kubernetes Go modules (the k8s.io monorepo) 0.38 and newer in the two Kyverno test modules. 0.37.x patches stay allowed.',
+        'Reason: scripts/tests/dev-env-archive-guard and scripts/tests/kyverno-policies/update compile github.com/kyverno/kyverno v1.20.0, the version the cluster runs. It pins k8s.io 0.37.1, and so does Kyverno main (2026-12-28). With 0.38.0 the build fails: apiextensions-apiserver 0.37.1 passes structured-merge-diff v6 types where v7 is expected, and the kyverno/sdk that 1.20.0 pins fails on "undefined: otelhttp.Transport" (runs 51262276486 and 51262276475).',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/5311 (0.38.0).',
+        'Resume: MANUAL — when the deployed Kyverno release pins k8s.io 0.38 in its go.mod, move kyverno and k8s.io in one PR and delete this rule.',
+        'Recorded: 2026-12-28 by claude (OP733). Same shape as the 0.37 hold of 2026-11-10 (OP513), lifted 2026-12-15 with Kyverno 1.20.0. Scope: these two go.mod files.',
+      ],
+      matchManagers: ['gomod'],
+      matchDatasources: ['go'],
+      matchPackageNames: [
+        'k8s.io/api',
+        'k8s.io/apimachinery',
+        'k8s.io/apiserver',
+        'k8s.io/apiextensions-apiserver',
+        'k8s.io/cli-runtime',
+        'k8s.io/client-go',
+        'k8s.io/component-base',
+        'k8s.io/kubectl',
+        'k8s.io/pod-security-admission',
+      ],
+      matchFileNames: [
+        'scripts/tests/dev-env-archive-guard/go.mod',
+        'scripts/tests/kyverno-policies/update/go.mod',
+      ],
+      allowedVersions: '<0.38.0',
+    },
+    {
+      description: [
+        'HELD github.com/kyverno/pod-security-admission in the two Kyverno test modules: Renovate opens no PR for it.',
+        'Reason: it is only a replace directive, copied from the go.mod of the Kyverno release the cluster runs, so that the tests evaluate the same Pod Security code. Kyverno v1.20.0 and Kyverno main (2026-12-28) both use 46f20778634f. A newer digest passes the tests but checks code that no Kyverno release ships.',
+        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/5314 (40bb0fb).',
+        'Resume: MANUAL — copy the replace line from kyverno@<deployed version>/go.mod in the PR that moves github.com/kyverno/kyverno.',
+        'Recorded: 2026-12-28 by claude (OP733). Scope: these two go.mod files.',
+      ],
+      matchManagers: ['gomod'],
+      matchDatasources: ['go'],
+      matchPackageNames: ['github.com/kyverno/pod-security-admission'],
+      matchFileNames: [
+        'scripts/tests/dev-env-archive-guard/go.mod',
+        'scripts/tests/kyverno-policies/update/go.mod',
+      ],
+      enabled: false,
+    },
+    {
+      description: [
+        'HELD gotenberg/gotenberg 9.0.0 and newer: Paperless-ngx 3.6.x cannot use it.',
+        "Reason: Paperless 3.6.3 sends the Gotenberg 8 field `pdfa` and calls /forms/pdfengines/merge. Gotenberg 9 answers 400 and 404. Tested on 2026-12-29 with Paperless 3.6.3's own parsers against 9.18.0: every PDF/A conversion failed (11 of 11), and so did an HTML email with PDF/A off. 8.40.0 is the last 8.x release.",
+        'Issue: https://github.com/paperless-ngx/paperless-ngx/issues/14839; fixed for Paperless 3.7.0 by https://github.com/paperless-ngx/paperless-ngx/pull/15156 (needs Gotenberg 9.14 or newer).',
+        'Resume: MANUAL — when Paperless-ngx 3.7.0 is out, delete this rule and the paperless-ngx rule below, and move both images in one PR. Neither works with the other one alone.',
+        'Recorded: 2026-12-29 by claude (OP1577).',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['gotenberg/gotenberg', 'docker.io/gotenberg/gotenberg'],
+      allowedVersions: '<9.0.0',
+    },
+    {
+      description: [
+        'MANUAL MERGE paperless-ngx minor and major: 3.7.0 needs Gotenberg 9 in the same change. The PR still opens; patches still merge by themselves.',
+        'Reason: Paperless 3.7.0 talks only to Gotenberg 9 (upstream label breaking-change). With the Gotenberg 8 container in its pod, Office files and emails would stop converting. This overrides the office/** auto-merge rule.',
+        'Issue: https://github.com/paperless-ngx/paperless-ngx/pull/15156',
+        'Resume: MANUAL — delete this rule and the gotenberg rule above in the PR that moves Paperless to 3.7.0 and Gotenberg to 9.14 or newer.',
+        'Recorded: 2026-12-29 by claude (OP1577).',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/paperless-ngx/paperless-ngx'],
+      matchUpdateTypes: ['minor', 'major'],
+      automerge: false,
+      prBodyNotes: [
+        '**Do not merge this alone.** Paperless-ngx 3.7.0 needs Gotenberg 9.14 or newer, and the pod runs Gotenberg 8. Change the Gotenberg tag in the same file here, and delete the two rules (gotenberg, paperless-ngx) from `.renovate/holds.json5`.',
+      ],
     },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding

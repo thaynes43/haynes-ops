@@ -104,7 +104,7 @@ launch() {  # $1 key  $2 class  $3 creds  $4 max-login-rejected(0|1)  $5 rc-stat
   env -i PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" CLAUDE_CONFIG_DIR="$T/cfg" \
     CLAUDE_CODE_OAUTH_TOKEN=setup-tok ANTHROPIC_API_KEY=metered PUSHOVER_TOKEN=t PUSHOVER_USER_KEY=u \
     OPS_RC_CONFIRM_SECONDS=6 STUB_REC="$T/rec" STUB_KEY="$1" STUB_MAX_REJECT="$4" STUB_RC="$5" \
-    bash "$T/opt/session-launch.sh" "$1" claude-opus-5-5 xhigh </dev/null >/dev/null 2>&1
+    bash "$T/opt/session-launch.sh" "$1" claude-opus-5-6 xhigh </dev/null >/dev/null 2>&1
   # The launcher has returned; its background rc_confirm (same command line)
   # polls every 5 s until OPS_RC_CONFIRM_SECONDS, then pages. Wait for it.
   local i=0
