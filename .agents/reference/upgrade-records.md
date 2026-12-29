@@ -15,8 +15,10 @@ connects them, and how today's lane record maps onto an item.
 events, to the history ConfigMap `upgrade-agent/upgrade-ledger` (`upgrade-history.mjs`; the
 runbook's section "The history of every attempt (story 593)" says what a tick writes). The lane's merge step (story 752) exists and runs
 in dry-run; [Merge-step verdicts and the change lock](#merge-step-verdicts-and-the-change-lock)
-says which of its verdicts become events. Metrics, counting rules and the dashboard pane
-belong to piece 2 (story 591 and question Q-547-07) and are not defined here. Tracker:
+says which of its verdicts become events. The Grafana page "Updates" shows both ConfigMaps
+as numbers (story 594). How they are counted is in its reader,
+`kubernetes/main/apps/observability/upgrade-exporter/app/resources/exporter.py`: a change of
+this format needs a change there too. Run `scripts/tests/upgrade-exporter/run.py`. Tracker:
 [story 592](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/592).
 
 ## Files
@@ -530,7 +532,9 @@ and the gate agree who acts meanwhile. See
   actor), `verified[]`, `checking[]`, `failed[]`, `reverted[]` (`revert-merged`,
   `recovery-verified`, `recovery-failed`; one entry per item, with `recovered` true, false or
   null), `waits` (`needs_person`, `awaiting_pin`,
-  `blocked`, `owner`, `history`), `claims[]` and `unreadable[]`.
+  `blocked`, `owner`, `history`), `claims[]` and `unreadable[]`. From the Renovate dashboard
+  issue: `renovate_pending_approval` and `renovate_awaiting_schedule` (`count`, null for
+  unknown, and `names[]`) and `renovate_issue_updated_at` (null for unknown).
 - **The delivery copy:** the `morning_*` keys of `upgrade-orphan-report`.
 - **The sender's facts on that report:** `morning_sent_night` is the last recorded delivery;
   `morning_first_attempt_night` is the first night it tried, recorded after the attempts

@@ -417,7 +417,7 @@ bash -s <<'BASH'
   kubectl -n ai logs job/wan-local-model-provision-r2 > "$evidence/b-provision.log"
   gate_passed
   gate='Successful pod ran the pinned provisioner'
-  provisioner=docker.io/library/python:3.12.16-slim-bookworm@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+  provisioner=$(sed -n 's/^ *image: //p' kubernetes/main/apps/ai/wan-video/local-model-pending/weights/job.yaml)
   kubectl -n ai get pods -l batch.kubernetes.io/job-name=wan-local-model-provision-r2 -o json |
     jq -e --arg provisioner "$provisioner" '.items | select(length == 1) | .[0] |
       select(.status.phase == "Succeeded" and .spec.containers[0].image == $provisioner) |

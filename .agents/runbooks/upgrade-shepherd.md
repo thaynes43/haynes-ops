@@ -301,12 +301,12 @@ a second CronJob (`upgrade-shepherd-triage`) does the auto-summon.
 
 | Mode | Tools | Merge? | Model | Use |
 |---|---|---|---|---|
-| `dryrun` (default) | read-only | no | Opus 5.5 | report a plan, make nothing |
-| `shepherd` | + edit/PR | no (human merges) | Opus 5.5 | 4b.1 supervised PR authoring |
-| `auto` | + `gh pr merge --auto` | **queues** (server-side) | Opus 5.5 | 4b.3 hands-off auto-merge |
-| `remediate` | + edit/PR/merge | queues | **Opus 5.5** (`UPGRADE_AGENT_REMEDIATE_MODEL`; its own knob since 2026-07-06) | Mode-2 regression fix/rollback — rare, \$5-capped, diagnosis-bound |
+| `dryrun` (default) | read-only | no | Opus 5.6 | report a plan, make nothing |
+| `shepherd` | + edit/PR | no (human merges) | Opus 5.6 | 4b.1 supervised PR authoring |
+| `auto` | + `gh pr merge --auto` | **queues** (server-side) | Opus 5.6 | 4b.3 hands-off auto-merge |
+| `remediate` | + edit/PR/merge | queues | **Opus 5.6** (`UPGRADE_AGENT_REMEDIATE_MODEL`; its own knob since 2026-07-06) | Mode-2 regression fix/rollback — rare, \$5-capped, diagnosis-bound |
 
-The Model column is the plan path (`UPGRADE_AGENT_MODEL`, `claude-opus-5-5`). Every
+The Model column is the plan path (`UPGRADE_AGENT_MODEL`, `claude-opus-5-6`). Every
 mode falls back to `claude-sonnet-5-5` on the metered API key
 (`UPGRADE_AGENT_FALLBACK_MODEL`, Sonnet 5.5 since 2026-09-28), never Fable or Opus.
 
@@ -436,6 +436,15 @@ them. (Merge-correlation uses all `main` commits, so a docs-only commit + an unr
 pre-existing regression could summon remediate once — harmless, bounded by the
 regression AND + the spend guard; tighten to the Flux GitRepository revision if it ever
 misfires.)
+
+A regression is class=upgrade only when Flux itself marks the release failed, or when a merge
+in that window touched the failing app's own path. **A pod that had already failed before
+every such merge is not blamed on it** (OP733, 2026-12-28: #5546 fixed the cigar crawl and was
+blamed for a crawl pod that had failed 19 hours earlier). The check needs `phase=Failed` and a
+readable last container finish time, compared with the merge's committer time on `main`; the
+log says `had already FAILED before every recent merge that touched its app path`. A running or
+crash-looping pod, an unreadable finish time and a Flux object are attributed as before.
+Test: `scripts/upgrade-agent/triage-attribution-selftest.sh`.
 
 ### The monthly spend guard
 

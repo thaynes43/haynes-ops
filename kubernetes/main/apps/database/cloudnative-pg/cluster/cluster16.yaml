@@ -15,13 +15,11 @@ spec:
   # replayed past the fork point (CNPG never rewinds standbys → manual
   # destroy + re-clone is the only way back).
   failoverDelay: 120
-  # Only count a replica Ready while it is actually streaming and near-current,
-  # so a wedged/lagging replica drops out of the -r/-ro Services instead of
-  # serving stale reads while the Cluster reports healthy.
-  probes:
-    readiness:
-      type: streaming
-      maximumLag: 64Mi
+  # No spec.probes.readiness here on purpose. "type: streaming" makes every replica
+  # not ready while there is no primary, and operator 1.30.2 then waits for them
+  # forever: it neither recreates the primary nor fails over (upstream issue 12043,
+  # outage 2026-12-25, OP1519). Put type: streaming / maximumLag: 64Mi back once a
+  # release with the fix is installed.
   storage:
     size: 100Gi
     storageClass: openebs-hostpath

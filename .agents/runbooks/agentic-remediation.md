@@ -3,7 +3,7 @@
 **What it is.** A critical alert whose read-only diagnosis says `ACTION: urgent`
 and which is still firing is *handed to a machine*, not paged: the
 alert-responder files a `rem-responder-<sig8>` order, the `dev-env-ops` executor
-runs a headless Claude Code session (`OPS_REM_MODEL`, Opus 5.5 since 2026-09-23,
+runs a headless Claude Code session (`OPS_REM_MODEL`, Opus 5.6 since 2026-12-28,
 `xhigh`, 40 min / 120 turns, no Remote Control, nobody paged) that triages, fixes inside its containment,
 verifies against the live condition, and closes silently into the quiet digest
 (Pushover priority -1). Tom is paged only when the lane cannot fix or tried and
@@ -121,11 +121,14 @@ directory the responder's shallow clone actually searches:
   `claude-code` / `CLAUDE_CODE_OAUTH_TOKEN` (a `claude setup-token`, first
   wired 2026-07-13 per dev-env saga backlog 07, unchanged on the dev-env-ops PVC
   since 2026-08-20; setup tokens last about a year). Nothing records its mint
-  date or warns before it expires. When it dies, the shepherd and responder quietly fall
-  back to the metered key (capped at $50 + $15 a month), and the only alarm is
-  dev-env-ops' daily setup-token probe (page "[dev-env-ops] claude SETUP TOKEN
-  rejected", since #3414; before that the probe's page named the wrong file).
-  Re-mint it before about 2027-07 (ceremony: dev-env saga backlog 04-auth.md).
+  date. The credential register (OP565,
+  `kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`)
+  holds an estimate, 2027-07-13. It warns 30 days before that and pages 7 days before.
+  When the token dies, the shepherd and responder quietly fall back to the metered key
+  (capped at $50 + $15 a month), and the only other alarm is dev-env-ops' daily
+  setup-token probe (page "[dev-env-ops] claude SETUP TOKEN rejected", since #3414;
+  before that the probe's page named the wrong file). Re-mint it before then (ceremony:
+  dev-env saga backlog 04-auth.md) and change its date in the register.
   It is a different credential from the monthly Max login below.
 
 ## dev-env-ops Max login (Remote Control for `wo-*`/`esc-*`)
@@ -216,9 +219,11 @@ x bash /opt/dev-env-ops/login-check.sh
 
 # 1. Start the login in its own wide tmux session in the pod. Use session `login`,
 #    never `ops`: the watcher owns `ops`. Strip both env credentials.
+#    CLAUDE_CODE_FULL_SIGN_IN_LINK keeps the long link that the last command looks for:
+#    since 2.1.330 the CLI prints a short one (the pod has 2.1.354 since 2026-12-28).
 x tmux kill-session -t login 2>/dev/null
 x tmux new-session -d -s login -x 300 -y 50 -c /home/dev \
-  "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY claude auth login; echo LOGIN_EXIT=\$?; sleep 3600"
+  "env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY CLAUDE_CODE_FULL_SIGN_IN_LINK=1 claude auth login; echo LOGIN_EXIT=\$?; sleep 3600"
 x timeout 60 bash -c 'until tmux capture-pane -p -J -t login | grep -q "https://"; do sleep 2; done'
 x bash -c "tmux capture-pane -p -J -t login | grep -o 'https://claude.com/cai/oauth/authorize?[^ ]*'"
 ```
@@ -247,6 +252,11 @@ x bash -c 'env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY claude auth statu
 x bash /opt/dev-env-ops/rc-selftest.sh           # SELFTEST: REGISTERED
 x tmux kill-session -t login
 ```
+
+5. Change the date of `claude-login-dev-env-ops` in the credential register,
+   `kubernetes/main/apps/observability/kube-prometheus-stack/app/credential-expiry.yaml`,
+   to the one `login-check.sh` printed. Open the PR in the same session: until it is
+   merged, `CredentialExpiringSoon` counts down to the old date.
 
 `rc-selftest.sh` starts `claude --remote-control wo-rc-selftest-<stamp>` with no
 prompt in its own tmux session (`rcselftest`, never `ops`). It waits for the

@@ -598,6 +598,72 @@ const dupAndChecked = dashboardBody.replace(haRow, `${haRow}\n${haRow.replace('[
     'UTF-8 preview preserves complete characters');
 }
 
+section('11b. Pending Approval and Awaiting Schedule on the issue of 2026-12-29 01:47Z (OP595)');
+const liveBody = readFileSync(join(dashboardFixtures, 'renovate-dashboard-20261229.md'), 'utf8'); // only the inventory is shortened
+{
+  const pending = ['code-server to v4.151.0', 'goauthentik/server to v2026.11.1', 'authentik to 2026.11.1', 'ha-mcp to v10'];
+  const awaiting = ['audio-authoring to 62ceb07', 'mkdocs-material to 9.8.3', 'esphome to v2026.12.3', 'k8s-sidecar to v2.20.1',
+    'actions-runner to v0.1.4', 'maintainerr to v3.36.0', 'zwave-js-ui to v11.29.0'];
+  const same = (got, want) => JSON.stringify(got) === JSON.stringify(want);
+  const cut = (title, body = liveBody) => body.replace(new RegExp(`^## ${title}\\n[\\s\\S]+?(?=^## )`, 'm'), '');
+  ok(same(S.parsePendingApproval(liveBody), pending) && same(S.parseAwaitingSchedule(liveBody), awaiting), 'the live issue has 4 and 7, counted by hand, without the two "create all" lines');
+  for (const [parse, other, title, box, bulk, want] of [
+    [S.parsePendingApproval, S.parseAwaitingSchedule, 'Pending Approval', 'approve', 'approve-all-pending-prs', pending],
+    [S.parseAwaitingSchedule, S.parsePendingApproval, 'Awaiting Schedule', 'unschedule', 'create-all-awaiting-schedule-prs', awaiting],
+  ]) {
+    const empty = cut(title), at = liveBody.indexOf(`<!-- ${box}-branch=`), row = liveBody.slice(liveBody.lastIndexOf('\n', at) + 1, liveBody.indexOf('\n', at) + 1);
+    ok(same(parse(empty), []) && same(other(empty), other(liveBody)), `${title}: the section left out and the rest unchanged is zero; the other count stays`);
+    ok(same(parse(liveBody.replace(row, '')), want.slice(1)), `${title}: one row less is one less`);
+    ok(same(parse(liveBody.replace(row, row.replace(/-->.*/, '-->[title](../pull/5)'))), want.slice(1)), `${title}: a row with a pull request is open already and does not count`);
+    // whatever is not as Renovate writes it: unknown, and never zero
+    const heading = `## ${title}\n`, marks = body => body.replaceAll(`<!-- ${box}-branch=`, '<!-- later-branch=').replace(`<!-- ${bulk} -->`, '<!-- later-all -->');
+    const changed = {
+      'renamed heading': liveBody.replace(heading, '## Not yet\n'),
+      'renamed heading and rows': marks(liveBody.replace(heading, '## Not yet\n')),
+      'renamed heading and no checkbox rows': liveBody.replace(heading, '## Not yet\n').replace(new RegExp(`- \\[ \\] <!-- (?:${box}-branch=\\S+|${bulk}) -->`, 'g'), '-'),
+      'heading of another level': liveBody.replace(heading, `### ${title}\n`),
+      'heading in other case': liveBody.replace(heading, `## ${title.toLowerCase()}\n`),
+      'bold text for a heading': liveBody.replace(heading, `**${title}**\n`),
+      'bold text for a heading and renamed rows': marks(liveBody.replace(heading, `**${title}**\n`)),
+      'missing heading': liveBody.replace(heading, ''),
+      'heading twice': liveBody.replace('## Open\n', `${heading}\n${row}\n## Open\n`),
+      'heading again, without rows': liveBody.replace('## Open\n', `${heading}\n## Open\n`),
+      'a row in another section': liveBody.replace('## Open\n', `## Open\n\n${row}`),
+      'renamed rows': marks(liveBody),
+      'a row without its marker': liveBody.replace(row, row.replace(/<!--.*?-->/, '')),
+      'a row without a title': liveBody.replace(row, row.replace(/-->.*/, '-->')),
+      'other text before the rows': liveBody.replace(new RegExp(`(${heading}\n)The following`), '$1These'),
+      'an empty section': liveBody.replace(new RegExp(`(${heading})[\\s\\S]+?(?=^## )`, 'm'), '$1\n'),
+      'a new section, and this one gone': empty.replace('## Open\n', '## Snoozed\n\n## Open\n'),
+      'a new kind of row, and this section gone': empty.replace('## Open\n', '## Open\n\n - [ ] <!-- snooze-branch=renovate/x -->x\n'),
+      'no inventory': liveBody.slice(0, liveBody.indexOf('## Detected Dependencies')),
+      'cut off before the section': liveBody.slice(0, liveBody.indexOf(heading)),
+      'cut off in the inventory': empty.slice(0, empty.lastIndexOf('</blockquote>')),
+      'no text': '', 'no body': null,
+    };
+    const wrong = Object.entries(changed).filter(([, body]) => body === liveBody || parse(body) !== null).map(([name]) => name);
+    ok(!wrong.length, `${title}: ${Object.keys(changed).length} changed layouts are unknown`, wrong.join('; '));
+    ok(same(parse(liveBody.replace('## Open\n', '## Snoozed\n\n## Open\n')), want), `${title}: a new section elsewhere does not matter while this one is there`);
+    // Renovate's other sections, all of them, as its source writes them
+    const full = empty.replace('## Open\n', `${['Config Migration Needed (Blocked)', 'Deprecations / Replacements', 'Abandoned Dependencies', 'Group Size Not Met', 'Rate-Limited', 'Errored', 'PR Creation Approval Required',
+      'Pending Status Checks', 'Pending Branch Automerge', 'Other Branches', 'PR Closed (Blocked)'].map(t => `## ${t}\n\n`).join('')}${['approveGroup', 'approvePr', 'other', 'recreate', 'retry', 'unlimit', 'unpend']
+      .map(b => ` - [ ] <!-- ${b}-branch=renovate/x -->x\n`).join('')} - [ ] <!-- create-all-rate-limited-prs -->x\n\n## Vulnerabilities\n\n- [CVE-1](https://osv.dev/vulnerability/CVE-1)\n\n## Open\n`);
+    ok(same(parse(full), []), `${title}: every section Renovate can write is known, so a missing one is still zero`);
+  }
+
+  const now = compose({ pendingApproval: pending, awaitingSchedule: awaiting, dashboardAt: '2026-12-29T01:47:15Z' });
+  ok(same(now.morning.facts.renovate_awaiting_schedule, { count: 7, names: awaiting }) && now.morning.facts.renovate_pending_approval.count === 4
+    && now.morning.facts.renovate_issue_updated_at === '2026-12-29T01:47:15.000Z', 'both counts, the names and the age of the issue are facts');
+  const unknown = compose({ pendingApproval: pending, awaitingSchedule: null, dashboardAt: null });
+  ok(same(unknown.morning.facts.renovate_awaiting_schedule, { count: null, names: [] }) && unknown.morning.facts.renovate_issue_updated_at === null
+    && compose({ dashboardAt: 'yesterday' }).morning.facts.renovate_issue_updated_at === null, 'unknown is null, for a count and for the age');
+  const before = compose({ pendingApproval: pending });
+  ok([now, unknown].every(m => m.morning.text === before.morning.text && same(m.delivery, before.delivery)) && !('renovate_awaiting_schedule' in before.morning.facts),
+    'the message to the phone does not change');
+  const dirty = compose({ awaitingSchedule: S.parseAwaitingSchedule(liveBody.replace('mkdocs-material to 9.8.3', `${'x'.repeat(60)}\u202e ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789`)) }).morning.facts.renovate_awaiting_schedule;
+  ok(dirty.count === 7 && dirty.names[1].length === 40 && !/ghp_|\p{Cf}/u.test(dirty.names[1]), 'the names are cleaned and cut like the others');
+}
+
 section('12. real morning tick, isolated runner and dashboard (OP1230)');
 {
   const dir = mkdtempSync(join(tmpdir(), 'lane-summary-'));
@@ -613,7 +679,7 @@ section('12. real morning tick, isolated runner and dashboard (OP1230)');
       SUMMARY_TEST_WORLD: worldPath, SUMMARY_TEST_CALLS: callsPath, FAKE_NOW: '2026-12-15T10:45:00.000Z',
       UPGRADE_NIGHT_MODE: 'dryrun', UPGRADE_NIGHT_LIVE_CLASSES: '',
     };
-    const issue = { number: 1, state: 'open', title: 'Renovate Dashboard 🤖', user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, body: dupAndChecked };
+    const issue = { number: 1, state: 'open', title: 'Renovate Dashboard 🤖', user: { login: 'renovate[bot]', type: 'Bot', id: 29139614 }, updated_at: '2026-12-15T09:12:40Z', body: dupAndChecked };
     const isDashboard = x => x.cmd === 'gh' && x.argv[1] === `repos/${REPO}/issues/1`;
     const tick = (dashboard, prior = null) => {
       writeFileSync(worldPath, JSON.stringify({ dashboard, prior }));
@@ -653,6 +719,10 @@ section('12. real morning tick, isolated runner and dashboard (OP1230)');
     'HA 2026.12.2 reaches the existing delivery with no PR, candidate, owner decision or claim');
     ok(JSON.stringify(pending.morning?.facts.renovate_pending_approval) === JSON.stringify({ count: 2, names: pendingNames }),
       'stored dashboard facts contain only the count and names');
+    const waits = r => [r.morning?.facts.renovate_awaiting_schedule, r.morning?.facts.renovate_issue_updated_at];
+    ok(JSON.stringify(waits(pending)) === JSON.stringify([{ count: 1, names: ['Scheduled package to v2'] }, '2026-12-15T09:12:40.000Z']), 'OP595: the same read gives Awaiting Schedule and the age of the issue');
+    ok(unknowns.every(r => r.morning?.facts.renovate_awaiting_schedule?.count === null) && unknowns.filter(r => waits(r)[1] === null).length === 7
+      && waits(unknowns[6])[1] === '2026-12-15T09:12:40.000Z', 'OP595: an unreadable or foreign issue gives no count and no age; a real one in another layout has its age only');
     ok(clear.delivery?.includes('0 pre-PR pending') && !clear.delivery?.includes('home-assistant') && clear.morning?.facts.renovate_pending_approval?.count === 0,
       'a recognized clear queue replaces the earlier tick’s pending snapshot');
     ok(unknowns.every(r => r.delivery?.includes('pre-PR queue unknown') && !r.delivery.includes('0 pre-PR pending')
@@ -668,5 +738,36 @@ section('12. real morning tick, isolated runner and dashboard (OP1230)');
     rmSync(dir, { recursive: true, force: true });
   }
 }
+section('OP1544. the pilot shadow in the morning facts (dry-run)');
+{
+  const H1 = '1'.repeat(40), H2 = '2'.repeat(40);
+  const a = compose({ pilotShadow: { prs: [{ pr: 5449, head: H1, qualifies: true, first_blocker: null }, { pr: 5326, head: H2, qualifies: false, first_blocker: 'the pinned change does not name one private leaf HelmRelease path' }], error: null } });
+  const f = a.morning.facts.pilot_shadow;
+  ok(Array.isArray(f) && f.length === 2 && f.find(x => x.pr === 5449)?.qualifies === true && f.find(x => x.pr === 5449).qualified_at === new Date(LAST).toISOString() && f.find(x => x.pr === 5449).qualified_head === H1 &&
+    f.find(x => x.pr === 5326)?.first_blocker === 'the pinned change does not name one private leaf HelmRelease path' && f.find(x => x.pr === 5326).qualified_at === null && !('pilot_shadow_error' in a.morning.facts),
+  'each lane-A PR has the shadow\'s answer; a qualifying one carries when and at which head', JSON.stringify(f));
+  const plain = compose();
+  ok(a.morning.text === plain.morning.text && !('pilot_shadow' in plain.morning.facts) && JSON.stringify(a.delivery) === JSON.stringify(plain.delivery), 'the shadow changes the facts only: the text and the delivery copy are the same; no shadow given, no key');
+  const later = LAST + 15 * 60e3;
+  const b = S.composeMorning({ now: later, mode: 'dryrun', rules, prevText: JSON.stringify(a.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [],
+    pilotShadow: { prs: [{ pr: 5449, head: H2, qualifies: false, first_blocker: 'settle gate: F2 the target has not applied the source revision' }, { pr: 5530, head: H1, qualifies: false, first_blocker: 'x' }], error: null } });
+  const g = b.morning.facts.pilot_shadow, u = g.find(x => x.pr === 5449);
+  ok(u?.qualifies === false && u.qualified_at === new Date(LAST).toISOString() && u.qualified_head === H1 && u.head === H2 && u.ticks === 2 && g.find(x => x.pr === 5326)?.ticks === 1 && g.length === 3,
+    'a later tick of the same night keeps when a PR last qualified, adds new PRs and keeps PRs that left', JSON.stringify(g));
+  ok(g[0].at === new Date(later).toISOString() && g.at(-1).pr === 5326, 'the most recently seen come first');
+  const next = S.composeMorning({ now: LAST + 24 * 3600e3, mode: 'dryrun', rules, prevText: JSON.stringify(b.morning), records: [], verify: {}, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [],
+    pilotShadow: { prs: [], error: null } });
+  ok(next.morning.facts.night !== b.morning.facts.night && JSON.stringify(next.morning.facts.pilot_shadow) === '[]', 'a new night starts empty');
+  const err = compose({ pilotShadow: { prs: null, error: 'the pilot shadow did not finish: boom' } });
+  ok(JSON.stringify(err.morning.facts.pilot_shadow) === '[]' && err.morning.facts.pilot_shadow_error === 'the pilot shadow did not finish: boom' && err.ok, 'a shadow that did not finish is recorded, and the summary is still composed', JSON.stringify(err.morning.facts.pilot_shadow_error));
+  const flood = compose({ pilotShadow: { prs: Array.from({ length: 90 }, (_, i) => ({ pr: 6000 + i, head: 'zz', qualifies: false, first_blocker: `ghs_${'a'.repeat(30)}\u202e ${'w'.repeat(900)}` })), error: null } });
+  const ff = flood.morning.facts.pilot_shadow;
+  ok(ff.length === S.SHADOW_FACTS_MAX && ff.every(x => x.head === null && [...x.first_blocker].length <= 2 * rules.night.summary.max_reason_chars && !/ghs_|\u202e/.test(x.first_blocker)) && Buffer.byteLength(JSON.stringify(ff)) < 16 * 1024,
+    'at most 40 entries, each blocker cleaned and cut, a malformed head dropped: under 16 KiB', String(Buffer.byteLength(JSON.stringify(ff))));
+  ok(compose({ pilotShadow: { prs: [{ pr: -1 }, { pr: 'x' }, null], error: null } }).morning.facts.pilot_shadow.length === 0, 'entries without a PR number are dropped');
+  const rn = readFileSync(join(RES, 'run-night.mjs'), 'utf8');
+  ok(/\.\.\.\(MODE === 'dryrun' \? \{ pilotShadow: \{ prs: summary\.pilot_shadow, error: summary\.pilot_shadow_lane\?\.error \?\? null \} \} : \{\}\)/.test(rn), 'the tick passes the shadow to the morning summary in dry-run only');
+}
+
 console.log(`\n${passes} passed, ${fails} failed`);
 process.exit(fails ? 1 : 0);

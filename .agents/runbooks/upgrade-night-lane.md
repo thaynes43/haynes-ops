@@ -132,10 +132,13 @@ The selftest fails when a workflow's filter and the check map drift apart.
 - For upgrade-shepherd, upgrade-agent, audio-authoring, actions-runner and
   blender-authoring, a source merge reaches the cluster later. The cluster changes when
   Renovate auto-merges the digest pin. These are `delayed-cluster-change`.
-- The whisper pin follows a tag with no digest, so its source merge is an
+- An own image whose build re-pushes a tag that the cluster pulls with no digest is an
   `immediate-cluster-change`. The live step must not merge this class until its verify
-  step can observe the change. The pod only picks it up at its next start.
-- ComfyUI, dev-env v1 and the sha-tag builds have no cluster effect.
+  step can observe the change. The pod only picks it up at its next start. No image is in
+  this class today.
+- ComfyUI, whisper, dev-env v1 and the sha-tag builds have no cluster effect. The whisper
+  pin has no digest, but its build refuses an `IMAGE_TAG` that is already published, and
+  the pin moves only by a supervised PR after a GPU check.
 
 ## Order plan (preview)
 
@@ -689,6 +692,60 @@ The outcome of the call:
   over the expired matching lock after the outcome is durable and the other gates
   pass.
   The existing owed rollback path runs first and retains its own pause and safety gates.
+
+### The pilot shadow in dry-run (OP1544)
+
+A dry-run tick asks of every open lane-A PR what a live tick would answer if that PR were
+pinned at its own head, up to live's first write. It calls the functions live calls, in
+the same order: the record rule (`pilotRecordRefusal`), the PR's gates, the exact-head
+checks, the one tag and digest pin and its hold, the leaf proof (`pilotLeaf`), the Gatus
+witness, the revert destination, and then what live's merge step reads: `evaluate()` (the
+PR's state and mergeability, its commit, every check and status, whether the head is behind
+main) and the settle gate. For the PR that the tick's own rehearsal was of
+(`summary.merge_step`), it takes the rehearsal's answer. It keeps no copy of a rule. A PR
+that has a blocker gets no further check. Live mode does not run the shadow.
+
+- `summary.pilot_shadow` is a list of `{pr, head, qualifies, first_blocker, blockers}`, at
+  most 50 entries, each blocker cut to 200 characters.
+- `summary.pilot_shadow_lane` lists what belongs to the lane, once: `tick` (the merge
+  window, the night CronJob, the history slot, a verifier that did not complete or whose
+  configuration is invalid, a pause or rollback stop, a change lock the rehearsal could not
+  take, a shepherd Job that can merge (F4), gates older than live accepts at the merge
+  call), `activation` (what an activation PR sets: live mode with an explicit
+  `UPGRADE_NIGHT_PILOT_PR` and `_HEAD`, `UPGRADE_NIGHT_LIVE_CLASSES=stateless-leaf` alone,
+  verdict and claim writes with a token that can merge), `not_checked` (below), `deep_checked` (PRs that got the runtime reads),
+  `unchecked` (the PRs that did not get every check this tick, because of the limit of 5 or
+  of the time), `omitted` (PRs past the 50th) and `error`.
+- `not_checked` names what a dry run cannot answer. **The rollback claim:** live runs the
+  coordination library and asks whether it may write the claim; it does so before the merge
+  step. **What live writes and reads again once it holds the change lock:** the history slot
+  and the `merging` phase, the reads it repeats between those writes, and GitHub's answer to
+  the merge call. Live can still refuse a PR for one of these.
+- `summary.would_merge` in dry-run is the live rule: the first PR in the tick's order that
+  qualifies, when no `tick` condition holds. Its `reason` ends with `not_checked`.
+  `summary.why_none` says how many PRs were not checked, when there are any.
+  `summary.would_merge_broad` and `summary.why_none_broad` keep the broad class comparison
+  dry-run made before. That one still picks the PR the dry-run merge step rehearses (`summary.merge_step`).
+- The morning facts carry `pilot_shadow` for the night: each PR's last answer, and when and
+  at which head it last qualified (at most 40 entries). The text does not change.
+
+It only reads. Every command goes through the tick's read-only runner. It is handed no
+write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
+source, the leaf's namespace when the tick has not read it, one Prometheus query, the
+revert destination and the merge step's reads), in the order the tick would pick them. A PR
+that is refused before them does not count. While GitHub computes a PR's mergeability the
+shadow waits and reads again as live does, if the wait fits in its budget. The whole
+shadow has a 30-second budget. Each read gets at most 15 seconds and never more than what is
+left, so with a slow API server the shadow adds about 30 seconds to the tick and no more
+(the Job is killed at 600). When the budget runs out, the PR reads `not checked: the shadow time budget is used this tick`. The shadow runs after
+the merge step, so it cannot age that step's gates or hold the change lock. A failure in one
+PR is that PR's `first_blocker` (`the shadow check failed: …`). A failure of the whole goes
+to `pilot_shadow_lane.error`; the tick goes on.
+
+```bash
+kubectl -n upgrade-agent get cm upgrade-lane-state -o jsonpath='{.data.summary}' \
+  | jq '{would_merge, why_none, would_merge_broad, pilot_shadow, lane: .pilot_shadow_lane}'
+```
 
 ### Pause and suspend in live mode
 
@@ -1372,6 +1429,25 @@ under "Pull requests", write: `POST /repos/{owner}/{repo}/issues/{n}/comments`,
 `PATCH /repos/{owner}/{repo}/pulls/{n}`. The night token has `pull_requests:write` (story
 752, ruling Q-548-02). The first night is the real proof.
 
+### What a dry run really writes (OP1544)
+
+Dry run means no merge. It does not mean no writes. With `--write-state`, which the
+CronJob passes, a dry-run tick writes:
+
+- in the cluster: ConfigMap `upgrade-lane-state` (the tick's keys, the retry ledger, the
+  verifier's memory and the morning summary, each under its own field manager), the change
+  lock `upgrade-change-lock` (taken and released), the history `upgrade-ledger` and its
+  marker, and the morning summary's copy in `upgrade-orphan-report`;
+- on GitHub, as `haynes-ops-bot[bot]`: the lane's record comment on each open Renovate PR
+  (created, edited or demoted), record edits that mirror a terminal event on a PR that left
+  the open list (story 593), and Renovate's retry box on at most `night.retry.per_tick` PRs.
+  A ticked box makes Renovate rebase the PR, so its CI runs again.
+
+A revert branch and PR are written only in live mode; a dry run reports `would revert`.
+`summary.github_writes_by_kind` splits `summary.github_writes` into `records`, `retries`,
+`mirrors` and `rollback`. Each counts write calls, a refused call included, and they add up
+to the total. The merge call is not in the count; `summary.merge_step.merge_call` reports it.
+
 ### Reading it
 
 Log lines of each tick (stderr):
@@ -1379,8 +1455,12 @@ Log lines of each tick (stderr):
 ```text
 upgrade-night dryrun: PR records: 15 written (created #4349, ...; updated none; demoted none), 0 current
 upgrade-night dryrun: retry: #4757 162b35d8 TICKED; eligible #4757, #4848; blocked after a retry none; waiting for Renovate none; ledger read
-upgrade-night dryrun: GitHub writes this tick: 15 (no merge in dry-run)
+upgrade-night dryrun: terminal mirrors: 1 GitHub write(s); updated #4477; current 0
+upgrade-night dryrun: GitHub writes this tick: 16 (no merge in dry-run; records 15, retries 0, mirrors 1, rollback 0)
 ```
+
+The `terminal mirrors` line appears only on a tick that owes a mirror (OP1544). Before
+OP1544 those writes showed only in the total.
 
 ```bash
 kubectl -n upgrade-agent get cm upgrade-lane-state -o jsonpath='{.data.summary}' \
@@ -2251,8 +2331,7 @@ uses its existing GitHub reader and credential for one GET of dashboard issue #1
 a ten-second deadline. It checks the open issue's number, title, and Renovate bot login,
 type and account ID. It reads branch rows under `Pending Approval`, deduplicates by branch,
 and keeps the names of rows without PR links. The bulk checkbox and other sections
-contribute zero rows. Both checkbox states report membership in the section. The dashboard
-input ends at the morning summary.
+contribute zero rows. Both checkbox states report membership in the section.
 
 `facts.renovate_pending_approval` stores the count and sanitized names from that tick.
 A recognized dashboard with no pre-PR entries reports `0 pre-PR pending`. Unavailable,
@@ -2260,6 +2339,32 @@ unrecognized or malformed evidence reports `pre-PR queue unknown` with a null co
 Each read replaces the prior snapshot. The issue body and reader diagnostics stay out of
 the tick logs. The existing sender logs the bounded delivery text after a successful send.
 If the installed credential cannot read the issue, the queue stays unknown.
+
+**Awaiting Schedule, and the age of the issue (OP595).** The same GET also fills
+`facts.renovate_awaiting_schedule` (`count`, `names`; the same rules as above) and
+`facts.renovate_issue_updated_at` (the issue's `updated_at`). The phone message shows neither.
+The `upgrade-exporter` publishes both counts and the age, without names, for the panel "Not
+opened by Renovate yet" of the Grafana page Updates. From 2 days on the panel shows the age.
+
+- **Zero or unknown:** Renovate writes no heading for an empty section (`getBranchesListMd` in
+  its `lib/workers/repository/dependency-dashboard.ts`, read at 45.57.0). A missing heading
+  counts as zero only if "Detected Dependencies", which Renovate writes last, is there and
+  closed, none of the section's rows stands elsewhere, and every other section heading and
+  checkbox before it is one Renovate is known to write. Anything else is null, never zero.
+  This holds for both sections, so a new Renovate section makes a *missing* one unknown until
+  it is added to `DASHBOARD_HEADINGS` in `night-summary.mjs`. What cannot be told apart: a
+  Renovate that stops writing a section and changes nothing else.
+- **The Awaiting Schedule count is a night count.** Renovate opens updates from 22:00 to 06:00
+  New York time, the lane reads from 01:00 to 05:45. So the page shows what the night left
+  over, often 0, while the issue shows more by day (4 of the 5 nights to 2026-12-28 ended with
+  0, one with 4; the afternoons had up to 7). Compare it with the issue as it was at the last
+  run, not as it is now.
+- **The total number of dependencies is unknown.** Renovate shortens "Detected Dependencies"
+  until the issue fits, and the numbers behind the managers count what is left. It gives no
+  total. Looked at on 2026-12-29: Renovate's portal, developer.mend.io, which may have it, needs
+  a login that the lane does not have; GitHub's dependency graph has Go, Python and Actions
+  packages but no container images or charts; a Renovate run of our own would be a new heavy
+  job. So "5. Out of date" on the page says Unknown for haynes-ops.
 
 **Fixed phone template (story 890, Tom's ruling Q-548-08, 2026-11-18).** Summary first,
 then the punch list, then the upgrades. Empty sections have no heading. The five-PR
@@ -2545,7 +2650,9 @@ kubectl -n upgrade-agent logs job/<latest upgrade-shepherd-upgrade-night job>
 ```
 
 `summary.would_merge` is the PR the lane would have merged on that tick. `why_none` says
-why there was no such PR. Each record follows schema `haynes.upgrade-lane/v1`.
+why there was no such PR. In dry-run both follow the live rule (the
+[pilot shadow](#the-pilot-shadow-in-dry-run-op1544)); `would_merge_broad` and
+`why_none_broad` hold the broad class comparison. Each record follows schema `haynes.upgrade-lane/v1`.
 `preapproval` and `schedule` are empty: piece 1 reads no approval (saga 547, comment
 6922). `last_attempt` is set on the merge step's PR only.
 
@@ -2556,7 +2663,8 @@ merge step:
 |---|---|
 | `summary.token_permissions` | `names` (for example `checks:read`, `contents:write`, `pull_requests:write`), `can_merge`, `why` |
 | `summary.live_classes` | the allowlist this tick read (git ships `[]`) |
-| `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result continues to appear in `summary.would_merge` and `summary.merge_step`. |
+| `summary.pilot` | the explicit pin, leaf and app proof when readable, and the ordinary live blockers. The broader dry-run class result appears in `summary.would_merge_broad` and `summary.merge_step` (OP1544). |
+| `summary.pilot_shadow`, `summary.pilot_shadow_lane` | dry-run only: what a live tick would answer for every lane-A PR up to its first write, and the lane's own conditions (OP1544) |
 | `summary.change_lock` | `outcome` (`taken-and-released`, `not-taken`, `held after merge …`), `before.state` (`absent`, `free`, `expired`, `held`, `unreadable`), `holder`, `taken_at`, `expires_at`, `released_at`, `took_over_from` and `took_over_phase` (an expired lease taken over), `why` |
 | `summary.merge_step` | `pr`, `head`, `class`, `chosen`, `mode`, `verdict` (`not-run`, `refused`, `would-merge`, `merged`, `merge-failed`, `merge-unknown`), `pr_refusals`, `lane_refusals`, `pr_ready`, `merge_call`, `facts` (`mergeable`, `merge_state`, `mergeable_reads` (story 773), `reference_time`, `main_newer`, `behind_main`) |
 | `summary.owed_work` | the post-merge hook; `built: false` |
@@ -2602,6 +2710,40 @@ node kubernetes/main/apps/upgrade-agent/shepherd/app/resources/run-night.mjs    
 ```
 
 For one PR, use the [hand run](#the-hand-run-rehearsal) with `--check-only`.
+
+### One evidence line per tick (OP1544)
+
+The state keeps only the last tick of a night. Every tick also writes one JSON object on
+one stderr line, schema `haynes.upgrade-night-tick/v1`: the normal end, a paused tick, a
+tick that stops because `data.pause` is unreadable, a local run and a failed tick each
+write one, after their last write. A run that is refused for its settings (exit 3), a Job
+that is killed and a pod that does not start write none. It holds `mode`, `window`
+(`local`, `open`), `would_merge` (a PR number or null), `would_merge_broad` (dry-run only),
+`why_none`, `merge_step` (`pr`, `verdict`, `chosen`, `merge_call`, `why`, and `pr_refusal`
+and `lane_refusal`: the first of each of the step's lists), `owed_work`
+(`paused`, `control`, `outstanding` as a count, `revert`), `activity` (`action`, `pr`),
+`pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked` and `unchecked` as counts,
+`qualifying`, `first_lane_blocker`, `not_checked`, `error`), `verifier` (counts of
+candidates, evaluated, verified, failed, not yet, cannot tell and needs a person), `history`
+(`write`, `written`, `events`),
+`github_writes`, `github_writes_by_kind`, `counts`, `error`, `state` (`written`, `failed`,
+`written; the verifier memory failed`, `not written`, `not written (local run)`,
+`error record only`) and `exit`. A count the tick does not have is null, not 0.
+
+The line is built from the summary only. Every string is cut to 640 characters, scrubbed, and
+cut to 160. The scrub replaces the shapes it knows: GitHub tokens and JWTs, `Authorization`,
+`Bearer` and `Basic` values, `name: value` and `name=value` pairs whose name ends in
+`password`, `secret`, `token`, `api-key` or `X-Amz-Signature` (and close variants, also in
+JSON and in JSON inside a string), addresses that carry such a pair in their query,
+`user:password@host`, URLs, IP addresses and in-cluster service names. It is a second line of
+defence and no proof: a secret in another shape passes. Do not put one in a reason. Lists are
+capped at 10. The longest possible line is under 4 KiB of plain text and under 12 KiB with any
+text (quotes, accents and emoji need more bytes), below the 16 KiB at which containerd splits
+a log line. Building it never throws.
+
+```text
+{namespace="upgrade-agent", container="night"} |= "haynes.upgrade-night-tick/v1" | json
+```
 
 ## Revert
 
@@ -2755,14 +2897,35 @@ regression claim still governs the autonomous handoff.
   A Deployment scaled to zero cannot be traced, so its alert blocks its namespace (fail
   closed).
 
+## Every repository: the fleet report (OP625)
+
+The lane covers this repository only. `scripts/upgrade-agent/fleet_report.py` shows the update
+state of every repository of the account: open bot PRs and their age, failing checks, the last
+merge, lockfile age, required checks, and the last deploy or build. It only reads and takes
+about 25 seconds.
+
+```bash
+python3 scripts/upgrade-agent/fleet_report.py            # summary and table
+python3 scripts/upgrade-agent/fleet_report.py --verbose  # every field, and why one is unreadable
+python3 scripts/upgrade-agent/fleet_report.py --json     # for a dashboard
+```
+
+- "unreadable" means that GitHub refused the read or gave no usable answer. It never means zero.
+- Run it with a token that can see the private repositories, such as the one in a dev-env
+  session. A private repository that the token cannot see is not in the list at all.
+- **The output names private repositories.** Keep it out of PRs, issues and workflow logs here.
+- No schedule yet, so run it by hand once a week. A schedule needs either the scheduled-work API
+  (`agent-run schedule`, which answered 404 on 2026-12-28) or a CronJob with a read-only token
+  for all repositories. The token of `haynes-ops-bot` covers this repository only.
+
 ## Tests
 
 ```bash
 node scripts/upgrade-agent/lane-classify-selftest.mjs      # lanes, drift (workflows and shared components), own images, the 27 reviewed PRs, R7/R8/R10
-node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick
-node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate
+node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick, the evidence line (OP1544)
+node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate, the pilot shadow's rules (OP1544)
 bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd standing aside for a lane change in progress (story 551)
-node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes
+node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
 node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history
@@ -2802,7 +2965,8 @@ the two shared shell sources the selftests execute (`coordination-lib.sh`,
   `shepherd-stand-aside`, `shepherd-prefilter` (story 549), `stale-corpse`, `triage-claim`,
   `gate-morning` and `orphan-count` (story 554) (`scripts/upgrade-agent/*-selftest.sh`);
 - the delivery helper's offline suite:
-  `python3 -I -B scripts/upgrade-agent/test_deliver_reviewed_pr.py -v`.
+  `python3 -I -B scripts/upgrade-agent/test_deliver_reviewed_pr.py -v`;
+- the fleet report's offline suite (OP625): `scripts/upgrade-agent/test_fleet_report.py`.
 
 `Upgrade Agent Selftests - Success` passes when every job passed or was skipped. It is
 **not** a required check; branch protection is the owner's. The workflow's own entry in

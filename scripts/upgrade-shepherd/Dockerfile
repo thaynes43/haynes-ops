@@ -20,7 +20,7 @@ ARG FLUX_VERSION=2.10.2
 # renovate: datasource=github-releases depName=cli/cli
 ARG GH_VERSION=2.107.0
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.347
+ARG CLAUDE_CODE_VERSION=2.1.354
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

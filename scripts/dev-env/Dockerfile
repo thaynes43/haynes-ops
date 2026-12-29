@@ -96,8 +96,13 @@ ARG UV_VERSION=0.13.15
 # >=2.1.284, and this version also repoints the `sonnet` alias to it. That floor is
 # load-bearing: Sonnet 5.5 is the subagent tier for routine coding and tests in
 # config/claude/CLAUDE.md, and it has an agent-run picker row.
+# 2.1.354 (2026-12-28): Claude Opus 5.6. This is the first version that knows
+# `claude-opus-5-6`. An older CLI does not reject the id: it runs it as unrecognized,
+# with a 32K output cap and effort `high` when no --effort is passed. That floor is
+# load-bearing for the dev-env-ops wo-* and rem-* lanes. This version also repoints
+# the `opus` and `sonnet` aliases to 5.6.
 # renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_CODE_VERSION=2.1.347
+ARG CLAUDE_CODE_VERSION=2.1.354
 # Codex is installed at BOOT as the managed STANDALONE (dev-init.sh), not via npm —
 # only the standalone can run `codex remote-control`. This pins that standalone
 # version; @openai/codex npm releases track the same numbers as the rust-v* GitHub

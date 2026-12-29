@@ -80,7 +80,7 @@ async function laneCheck(name,options,label,reason,changesOutcome) {
 }
 (async()=>{
   // Keep the existing carve-out policy checks; these tests do not change policy.
-  for(const [image,file] of [['kometateam/kometa','media/kometa/app/helmrelease.yaml'],['linuxserver/lazylibrarian','downloads/lazylibrarian/app/helmrelease.yaml'],['linuxserver/calibre','downloads/lazylibrarian/app/epub-convert-cronjob.yaml']]) {
+  for(const [image,file] of [['kometateam/kometa','media/kometa/app/helmrelease.yaml'],['linuxserver/lazylibrarian','downloads/lazylibrarian/app/helmrelease.yaml'],['linuxserver/calibre','downloads/lazylibrarian/app/epub-convert-cronjob.yaml'],['thaynes43/wyoming-whisper-gpu','ai/wyoming-protocol/whisper/helmrelease.yaml']]) {
     const matching=rules.filter(r=>(r.matchPackageNames||[]).some(p=>p.startsWith('/')&&new RegExp(p.slice(1,-1)).test('docker.io/'+image)));
     assert(matching.length>0 && matching.at(-1).automerge===false,image+': manual policy changed');
     const leaf=rules.findIndex(r=>(r.matchFileNames||[]).includes(`kubernetes/*/apps/${file.split('/')[0]}/**`)&&r.automerge);
@@ -150,6 +150,11 @@ async function laneCheck(name,options,label,reason,changesOutcome) {
     const glob=`kubernetes/main/apps/home-automation/${path}/**`;
     assert(groups.some(r=>(r.matchFileNames||[]).includes(glob)&&r.automerge===false&&(!group||r.groupName===group)),path+': group manual policy changed');
     await check(path+' manual parity',{files:[glob.replace('**','app/helmrelease.yaml')]},'disposition:manual-only');
+  }
+  {
+    const hold=config('.renovate/holds.json5').packageRules.find(r=>(r.matchPackageNames||[]).includes('ghcr.io/music-assistant/server'));
+    assert(hold && hold.automerge===false,'music-assistant: holds.json5 must keep automerge false for its server image');
+    for(const type of ['patch','minor','digest','major'])await check('music-assistant '+type,{files:['kubernetes/main/apps/home-automation/music-assistant/app/helmrelease.yaml'],pr:{labels:[{name:'type/'+type}]}},'disposition:manual-only','known-policy-carve-out');
   }
   await check('mixed plex plus manual',{files:['kubernetes/main/apps/media/plex/app/helmrelease.yaml','kubernetes/main/apps/media/kometa/app/helmrelease.yaml'],pr:{changed_files:2}},'disposition:manual-only');
   await check('mixed qbit patch plus manual',{files:['kubernetes/main/apps/downloads/qbittorrent/app/helmrelease.yaml','kubernetes/main/apps/home-automation/zigbee2mqtt/app/helmrelease.yaml'],pr:{changed_files:2,labels:[{name:'type/patch'}]}},'disposition:manual-only');
