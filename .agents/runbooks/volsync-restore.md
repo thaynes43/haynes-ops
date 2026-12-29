@@ -233,3 +233,145 @@ kubectl -n "$NS" get pod "$POD" -o yaml | grep -n -E 'claimName:|RESTORE_AS_OF|S
 - **Windows vs Linux tooling**
   - On Linux/macOS, use `grep` not `findstr`.
 
+
+## Practice restore beside the live volume
+
+Proves that a backup can be restored. The live app keeps running and nothing live is
+changed. First done on 2026-12-29 for `home-assistant` (OP560). For a database, see
+[cnpg-restore.md](cnpg-restore.md).
+
+### What is proved, and what is not
+
+| | Status |
+|---|---|
+| The VolSync backup of the `home-assistant` volume | Proved on 2026-12-29 |
+| Recovery of the CNPG cluster `ytdrivarr-postgres16` | Proved on 2026-12-29 |
+| Home Assistant's own backup files | **Not proved.** There is no record of a restore. |
+| Every other volume and database | **Not proved.** Same method, but not tried. |
+
+### The objects
+
+The exact files are in commit `0b49e568a` (#5635). Commit `7130ee5d4` (#5636) removed them.
+To bring them back on a new branch:
+
+```bash
+git revert 7130ee5d4     # adds both Flux Kustomizations again
+```
+
+First compare them with the live app: size, storage classes, repository Secret, database
+image and `serverName`. Drop the half you do not need.
+
+The volume part is a `ReplicationDestination` and a new claim filled from it:
+
+```yaml
+apiVersion: volsync.backube/v1alpha1
+kind: ReplicationDestination
+metadata:
+  name: home-assistant-restore-test
+spec:
+  trigger:
+    manual: restore-once
+  restic:
+    repository: home-assistant-volsync-aws-secret   # the Secret that is already there
+    copyMethod: Snapshot                            # the rest as in the live app's -dst
+    # no destinationPVC: VolSync then restores into a claim it creates itself
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: home-assistant-restore-test                 # no prune-disabled annotation
+spec:                                               # size and class as in the live claim
+  dataSourceRef:
+    kind: ReplicationDestination
+    apiGroup: volsync.backube
+    name: home-assistant-restore-test
+```
+
+Rules for the objects:
+
+- Same namespace as the app, in a Flux Kustomization of their own, with `prune: true` and
+  `wait: false`. Nothing depends on it.
+- Do not use the shared volsync component. It adds a `ReplicationSource`, which writes to
+  the live repository, and a claim that Flux never deletes.
+- Give everything its own `app.kubernetes.io/name`.
+
+### When
+
+Between 06:00 and 21:00 New York time.
+
+- **First safe hour, 06:00:** the nightly backups and the upgrade night lane are done.
+- **Last safe hour to start, 21:00:** the restore holds a shared restic lock. A backup can
+  run beside it, but the `forget` and `prune` after a backup cannot. The unlock job runs at
+  23:45 and the backup at 00:00. Everything must be finished before that.
+
+### Steps
+
+1. Merge the PR that adds the objects. Then run
+   `flux reconcile kustomization cluster-apps -n flux-system --with-source`.
+2. Follow it with `scripts/restore-proof/restore_proof.py status`.
+3. Run `restore_proof.py volume`, and `restore_proof.py database` for the database.
+4. Delete the check Job:
+   `kubectl delete job home-assistant-restore-test-check -n home-automation`.
+5. Merge the PR that removes the objects, and reconcile again.
+6. `restore_proof.py leftovers` must print `leftovers: 0`.
+
+Build the removal branch on `main` **after** the first PR is merged. A branch stacked on the
+first PR removes nothing once that PR is squash-merged.
+
+### What the scripts check
+
+`scripts/restore-proof/` prints counts, sizes, times and digests, never file contents. The
+object names are constants at the top of `restore_proof.py`.
+
+- `volume` starts a read-only, unprivileged Job on the restored claim, then runs the same
+  count in the live pod. It compares files, sizes and folders, and digests of all files
+  that were not touched for a week. Files over 5 MiB are compared by name, size and time
+  only. It checks that the key files exist and that the `.storage` files parse. It runs
+  SQLite's quick check on a copy of the recorder, and compares the recorder rows from the
+  hour that ends 10 minutes before the backup.
+- `database` compares the rows of every table.
+- `leftovers` lists whatever still exists.
+
+### Measured on 2026-12-29
+
+| | |
+|---|---|
+| Restored volume | 21.2 GB, 15,110 files |
+| Volume restore | 5 min 8 s |
+| Check Job | about 3 min |
+| Database, creation to Ready | 58 s |
+| From the first merge to the removal merge | 11 min |
+| Download from S3 | about 15.5 GiB |
+
+Result: the 13,862 files untouched for a week matched on both sides, 13,846 of them by
+content too. The recorder passed its check. Both sides had 17,558 recorder rows for the hour
+that was compared.
+
+### What a repeat costs
+
+One repeat downloads about 15 GiB from AWS S3, which charges for downloads. Nearly all of it
+is the volume; the database is about 11 MiB. Once a year is about 15 GiB, once a quarter
+about 60 GiB a year. Each repeat also needs two PRs and about 20 GB of free space on Ceph
+while it runs. No schedule is set.
+
+### Traps
+
+- **`Successful` is not proof.** VolSync also reports it when it finds no backup and
+  restores nothing. Only the comparison counts.
+- **Two critical alerts can page.** `VolSyncVolumeOutOfSync` fires when a first restore runs
+  longer than 15 minutes. `PersistentVolumeClaimStuckPending` fires when the new claim is
+  Pending for 20 minutes, and it is Pending until the restore ends. Run `declare-activity`
+  first.
+- **Never remove the objects while the restore runs.** VolSync does not delete its
+  out-of-sync metric. If the object goes while the value is 1, the alert stays until the
+  VolSync controller restarts.
+- **Do not suspend the test Kustomization.** Flux does not prune a suspended one.
+- **A killed restore leaves a lock.** The 23:45 job clears it and sends
+  `VolSyncStaleLockCleared`.
+
+### Known limits
+
+- The restored recorder ended 32 seconds before the backup time. A disk snapshot probably
+  misses data that is still in memory. That cause is not proved.
+- File owners and permissions were not compared.
+- Home Assistant was not started from the copy.
