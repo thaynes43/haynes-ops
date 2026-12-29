@@ -106,6 +106,7 @@ spec:
          'network/multus', 'network/traefik-external', 'network/traefik-internal',
          'observability/grafana', 'observability/kube-prometheus-stack-operator',
          'observability/kube-state-metrics', 'observability/loki', 'observability/promtail',
+         'observability/alloy',
          'rook-ceph/rook-ceph-system', 'rook-ceph/objectstorage-provisioner',
          'rook-ceph/rook-ceph-cephfs-csi-ceph-com-ctrlplugin-sa',
          'rook-ceph/rook-ceph-cephfs-csi-ceph-com-nodeplugin-sa',
