@@ -295,15 +295,15 @@
     },
     {
       description: [
-        'HELD ghcr.io/home-operations/radarr 7.0.0 and newer: v7 is prerelease upstream; hold until a stable v7. 6.x releases stay allowed.',
-        'Reason: v7.0.0 to v7.0.2 are all marked prerelease upstream. v7 adds one database migration and upstream makes no downgrade statement. Owner ruling 2026-11-09: hold until stable.',
-        'Issue: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4304 (v7, to be closed by Renovate under this hold).',
-        'Resume: MANUAL — lift when Radarr/Radarr publishes a non-prerelease v7 release (check with `gh api repos/Radarr/Radarr/releases`); then upgrade after a nightly backup.',
-        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513).',
+        'HELD ghcr.io/home-operations/radarr 7.2.0 and newer: the 7.2 line is prerelease upstream; hold until a stable release at 7.2.0 or newer. 7.0.x and 7.1.x releases stay allowed.',
+        'Reason: the v7 hold is lifted. Upstream marked v7.0.3.10918 stable on 2026-11-16 and v7.1.2.11103 on 2026-12-20. v7.2.0.11156 (2026-12-27) is marked prerelease and adds two more database migrations (244 and 245); upstream makes no downgrade statement. Without this bound Renovate opens it as a minor update and merges it by itself, possibly the same night as the move to v7. The owner ruling of 2026-11-09 (hold until stable) was about v7; keeping 7.2.0 back follows the same idea and is not a separate ruling.',
+        'Issue: https://github.com/Radarr/Radarr/releases/tag/v7.2.0.11156. Earlier: Renovate PR https://github.com/thaynes43/haynes-ops/pull/4304 (v7, closed under the first form of this hold).',
+        'Resume: MANUAL — delete this rule when Radarr/Radarr publishes a non-prerelease release at 7.2.0 or newer (check with `gh api repos/Radarr/Radarr/releases`); then upgrade after a nightly backup.',
+        'Recorded: 2026-11-09 by claude under OpenProject story 513 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/513). Narrowed from 7.0.0 to 7.2.0 on 2026-12-28 under story 677 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/677).',
       ],
       matchDatasources: ['docker'],
       matchPackageNames: ['ghcr.io/home-operations/radarr'],
-      allowedVersions: '<7.0.0',
+      allowedVersions: '<7.2.0',
     },
     {
       description: [
