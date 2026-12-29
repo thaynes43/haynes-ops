@@ -34,8 +34,11 @@ spec:
         containers:
           gotenburg:
             image:
-              repository: thecodingmachine/gotenberg
-              tag: 8.30.1
+              # The project moved here from thecodingmachine/gotenberg, which gets no new
+              # tags after 8.30.1. Stay on 8.x until Paperless-ngx 3.7.0: 3.6.x cannot talk
+              # to Gotenberg 9, and 3.7.0 needs it. The two rules are in .renovate/holds.json5.
+              repository: docker.io/gotenberg/gotenberg
+              tag: 8.40.0
               pullPolicy: IfNotPresent
           tika:
             image:

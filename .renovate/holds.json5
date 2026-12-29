@@ -495,6 +495,34 @@
       ],
       enabled: false,
     },
+    {
+      description: [
+        'HELD gotenberg/gotenberg 9.0.0 and newer: Paperless-ngx 3.6.x cannot use it.',
+        "Reason: Paperless 3.6.3 sends the Gotenberg 8 field `pdfa` and calls /forms/pdfengines/merge. Gotenberg 9 answers 400 and 404. Tested on 2026-12-29 with Paperless 3.6.3's own parsers against 9.18.0: every PDF/A conversion failed (11 of 11), and so did an HTML email with PDF/A off. 8.40.0 is the last 8.x release.",
+        'Issue: https://github.com/paperless-ngx/paperless-ngx/issues/14839; fixed for Paperless 3.7.0 by https://github.com/paperless-ngx/paperless-ngx/pull/15156 (needs Gotenberg 9.14 or newer).',
+        'Resume: MANUAL — when Paperless-ngx 3.7.0 is out, delete this rule and the paperless-ngx rule below, and move both images in one PR. Neither works with the other one alone.',
+        'Recorded: 2026-12-29 by claude (OP1577).',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['gotenberg/gotenberg', 'docker.io/gotenberg/gotenberg'],
+      allowedVersions: '<9.0.0',
+    },
+    {
+      description: [
+        'MANUAL MERGE paperless-ngx minor and major: 3.7.0 needs Gotenberg 9 in the same change. The PR still opens; patches still merge by themselves.',
+        'Reason: Paperless 3.7.0 talks only to Gotenberg 9 (upstream label breaking-change). With the Gotenberg 8 container in its pod, Office files and emails would stop converting. This overrides the office/** auto-merge rule.',
+        'Issue: https://github.com/paperless-ngx/paperless-ngx/pull/15156',
+        'Resume: MANUAL — delete this rule and the gotenberg rule above in the PR that moves Paperless to 3.7.0 and Gotenberg to 9.14 or newer.',
+        'Recorded: 2026-12-29 by claude (OP1577).',
+      ],
+      matchDatasources: ['docker'],
+      matchPackageNames: ['ghcr.io/paperless-ngx/paperless-ngx'],
+      matchUpdateTypes: ['minor', 'major'],
+      automerge: false,
+      prBodyNotes: [
+        '**Do not merge this alone.** Paperless-ngx 3.7.0 needs Gotenberg 9.14 or newer, and the pod runs Gotenberg 8. Change the Gotenberg tag in the same file here, and delete the two rules (gotenberg, paperless-ngx) from `.renovate/holds.json5`.',
+      ],
+    },
     // LIFTED 2026-07-17: grafana/mcp-grafana 0.17.1/0.17.2 /healthz 403 hold removed.
     //   Root cause was NOT a probe-path regression but v0.17.1's new DNS-rebinding
     //   protection (Host/Origin validation on every route, 403 for non-loopback Host).
