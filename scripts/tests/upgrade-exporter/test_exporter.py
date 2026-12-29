@@ -214,6 +214,17 @@ class Later(unittest.TestCase):
         self.assertEqual(found["upgrade_items", "other", "other", "other"], 1)
         self.assertEqual(sum(of(found, "upgrade_items").values()), 9)
 
+    def test_updates_without_a_pull_request_have_their_own_age(self):
+        data, none = recorded(X.LEDGER), {"repo": "x/y", "pr": None}
+        for number, at in ((1, "2026-12-08T12:00:00Z"), (2, "2026-12-26T12:00:00Z")):
+            one = with_events(event("observed", "needed", at, lane="A-night", carrier=none), item=f"platform:{number}", about={"pr": None})
+            data["events"] += one["events"].splitlines()[-1] + "\n"
+            data["items"] = json.dumps({**json.loads(data["items"]), f"platform:{number}": {"name": "x", "type": "minor", "pr": None}})
+        found, before = samples(ledger=data), samples()
+        self.assertEqual(found["upgrade_item_age_days", "A-night", "platform", "needed"], 20)
+        for age, more in (("under 1 week", 1), ("1 to 4 weeks", 1), ("over 4 weeks", 0)):
+            self.assertEqual(found["upgrade_items_by_age", age, "minor"] - before["upgrade_items_by_age", age, "minor"], more, age)
+
     def test_a_merge_of_the_night_lane(self):
         merged = [event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),
                   event("merge-attempted", "in_progress", "2026-12-28T07:00:00Z", attempt=1),

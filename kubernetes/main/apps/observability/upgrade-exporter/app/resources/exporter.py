@@ -130,7 +130,7 @@ def parse_ledger(data):
         items[key] = {"state": base.get("state"), "lane": base.get("lane"), "by": base.get("by"),
                       "pr": base.get("pr") or about.get("pr"), "size": size_of(about.get("type")), "attempts": {}}
         if base:
-            see(first_seen, items[key]["pr"], stamp(base.get("seen") or base["at"]))
+            see(first_seen, key, items[key]["pr"], stamp(base.get("seen") or base["at"]))
         return items[key]
 
     for key, about in described.items():
@@ -142,7 +142,7 @@ def parse_ledger(data):
         item["state"] = event["to"]
         item["lane"] = event.get("lane") if event["type"] == "observed" else item["lane"]
         item["pr"] = (event.get("carrier") or {}).get("pr") or item["pr"]
-        see(first_seen, item["pr"], at)
+        see(first_seen, event["item_id"], item["pr"], at)
         if event.get("attempt") is None or event.get("drill"):
             continue
         attempt = item["attempts"].setdefault(event["attempt"], {"at": at, "by": item["by"], "result": None})
@@ -151,14 +151,16 @@ def parse_ledger(data):
         if event["type"] == "merged":
             attempt["at"], attempt["result"] = at, "waiting" if attempt["by"] == "lane" else None
         attempt["result"] = EVENT_RESULTS.get(event["type"], attempt["result"])
-    for item in items.values():
-        item["seen"] = first_seen[item["pr"]]
+    for key, item in items.items():
+        item["seen"] = min(first_seen[key], first_seen.get(item["pr"], first_seen[key]))
     return {"items": items, "oldest": min(times), "newest": max(times),
             "rotated": meta.get("rotation") is not None}
 
 
-def see(first_seen, pr, at):
-    first_seen[pr] = min(at, first_seen.get(pr, at))
+def see(first_seen, item_id, pr, at):
+    """A newer version is a new item on the same pull request, and its wait goes on. Some items have no pull request."""
+    for key in {item_id, pr} - {None}:
+        first_seen[key] = min(at, first_seen.get(key, at))
 
 
 def unfinished(item):
