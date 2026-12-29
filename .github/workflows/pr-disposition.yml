@@ -123,6 +123,9 @@ jobs:
               // Kometa — run the real-image probe and verify the first run before
               // merging (.agents/runbooks/kometa-upgrades.md).
               { re: /^kubernetes\/[^/]+\/apps\/media\/kometa\//, dispo: 'disposition:manual-only' },
+              // kromgo — temporary automerge:false for the night lane's pilot (OP556). Remove it
+              // together with the rule in autoMerge.json5.
+              { re: /^kubernetes\/[^/]+\/apps\/observability\/kromgo\//, dispo: 'disposition:manual-only' },
               // music-assistant — holds.json5 sets a temporary automerge:false for its server image (a
               // Sonos room went unavailable after two rollouts; OP1532). The path also covers the
               // busybox init container in the same file; once Renovate enables auto-merge on

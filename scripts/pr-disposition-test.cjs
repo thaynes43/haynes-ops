@@ -80,7 +80,7 @@ async function laneCheck(name,options,label,reason,changesOutcome) {
 }
 (async()=>{
   // Keep the existing carve-out policy checks; these tests do not change policy.
-  for(const [image,file] of [['kometateam/kometa','media/kometa/app/helmrelease.yaml'],['linuxserver/lazylibrarian','downloads/lazylibrarian/app/helmrelease.yaml'],['linuxserver/calibre','downloads/lazylibrarian/app/epub-convert-cronjob.yaml'],['thaynes43/wyoming-whisper-gpu','ai/wyoming-protocol/whisper/helmrelease.yaml']]) {
+  for(const [image,file] of [['kometateam/kometa','media/kometa/app/helmrelease.yaml'],['linuxserver/lazylibrarian','downloads/lazylibrarian/app/helmrelease.yaml'],['linuxserver/calibre','downloads/lazylibrarian/app/epub-convert-cronjob.yaml'],['thaynes43/wyoming-whisper-gpu','ai/wyoming-protocol/whisper/helmrelease.yaml'],['home-operations/kromgo','observability/kromgo/app/helmrelease.yaml']]) {
     const matching=rules.filter(r=>(r.matchPackageNames||[]).some(p=>p.startsWith('/')&&new RegExp(p.slice(1,-1)).test('docker.io/'+image)));
     assert(matching.length>0 && matching.at(-1).automerge===false,image+': manual policy changed');
     const leaf=rules.findIndex(r=>(r.matchFileNames||[]).includes(`kubernetes/*/apps/${file.split('/')[0]}/**`)&&r.automerge);
