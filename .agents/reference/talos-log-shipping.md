@@ -1,7 +1,7 @@
 # Talos host/service log shipping to Loki
 
 Why this exists: `talosm02` (bare-metal master) hard-reset on 2026-07-18 and
-2026-07-24 with **no host-level trace** — promtail only ships *pod* logs, so
+2026-07-24 with **no host-level trace** — the pod log agent (Promtail then, Alloy now) only ships *pod* logs, so
 nothing from the Talos host (machined, kubelet, etcd, kernel) reached Loki. This
 wires Talos' native log forwarding into a cluster-local receiver so the next
 unexplained reset leaves something to read.
@@ -18,7 +18,7 @@ unexplained reset leaves something to read.
   a bjw-s `app-template` deployment. A `socket` source (UDP :6051, JSON decoding)
   → `remap` (relabel `talos-service`/`talos-level`, prefer `talos-time`) →
   `loki` sink at `http://loki-headless.observability.svc.cluster.local:3100`
-  (same push endpoint promtail uses; Loki `auth_enabled: false`).
+  (same push endpoint Alloy uses; Loki `auth_enabled: false`).
 - **LB VIP `192.168.40.212`** is pinned via `lbipam.cilium.io/ips` and L2-announced
   on the `eth*` LAN by the existing `CiliumL2AnnouncementPolicy`, so the Talos
   **host network** can reach it. It is the next free IP in the Cilium LB-IPAM
