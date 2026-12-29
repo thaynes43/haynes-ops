@@ -1,0 +1,16 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/source.toolkit.fluxcd.io/ocirepository_v1.json
+# The maintained chart. grafana.github.io/helm-charts froze at 10.5.15 and is deprecated.
+# The chart sets the Grafana version (appVersion), so there is no image tag to bump here.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: grafana
+spec:
+  interval: 15m
+  layerSelector:
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
+  ref:
+    tag: 15.7.1
+  url: oci://ghcr.io/grafana-community/helm-charts/grafana
