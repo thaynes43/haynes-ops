@@ -1,0 +1,45 @@
+---
+# Claude Duet's sessions (dev-env DESIGN-081 section 6): the platform tier without the
+# Kubernetes API and without any in-cluster MCP server. The web tier (session-web.yaml)
+# still selects these pods, so public 80 and 443 stay open. A pod is here when its profile
+# sets the label dev-env.haynesops.com/egress: duet.
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: dev-env-session-duet
+spec:
+  description: dev-env v2 session pods, Claude Duet tier (DNS, operator API and OpenProject)
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: dev-agents
+      dev-env.haynesops.com/egress: duet
+  ingress:
+    - {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-system
+            app.kubernetes.io/name: dev-env-operator
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: frontend
+            app.kubernetes.io/instance: openproject
+      toPorts:
+        - ports:
+            - port: "8082"
+              protocol: TCP

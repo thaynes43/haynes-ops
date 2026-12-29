@@ -1,0 +1,129 @@
+# Claude Duet's sign-in for https://dev-env-duet.haynesnetwork.com/mcp (dev-env
+# DESIGN-081, OpenProject #1582).
+#
+# WHO GETS IN: one Authentik account, Tom's. The policy below matches the SHA-256 of that
+# account's immutable ID, so no name is in git and a rename or a re-pointed email changes
+# nothing. All zeros is a placeholder and matches nobody.
+#
+# PKCE: Authentik accepts a sign-in with no challenge, and accepts "plain". The same policy
+# refuses both. The authorize view puts the challenge in the policy's context
+# (providers/oauth2/views/authorize.py, modify_policy_request, version 2026.8.5).
+#
+# AUDIENCE: Authentik ignores the `resource` parameter and sets `aud` to the client ID. The
+# scope mapping returns both the client ID and the exact MCP address. The server requires
+# the address, so a token for another app is refused there.
+#
+# REFRESH: Authentik does not run this policy again on a refresh, and does not check that
+# the account is still active. It does evaluate the scope mapping for every token. So the
+# mapping checks the account again and otherwise leaves out the MCP address, which the
+# server then refuses. An error in the mapping has the same effect.
+# The off switch is dev-env-system/duet/app/enabled.txt.
+# Each refresh replaces the refresh token. A lost reply can therefore sign Duet out, and
+# Tom then connects again.
+#
+# CLIENT SECRET: not here. Authentik generates it on create, and an absent field is never
+# touched later. Tom copies it from the Admin UI into Claude. No pod and no 1Password item
+# needs it.
+version: 1
+metadata:
+  name: dev-env-duet-oidc
+  labels:
+    blueprints.goauthentik.io/description: 'Claude Duet MCP sign-in: confidential provider, one account, PKCE S256 required, refresh tokens.'
+context: {}
+entries:
+  - model: authentik_policies_expression.expressionpolicy
+    id: duet-gate
+    state: present
+    identifiers:
+      name: dev-env-duet-owner-and-s256
+    attrs:
+      execution_logging: false
+      expression: |
+        from hashlib import sha256
+
+        OWNER_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        owner = (
+            request.user.is_active is True
+            and sha256(str(request.user.uuid).lower().encode("utf-8")).hexdigest() == OWNER_SHA256
+        )
+        s256 = (
+            bool(request.context.get("oauth_code_challenge"))
+            and request.context.get("oauth_code_challenge_method") == "S256"
+        )
+        return owner and s256
+  - model: authentik_providers_oauth2.scopemapping
+    id: duet-scope
+    state: present
+    identifiers:
+      name: dev-env-duet
+    attrs:
+      scope_name: dev-env-duet
+      description: Run the board and its own Dev Env agents
+      expression: |
+        from hashlib import sha256
+        from authentik.core.models import User
+
+        # The same value as OWNER_SHA256 in the policy above.
+        OWNER_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+        current = User.objects.get(pk=user.pk)
+        if (
+            current.is_active is not True
+            or sha256(str(current.uuid).lower().encode("utf-8")).hexdigest() != OWNER_SHA256
+        ):
+            return {}
+        return {"aud": ["dev-env-duet", "https://dev-env-duet.haynesnetwork.com/mcp"]}
+  - model: authentik_providers_oauth2.oauth2provider
+    id: duet-provider
+    state: present
+    identifiers:
+      name: dev-env-duet
+    attrs:
+      client_type: confidential
+      client_id: dev-env-duet
+      grant_types:
+        - authorization_code
+        - refresh_token
+      jwt_federation_providers: []
+      jwt_federation_sources: []
+      authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-explicit-consent]]
+      invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+      redirect_uris:
+        - matching_mode: strict
+          url: https://claude.ai/api/mcp/auth_callback
+          redirect_uri_type: authorization
+      # No profile and no email: the server needs neither.
+      property_mappings:
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-openid]]
+        - !Find [authentik_providers_oauth2.scopemapping, [managed, goauthentik.io/providers/oauth2/scope-offline_access]]
+        - !KeyOf duet-scope
+      signing_key: !Find [authentik_crypto.certificatekeypair, [name, jwt-signing-key-rsa-longterm]]
+      sub_mode: user_uuid
+      issuer_mode: per_provider
+      include_claims_in_id_token: true
+      access_code_validity: minutes=1
+      access_token_validity: minutes=5
+      refresh_token_validity: days=30
+      refresh_token_threshold: seconds=0
+  # The importer applies one blueprint in one transaction, so the application never exists
+  # without the binding below. A gap would let every account sign in.
+  - model: authentik_core.application
+    id: duet-application
+    state: present
+    identifiers:
+      slug: dev-env-duet
+    attrs:
+      name: Claude Duet (Dev Env)
+      provider: !KeyOf duet-provider
+      policy_engine_mode: all
+      meta_hide: true
+      meta_description: Claude Duet's connection to Dev Env
+  - model: authentik_policies.policybinding
+    state: present
+    identifiers:
+      target: !KeyOf duet-application
+      order: 0
+    attrs:
+      policy: !KeyOf duet-gate
+      enabled: true
+      negate: false
+      failure_result: false

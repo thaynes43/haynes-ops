@@ -50,6 +50,8 @@ spec:
         operator: NotIn
         values:
           - ops
+          # Claude Duet's sessions have their own tier: session-duet.yaml.
+          - duet
   ingress:
     - {}
   egress:

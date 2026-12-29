@@ -1,0 +1,45 @@
+# THE PUBLIC ROUTE. Merging this publishes the name: external-dns creates the record from
+# the annotation, and the tunnel already forwards *.haynesnetwork.com to traefik-external.
+# It must not merge before Tom approves DESIGN-081 section 9.
+#
+# Two exact paths and nothing else. The metadata path is public by design (RFC 9728): it
+# names the sign-in server and holds no secret. /mcp needs a token from Authentik.
+#
+# The rate limit counts per client address. Requests arrive through the tunnel, so the
+# remote address is always cloudflared; Cloudflare sets Cf-Connecting-Ip to the client.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dev-env-duet
+  namespace: frontend
+  annotations:
+    external-dns.kubernetes.io/target: ingress-ext.haynesnetwork.com
+    kubernetes.io/ingress.class: traefik-external
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`dev-env-duet.haynesnetwork.com`) && (Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+      middlewares:
+        - name: dev-env-duet-rate
+      services:
+        - kind: Service
+          name: dev-env-duet
+          namespace: dev-env-system
+          port: 8080
+  tls:
+    secretName: certificate-haynesnetwork
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: dev-env-duet-rate
+  namespace: frontend
+spec:
+  rateLimit:
+    average: 120
+    period: 1m
+    burst: 40
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip

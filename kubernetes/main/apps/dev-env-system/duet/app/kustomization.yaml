@@ -1,0 +1,30 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Every object names its namespace: the route is in frontend, with the certificate.
+#
+# enabled.txt is the off switch (DESIGN-081 section 7). Only the exact text "true" is on.
+# The process reads it on every request, so a change needs no restart. It takes effect
+# once the kubelet refreshes the volume. Off answers 503 on every path.
+#
+# jwks.json is the PUBLIC half of Authentik's signing key jwt-signing-key-rsa-longterm,
+# copied from any provider's public jwks URL. Rotating that key needs a change here first:
+# add the new key beside the old one, rotate, then remove the old one.
+configMapGenerator:
+  - name: dev-env-duet-switch
+    namespace: dev-env-system
+    files: [enabled=enabled.txt]
+  - name: dev-env-duet-jwks
+    namespace: dev-env-system
+    files: [jwks.json]
+generatorOptions:
+  disableNameSuffixHash: true
+resources:
+  - ./serviceaccount.yaml
+  - ./callerpolicy.yaml
+  - ./externalsecret-openproject.yaml
+  - ./deployment.yaml
+  - ./service.yaml
+  - ./ingressroute.yaml
+  - ./networkpolicy.yaml

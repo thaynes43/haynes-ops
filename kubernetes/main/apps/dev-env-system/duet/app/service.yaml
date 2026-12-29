@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-env-duet
+  namespace: dev-env-system
+  labels:
+    app.kubernetes.io/name: dev-env-duet
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dev-env-duet
+  ports:
+    - name: http
+      port: 8080
+      protocol: TCP
+      targetPort: http
