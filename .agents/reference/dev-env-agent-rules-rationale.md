@@ -114,6 +114,27 @@ DESIGN-064 8.1).
   format: the link, then the code alone on its own line, so he can copy it. The dev-env
   quickstart already had the phone flow; the rules only said "a workbench renews it
   with `agent-run keeper-login`" and nothing for Codex (OpenProject #979).
+- **2026-12-24, subagents lost at a login refresh (OP1487).** Each routine keeper refresh
+  ends the old Claude token at once, and a pod gets the new one up to about 100 s later.
+  A subagent that sends a request in that gap ends as failed. Starting new subagents
+  repeats the work and its cost. Two tests support the rule:
+  - A test on Claude Code 2.1.354 with a fake provider (dev-env PR 1356) resumed three
+    such subagents by agent ID, all in one running process. Each kept its history, and no
+    tool call ran twice. The model's answers there were scripted.
+  - On 2026-12-29 one real session on image 2.119.0, with Remote Control on, met a real
+    refresh with an 84 s gap. Its four working subagents, one of them an Explore agent,
+    each failed with HTTP 401 and were each resumed once by ID. All 480 numbered steps
+    ran once and in order. A finished, a stopped and a refused subagent were left alone.
+  - Limits: one session, one refresh, Claude Code 2.1.354 in both tests, and no run
+    without the rule. The session knew the rule was under test. agentd's notice
+    restarted its main conversation after that conversation's own 401s, and told it to
+    retry once. Each step was one tool call, so every cut-off fell between two steps.
+    The workers saw no failure in their own history, and each resume message named a
+    step log and said never to repeat a step. The Explore agent ran in the background,
+    and its failure notice gave its ID. Not tested: work with no such log, a last call
+    whose effect cannot be read back (a message or a push), an agent with no ID, a
+    resume that fails, a resume after a process restart, errors other than HTTP 401,
+    and Codex.
 
 ## Detail cut from the rules
 
