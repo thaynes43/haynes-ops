@@ -679,7 +679,7 @@ spec:
               # Rollback target for the operator alone: sha-b0bcebd@sha256:37ca5eced04ac3b86687a8801cb029996944193dd1e1ecf3e04747cc4ae58a8e
               # (2.117.0), with all current args. Keep the CRD. Keep a resized session suspended meanwhile: that
               # image ignores the resize record and would build its pod at the old size.
-              # Current pin: dev-env main e0dfaa21 (dev-env#1350 and #1360, OP1478 and OP1479; publish.yml run
+              # Previous pin: dev-env main e0dfaa21 (dev-env#1350 and #1360, OP1478 and OP1479; publish.yml run
               # 51678443183 signed and verified this digest; digest re-checked on ghcr by tag). It adds exact CPU,
               # memory, /tmp and HOME choices at create, and a grow-only raise of the same for a suspended session.
               # All of them are refused while the templates set no `resourceCeilings`. No flag, keeper, broker or
@@ -687,7 +687,20 @@ spec:
               # Rollback target for the operator alone: sha-65e280b@sha256:494ec28d2e7c7bb0d2d26df1749567886a3d9715420dc8b91185be0b19943546,
               # with all current args. First remove `resourceCeilings` from the templates: that image refuses the
               # whole file while the key is there. Keep the CRD, and keep a session with exact values suspended.
-              tag: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2
+              # Current pin: dev-env main 1ae6adaa (dev-env#1388 and #1391, OP1547; publish.yml run 52603787903
+              # signed and verified this digest; digest re-checked on ghcr by tag). `show`, `fleet` and the portal
+              # can read the CPU, memory, /tmp and HOME a session really has, and its free HOME. Only human, client
+              # and ordinary session callers get these values, and the portal for one selected session. Policy,
+              # summon and coordinator callers get the answers they had. Also in this image since e0dfaa21:
+              # - dev-env#1369 (OP1502), native Codex thread titles. OFF: they need --enable-thread-titles, which is
+              #   not set here. Do not add it before OP1502 is accepted.
+              # - dev-env#1370 (OP1492), Claude login status and three metrics. Empty until a Claude session runs
+              #   agent image 2.120.0 or later. The portal's routine refresh state becomes login-changing-over.
+              # No flag, template, agent image, keeper, broker or role change, and no change to how pods are built.
+              # It needs the AgentSession CRD copy of dev-env 1ae6adaa: install that first.
+              # Rollback target for the operator alone: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2,
+              # with all current args. Keep the CRD.
+              tag: sha-1ae6ada@sha256:b73c8cb52de1ffd692dd72a60cf857cd4153f382f05686b023c1774907e05ea3
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
