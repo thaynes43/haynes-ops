@@ -9,8 +9,8 @@ routine pull requests. No new rights, tokens or merge rules.
 
 ## 1. Recommendation
 
-**Let the running upgrade coordinator session start one review run per day in dev-env, with a written contract.** The run uses the identity,
-the merge rules and the merge script that sessions use there today.
+**Let the running upgrade coordinator session start one review run per day in dev-env, with a written contract.** The run uses the identity
+and the merge rules that sessions use there today, and the merge script that already exists.
 
 | Step | What | Needs Tom? |
 | --- | --- | --- |
@@ -67,7 +67,7 @@ in `.agents/sagas/distributed-dev-env/designs/`.
 | A: no network path to npm, Docker Hub, the Go proxy or dl.k8s.io | `ua/dev-env-ops/app/networkpolicy.yaml:18-116`. It could not compare checksums with the source. |
 | B: one fixed repository, and the prompt stays in `kubernetes/**` | `ua/shepherd/app/resources/run-shepherd.sh:50` and `:799`; `ua/shepherd/app/helmrelease.yaml:221-222`; `night-merge.mjs:73` |
 | C1: a normal session gets the haynes-dev-bot token. It may write contents and pull requests, and only read checks and actions. | `des/templates/app/templates.yaml:381-428` (default profile `full`); dev-env `internal/keeper/github.go:51-58` |
-| C1: this works in practice | dev-env pull requests 1189, 1261, 1281, 1292, 1401, 1405, 1408 and 1409, all merged by haynes-dev-bot on 2026-12-29 |
+| C1: this works in practice | dev-env pull requests 1189, 1261, 1281, 1292, 1401, 1405, 1408 and 1409, all merged by haynes-dev-bot on 2026-12-29 with `gh pr merge --squash --match-head-commit`, **not** with the merge script |
 | C1: agents merge green pull requests, and a normal source merge needs no second human approval after review of the exact head | `des/session-config/app/config/claude/CLAUDE.md:93-94`; dev-env `CLAUDE.md:156`; `.agents/runbooks/renovate-upgrade-batches.md:64`. **Limit:** the text says "agent-opened"; Renovate's are bot-opened. Meatball accepted such merges in OP622 (notes 15502 and 15536). The runbook should say so. |
 | C1: the merge script knows dev-env, needs `CI - Success`, and refuses admin, force and auto | `scripts/upgrade-agent/deliver_reviewed_pr.py:14`, `:40`, `:184-187`; wrapper: dev-env `scripts/delivery/deliver_dev_env_pr.py` |
 | C1: GitHub asks for `CI - Success` and no approval, and the bot cannot bypass it | dev-env ruleset "Protect Main", read by API |
@@ -256,6 +256,8 @@ for the first run. Their CI runs are all older than 7 days, so each needs a new 
 - **Replay:** for digests I used the day Renovate offered them as the release day. I did not check which cluster and operator versions ran
   on the earlier days, and I do not know what a reviewer would have found in the release notes.
 - **Shepherd token:** it belongs to haynes-ops. Reading public dev-env with it should work, but I did not test it for the checks.
+- **Merge script:** I found no merge of a Renovate pull request in dev-env with it. The first run is its test. If it refuses, the run stops
+  and reports.
 - **Causes:** why the list of 20 was cut, and the failing line in 930 and 1311. For 930 the flaky test is likely, not certain.
 - **Model use** of a normal day (the first run must measure it), and which omnictl version fits the hosted Omni.
 - **A second starter:** Meatball may start task sessions with profile `dev` (`des/frontdoor/app/callerpolicy.yaml`). Every day by itself?
