@@ -128,7 +128,7 @@ and [Kyverno scoped Pod Security exceptions](https://kyverno.io/docs/guides/exce
 
 ## 1. Boot media and BIOS (Tom, at the box)
 
-1. Omni → **Download Installation Media**: Talos **v1.13.9**, **amd64**, bare metal,
+1. Omni → **Download Installation Media**: Talos **v1.13.14**, **amd64**, bare metal,
    **SecureBoot off** (every node in this cluster runs SecureBoot off).
 2. Extensions: **siderolabs/amd-ucode** for an AMD (Ryzen) CPU or **siderolabs/intel-ucode**
    for an Intel CPU, plus **siderolabs/nvidia-open-gpu-kernel-modules-lts** and
