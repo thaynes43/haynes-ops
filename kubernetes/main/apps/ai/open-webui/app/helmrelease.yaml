@@ -4,12 +4,17 @@ apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
   name: open-webui
+  # Renovate matches this file to the HelmRepository by namespace. Without it the
+  # chart had no updates from 10.2.1 to 19.3.0 (OP1577).
+  namespace: ai
 spec:
   chart:
     spec:
       # https://github.com/open-webui/helm-charts/releases
       chart: open-webui
-      version: 10.2.1
+      # Every new app version can change the database, and there is no way back
+      # without a restore: resources/PLAN-021-ai-config.md, "Upgrades and the way back".
+      version: 19.3.0
       sourceRef:
         kind: HelmRepository
         name: open-webui
@@ -18,6 +23,30 @@ spec:
   # during OP#339. Allow the normal cold pull without restarting the pod.
   timeout: 15m
   releaseName: open-webui
+  # Chart 12 renamed the component label of Pipelines from `open-webui-pipelines` to
+  # `pipelines`. A Deployment selector cannot change, so the upgrade would fail. This
+  # keeps the old label on the selector, on the pods and on the Service, and the PVC
+  # keeps its name. No chart value can set it.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: open-webui-pipelines
+            patch: |-
+              - op: replace
+                path: /spec/selector/matchLabels/app.kubernetes.io~1component
+                value: open-webui-pipelines
+              - op: replace
+                path: /spec/template/metadata/labels/app.kubernetes.io~1component
+                value: open-webui-pipelines
+          - target:
+              kind: Service
+              name: open-webui-pipelines
+            patch: |-
+              - op: replace
+                path: /spec/selector/app.kubernetes.io~1component
+                value: open-webui-pipelines
   values: # found here https://github.com/open-webui/helm-charts/blob/main/charts/open-webui/values.yaml
     # -- Automatically install Ollama Helm chart from https://otwld.github.io/ollama-helm/. Use [Helm Values](https://github.com/otwld/ollama-helm/#helm-values) to configure
     ollama:
@@ -181,6 +210,40 @@ spec:
         value: "true"
       OAUTH_GROUP_CLAIM:
         value: "groups"
+      # Behaviour of 0.7.2, kept on purpose for the move to 0.14 (OP1577). The new
+      # version changed these defaults or added these features. At its first start it
+      # copies every default into its database, and from then on the database wins: a
+      # later change goes through the Admin Panel, not through this file. Only the
+      # browser session check below is read from here at every start.
+      #
+      # Tools: 0.14 sends its built-in tools to every model. Ollama answers with an
+      # error for a model without tool support (phi4, gemma3, deepseek-r1), so the
+      # chat fails. `legacy` is how 0.7.2 worked.
+      DEFAULT_MODEL_PARAMS:
+        value: '{"function_calling": "legacy"}'
+      # Sign-in: no second sign-in before sensitive changes, no session tied to one
+      # browser, and no session of an app that lasts longer than 4 weeks.
+      ENABLE_REAUTHENTICATION:
+        value: "false"
+      ENABLE_BROWSER_SESSION_BINDING:
+        value: "false"
+      SESSION_MAX_AGE:
+        value: "4w"
+      # Access and network: users could set a notification webhook, and still can. They
+      # could not connect their own computer (Tether), publish a calendar as a public
+      # link, or let the server read calendars at addresses they enter.
+      ENABLE_USER_WEBHOOKS:
+        value: "true"
+      USER_PERMISSIONS_FEATURES_USER_WEBHOOKS:
+        value: "true"
+      ENABLE_TETHER:
+        value: "false"
+      ENABLE_CALENDAR_PUBLISHING:
+        value: "false"
+      ENABLE_CALENDAR_SUBSCRIPTIONS:
+        value: "false"
+      ENABLE_CALENDAR_CALDAV:
+        value: "false"
       # ComfyUI image generation (2026-09-21; device pin revised 2026-09-22).
       # The SelectXDevice nodes in the graphs say `gpu:0` because ComfyUI now
       # sees exactly ONE card: the owner ruling of 2026-09-22 (haynes-ops#2960)
@@ -197,13 +260,12 @@ spec:
       # Full write-up + the once-only admin step:
       # resources/PLAN-021-ai-config.md section (f).
       #
-      # ⚠️ PersistentConfig: every var below is a PersistentConfig in Open WebUI
-      # — the env value only SEEDS the database, and a value already stored in
-      # the `config` table wins on every later start. This instance already has
-      # image_generation persisted (engine/enable/base_url/workflow/nodes were
-      # saved on 2026-07-10), so these vars are the declarative record + the DR
-      # seed for a rebuilt PVC; they do NOT change the live instance until the
-      # admin applies them once (PLAN-021 f, "Applying it to the live instance").
+      # ⚠️ These vars only fill an EMPTY database, for example a rebuilt PVC. They do
+      # NOT change the live instance: a value already stored in the `config` table
+      # wins on every start. Since 0.14 (OP1577) the first start also turns the
+      # stored image settings into one "image connection", and only that is used
+      # afterwards: Admin Panel -> Settings -> Images. The workflow and the node
+      # mapping are fields of that connection. See PLAN-021 f.
       ENABLE_IMAGE_GENERATION:
         value: "true"
       IMAGE_GENERATION_ENGINE:
@@ -233,17 +295,15 @@ spec:
             name: open-webui-comfyui-workflow
             key: generate-nodes.json
       # Image EDIT (the "Edit Image" half of Admin -> Settings -> Images).
-      # ComfyUI is one of the three engines 0.7.2 offers there (OpenAI / ComfyUI
-      # / Gemini); the graph is the same Qwen-Image-2.1 stack on gpu:0 with a
+      # The graph is the same Qwen-Image-2.1 stack on gpu:0 with a
       # LoadImage reference frame instead of an empty latent. Open WebUI POSTs
       # the attached image to ComfyUI's /api/upload/image first and then patches
       # the returned filename into node 1.
       #
       # The edit mapping is deliberately only image/prompt/seed — see
-      # resources/PLAN-021-ai-config.md: 0.7.2's edit path never populates
-      # steps/n/width/height (they arrive as None and would be written into the
-      # graph as null), and ComfyUIEditImageForm has no negative_prompt field at
-      # all, so mapping it raises. Steps stay at the graph's literal 25.
+      # resources/PLAN-021-ai-config.md: the edit request carries no steps, and
+      # ComfyUIEditImageForm has no negative_prompt field at all. Steps stay at the
+      # graph's literal 25.
       ENABLE_IMAGE_EDIT:
         value: "true"
       IMAGE_EDIT_ENGINE:
