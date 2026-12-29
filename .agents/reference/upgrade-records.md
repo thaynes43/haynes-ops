@@ -532,7 +532,9 @@ and the gate agree who acts meanwhile. See
   actor), `verified[]`, `checking[]`, `failed[]`, `reverted[]` (`revert-merged`,
   `recovery-verified`, `recovery-failed`; one entry per item, with `recovered` true, false or
   null), `waits` (`needs_person`, `awaiting_pin`,
-  `blocked`, `owner`, `history`), `claims[]` and `unreadable[]`.
+  `blocked`, `owner`, `history`), `claims[]` and `unreadable[]`. From the Renovate dashboard
+  issue: `renovate_pending_approval` and `renovate_awaiting_schedule` (`count`, null for
+  unknown, and `names[]`) and `renovate_issue_updated_at` (null for unknown).
 - **The delivery copy:** the `morning_*` keys of `upgrade-orphan-report`.
 - **The sender's facts on that report:** `morning_sent_night` is the last recorded delivery;
   `morning_first_attempt_night` is the first night it tried, recorded after the attempts
