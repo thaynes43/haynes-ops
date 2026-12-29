@@ -1,7 +1,7 @@
 ---
 # The keeper, dev-env-system/dev-env-keeper (DESIGN-001 3.1, 6.4, 6.11, D-52): the least
 # plan 01 needs, exactly the Roles internal/keeper's envtest suite runs it with.
-#   - dev-agents: `patch` on three credential Secrets by name. It merges each token
+#   - dev-agents: `patch` on four credential Secrets by name. It merges each token
 #     with one JSON merge patch and never creates, lists or reads them; GitOps creates
 #     them empty (KICKOFF 8.8).
 #     The Claude live projection also gets `get` (shared-auth increment 6): the publisher
@@ -23,6 +23,7 @@ rules:
       - dev-env-gh-token
       - dev-env-ops-gh-token
       - dev-env-claude-live
+      - dev-env-duet-gh-token
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]
@@ -41,6 +42,11 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # The operator's publish token for Claude Duet's branches (dev-env DESIGN-081).
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [dev-env-session-publish-token]
+    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

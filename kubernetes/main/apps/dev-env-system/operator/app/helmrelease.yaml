@@ -710,6 +710,10 @@ spec:
               # which is live. Readings come only from sessions on agent image 2.98.0 or later. To turn it
               # off, remove this argument; the ConfigMap keeps its last readings and is no longer read.
               - --enable-session-allowances
+              # `agent-run publish` for Claude Duet's sessions (dev-env docs/session-publish.md). Off
+              # without both lines. Both Claude workflows on dev-env's main must skip duet/ first.
+              - --session-publish-token-file=/etc/dev-env-operator/session-publish/gh_token
+              - --session-publish-repositories=thaynes43/dev-env
               # OP192 precise recurring activation; independently approved private selection.
               - --enable-aggregate-allowance-reports
               - --aggregate-allowance-config-file=/etc/dev-env-operator/allowances/selection.json
@@ -1133,6 +1137,13 @@ spec:
         defaultMode: 0440
         globalMounts:
           - path: /etc/dev-env-operator/api-tls
+            readOnly: true
+      session-publish:
+        type: secret
+        name: dev-env-session-publish-token
+        defaultMode: 0440
+        globalMounts:
+          - path: /etc/dev-env-operator/session-publish
             readOnly: true
       tmp:
         type: emptyDir

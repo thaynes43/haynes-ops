@@ -4,10 +4,12 @@
 # dev-env-system/dev-env-claude-duet. It holds no OAuth client secret and no static bearer.
 #
 # Turn it off, fastest first:
-# 1. app/enabled.txt to anything but "true": 503 on every path, no restart.
+# 1. switch/enabled.txt to anything but "true": 503 on every path, no restart. It has its
+#    own Kustomization without dependencies, so a broken neighbour cannot hold it back.
 # 2. Delete CallerPolicy claude-duet: the operator refuses its session calls at once.
 # 3. Remove ./duet/ks.yaml from ../kustomization.yaml: prune removes the pod and the route.
 # Coordinators already running continue. Stop those by name.
+# If git or Flux is down: disable the account's Authentik provider, or scale this to zero.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,12 +59,11 @@ spec:
           # pushes for the merged OAuth mode, and record the run here.
           image: ghcr.io/thaynes43/dev-env-frontdoor:sha-0000000@sha256:0000000000000000000000000000000000000000000000000000000000000000
           imagePullPolicy: IfNotPresent
-          # PLACEHOLDER flag names until dev-env merges the OAuth mode.
           args:
             - --listen=:8080
             - --caller=claude-duet
             - --enabled-file=/etc/dev-env-duet/switch/enabled
-            - --oauth-resource=https://dev-env-duet.haynesnetwork.com/mcp
+            - --oauth-resource-url=https://dev-env-duet.haynesnetwork.com/mcp
             - --oauth-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-duet/
             - --oauth-client-id=dev-env-duet
             - --oauth-scope=dev-env-duet
@@ -72,7 +73,7 @@ spec:
             - --oauth-subject-sha256=0000000000000000000000000000000000000000000000000000000000000000
             # Anthropic's published connector ranges, checked 2026-12-29. Shared by all
             # its customers: an extra layer, never an identity.
-            - --client-cidrs=160.79.104.0/21,153.61.216.0/21
+            - --oauth-client-ranges=160.79.104.0/21,153.61.216.0/21
             - --tracker-token-file=/etc/dev-env-duet/tracker/token
             - --operator-token-file=/var/run/secrets/dev-env/token
             - --api-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443

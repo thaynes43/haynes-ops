@@ -14,7 +14,7 @@ spec:
   maxTimeout: 3h
   maxWorkers: 2
   maxStartsPerDay: 6
-  # PLACEHOLDER field names until dev-env merges them.
+  maxWorkerStartsPerDay: 12
   startWindow:
     timezone: America/New_York
     from: "07:00"
