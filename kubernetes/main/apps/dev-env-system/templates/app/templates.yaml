@@ -245,17 +245,30 @@
 # DEV_ENV_MEMORY_GUARD=1 (OP1483), which nothing here does. No new env, mount or template field.
 # Rollback image (2.117.0, OP1357), both references together:
 # ghcr.io/thaynes43/dev-env:2.117.0@sha256:4ef296de36cdcaae2c0df1147e0fd661bae3e0589e26ae77a0656e5782c6f61e
-image: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
+# Both references are byte-equal. New sessions and resumes use 2.119.1 (OP1487, dev-env release b2488b9c;
+# publish-agent run 51698032461 built, smoke-tested, signed and verified this digest on
+# refs/tags/v2.119.1), and running pods stay until their own suspend and resume.
+# What an interactive Claude session on the keeper's login gains after its next start or resume from
+# 2.119.0 (dev-env DESIGN-069 5.5, DESIGN-077): a hold between tool steps while the login changes, at
+# most 3 minutes and 15 seconds (dev-env#1365), and a wake after a renewed login (dev-env#1363), which
+# replaces the "continue" message. A resumed session's first login change is not held. Claude tasks and
+# Codex sessions get neither. No new env, mount or template field, and the same Claude Code version.
+# Rollback image (2.119.0, OP1481), both references together. A pod already on 2.119.1 keeps it until
+# its own suspend and resume. 2.119.1 leaves hold and wake state files on the session volume. The
+# 2.119.0 history exporter does not know them and refuses to archive that volume; its HOME is kept
+# until roll-forward.
+# ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
+image: ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
-# operator marks no session Draining: new sessions and resumes use the 2.119.0 revision and
+# operator marks no session Draining: new sessions and resumes use the 2.119.1 revision and
 # running sessions keep their pods until their own suspend and resume. It is not part of the
 # revision. It MUST equal `image` exactly: the Renovate rule bumps only the `image:` line, so
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
