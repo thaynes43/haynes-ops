@@ -690,15 +690,20 @@ spec:
               # Current pin: dev-env main 2a6dd173 (dev-env#1388, #1391 and #1404, OP1547; publish.yml run 52623228012
               # signed and verified this digest; digest re-checked on ghcr by tag). `show`, `fleet` and the portal
               # can read the CPU, memory, /tmp and HOME a session really has, and its free HOME. Memory use says
-              # Unknown until a session runs an agent image with OP1547. Only human, client and ordinary session
-              # callers get these values and the Claude login status below, and the portal for one selected session.
-              # Policy, summon and coordinator callers get the answers they had. Also in this image since e0dfaa21:
+              # Unknown until a session runs an agent image with OP1547. Who reads them (dev-env#1391, #1404):
+              # - human, client and ordinary session credentials: these values and the Claude login status below;
+              # - the portal: these values for the one selected session, and in its session list only the derived
+              #   word login-changing-over, never the login status itself;
+              # - policy, summon and coordinator credentials: the answers they had. The credential decides: a
+              #   session that such a caller starts has an ordinary session credential and reads as one.
+              # Also in this image since e0dfaa21:
               # - dev-env#1369 (OP1502), native Codex thread titles. OFF: they need --enable-thread-titles, which is
               #   not set here. Do not add it before OP1502 is accepted.
               # - dev-env#1370 (OP1492), Claude login status and three metrics. Empty until a Claude session runs
               #   agent image 2.120.0 or later. A routine login refresh is reported as login-changing-over; a portal older
               #   than this image shows that raw word.
-              # - Go 1.27.5 (dev-env#1405), built with the security fixes of 1.27.4 and 1.27.5.
+              # - Go 1.27.5 (dev-env#1405), with the security fixes of 1.27.4 and 1.27.5. Its TLS client offers
+              #   signatures and key groups in another order; the older groups stay supported.
               # No flag, template, agent image, keeper, broker or role change, and no change to how pods are built.
               # It needs the AgentSession CRD copy of dev-env 2a6dd173: install that first.
               # Rollback target for the operator alone: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2,
