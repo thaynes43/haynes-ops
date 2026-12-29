@@ -1642,6 +1642,11 @@ process.exit(0);
     ok(held(lagging, /an earlier merge reaches the pinned target.*#4002/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
     const allHeld = await tick(indexLag([renovates(commit(OLD, BASE, SHARED))]), ON);
     ok(allHeld.merges.length === 1, 'OP556: a merge the history holds counts once, with its verdict', why(allHeld));
+    // a busy day by people and agents: their commits are listed, not read, and cost no night
+    const others = Array.from({ length: 70 }, (_, n) => ({ ...commit((n + 32).toString(16).repeat(20), n ? (n + 31).toString(16).repeat(20) : OLD, SHARED), author: { login: 'someone' } }));
+    const busyWorld = verdictWorld(ELSEWHERE, true); busyWorld.compares = { [OLD]: { status: 'ahead', ahead_by: 70, behind_by: 0, total_commits: 70, commits: others } };
+    const busy = await tick(busyWorld, ON);
+    ok(busy.merges.length === 1 && !busy.calls.some(c => c.argv.some(a => a.endsWith(`/commits/${others[0].sha}`))), 'OP556: 70 commits by others since the last recorded merge neither hold the pilot nor get read', why(busy));
     const raced = await tick(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), ON);
     ok(raced.merges.length === 0 && refsOf(raced).some(b => /an earlier merge reaches the pinned target.*#4002/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
 
