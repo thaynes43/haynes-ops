@@ -36,6 +36,26 @@ for path in ("/api/config", "/api/states/sensor.date"):
 
 (A sensor that is not there gives 404, which also comes from Home Assistant and not from Cilium.)
 
+## Where it runs
+
+Only on talosw01, talosw02 or talosw03 (`affinity` in `app/helmrelease.yaml`), and Home Assistant only on a talosm node (its `nodeSelector`, zone
+`m`). **The two must never share a node.** The HTTP rule above sends each request through the proxy of Cilium. If the target is on the same
+node, that proxy calls from the address of the node and not from that of the pod. Home Assistant has a second card in this network
+(`static-sonos-hass`) and answers through it, and such a card cannot reach its own node. So no answer comes, and after 8 seconds the proxy
+says 503. That lasted 47 minutes on 2026-12-28, until this pod moved (OP1570). It needs three things together: an HTTP rule, a target with
+a card of its own, and a node with an address in the network of that card.
+
+A restart on the same node does not help. If the log says `HTTPError 503` for everything, look first where the two run:
+
+```bash
+kubectl -n home-automation get pods -o wide | grep -E '^(boardkeeper|home-assistant)-'
+```
+
+- **Home Assistant gets another zone, or a card in another network:** no node where this one may run may have an address in a network where
+  Home Assistant has a card. The labels `network.haynesops.com/sonos` and `/iot` say which nodes have one today.
+- **No `podAntiAffinity`:** a required one also keeps Home Assistant off the node where this one runs. Both have the same priority, so
+  Home Assistant could not push it away. The rule about nodes binds only this one.
+
 ## Its file
 
 `/data/board.db` on its own small volume, not on a share of another machine. It has what hung there in the last 90 days. There is no
