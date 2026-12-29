@@ -386,6 +386,19 @@ The actual fix is a power-cycle, which needs hypervisor or physical access that
 autonomous agents do not have. **Escalate to a human.** This is the single most
 damaging wrong action available in this cluster.
 
+### `ZWaveUnhealthy`: never power-cycle the Z-Wave board
+Signature: `ZWaveUnhealthy`, with `jammed` in the alert text or in
+`sensor.800_series_long_range_gpio_module_status`.
+
+**Do NOT suggest or do a PoE or power cycle of the board (TubesZB).** Repeated PoE
+restarts destroyed the one before it, and the board is not the cause. On 2026-12-29 the
+responder named exactly that step, because no runbook matched.
+
+The controller mostly waits for its own driver, and **one ping of a mains-powered node
+ends it**. No agent in this lane can press that button: answer `ACTION: investigate`
+and put the step from
+[`zwave-jammed-controller.md`](zwave-jammed-controller.md) in `FIX`.
+
 ### Anything requiring a decision that was deferred to the owner
 Several open items are explicitly waiting on a human decision rather than blocked on
 work. If a fix looks obvious but the file or PR says it is awaiting a call, it is

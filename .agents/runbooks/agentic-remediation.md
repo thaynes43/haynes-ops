@@ -77,6 +77,9 @@ directory the responder's shallow clone actually searches:
   pod, and never deletes the broker PVC for a starvation restart loop.
 - [`mqtt-broker.md`](mqtt-broker.md): `MosquittoNotReady`, the MQTT broker that
   every Zigbee light depends on. Never delete `data-mosquitto-0`.
+- [`zwave-jammed-controller.md`](zwave-jammed-controller.md): `ZWaveUnhealthy`. Not
+  for this lane, which cannot reach Home Assistant. The responder answers
+  `investigate` and names the harmless ping. Never a power cycle of the board.
 - [`known-noise-and-non-remediation.md`](known-noise-and-non-remediation.md) —
   the cases where the obvious fix is wrong.
 
