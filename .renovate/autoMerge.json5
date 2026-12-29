@@ -177,11 +177,14 @@
     },
     // qBittorrent carve-out (2026-07-11; relaxed to minor-gate 2026-07-23) — MAM
     // approved-clients compliance. MyAnonaMouse requires the torrent client to be on
-    // its Approved Clients list; their current guidance is "latest 5.2.x recommended",
-    // i.e. the approval is per MINOR LINE, so PATCH bumps inside the already-approved
-    // line auto-merge. A MINOR/MAJOR bump (e.g. 5.2 → 5.3) can ship before MAM
-    // whitelists it, so those stay manual: the bump PR opens, the owner checks the new
-    // line against MAM's approved-clients page, then merges by hand. Both rules match
+    // its Approved Clients list. Read 2026-12-29, the list names "5.3.1 to latest 5.3.x
+    // line" and "from 5.0.1 to 5.2.4", so PATCH bumps inside 5.3 auto-merge. The
+    // qBittorrent hold in holds.json5 keeps out every version the list does not name
+    // (5.2.5, 5.3.0, 5.4 and up). The list can close a line at a version, as it did with
+    // 5.2.x; the hold must then get that upper bound. A MINOR/MAJOR bump (e.g. 5.3 → 5.4)
+    // can ship before MAM whitelists it, so those stay manual: the owner checks the new
+    // line against MAM's approved-clients page, the hold is changed, then the bump is
+    // merged by hand. Both rules match
     // by package name so they beat the downloads/** leaf rule above; the patch rule is
     // LAST so it wins for patch updates (last rule wins per-dep). See haynesnetwork
     // .agents/plans/031-books-acquisition-mam.md + the MAM rules scrape.
