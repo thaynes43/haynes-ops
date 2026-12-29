@@ -106,14 +106,6 @@ DESIGN-064 8.1).
   while `os.TempDir()` was `/tmp`; with it unset, `/tmp/<Test>.../001`. The image keeps
   the setting, which holds compiler scratch off the capped `/tmp`; a test that binds a
   socket makes its own short directory (dev-env `internal/testsock`, dev-env#1015).
-- **2026-12-24, subagents lost at a login refresh (OP1487).** Each routine keeper refresh
-  ends the old Claude token at once, and a pod gets the new one up to about 100 s later.
-  A subagent that sends a request in that gap ends as failed. A test on Claude Code
-  2.1.354 with a fake provider (dev-env PR 1356) resumed three such subagents by agent
-  ID: each kept its history, and no tool call ran twice. The model's answers there were
-  scripted, so this shows what the CLI does, not that a real model avoids repeating a
-  step. Only a rejected login (HTTP 401) was tested, and only on Claude. Starting new
-  subagents repeats the work and its cost.
 - **2026-11-26, a shell step handed to the phone.** Asked from Remote Control to renew
   the Codex login, an agent followed Claude Code's default advice for logins and asked
   Tom to type `! agent-run keeper-login codex url`, to keep the link off the
@@ -122,6 +114,20 @@ DESIGN-064 8.1).
   format: the link, then the code alone on its own line, so he can copy it. The dev-env
   quickstart already had the phone flow; the rules only said "a workbench renews it
   with `agent-run keeper-login`" and nothing for Codex (OpenProject #979).
+- **2026-12-24, subagents lost at a login refresh (OP1487).** Each routine keeper refresh
+  ends the old Claude token at once, and a pod gets the new one up to about 100 s later.
+  A subagent that sends a request in that gap ends as failed. Starting new subagents
+  repeats the work and its cost. Two tests support the rule:
+  - A test on Claude Code 2.1.354 with a fake provider (dev-env PR 1356) resumed three
+    such subagents by agent ID, all in one running process. Each kept its history, and no
+    tool call ran twice. The model's answers there were scripted.
+  - On 2026-12-29 one real session on image 2.119.0, with Remote Control on, met a real
+    refresh with an 84 s gap. Its four working subagents, one of them an Explore agent,
+    each failed with HTTP 401 and were each resumed once by ID. All 480 numbered steps
+    ran once and in order. A finished, a stopped and a refused subagent were left alone.
+  - Limits: the session knew the rule was under test, and agentd also told it to retry
+    once. No subagent was cut off in the middle of a step. A resume after a process
+    restart, errors other than HTTP 401, and Codex were not tested.
 
 ## Detail cut from the rules
 
