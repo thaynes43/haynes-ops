@@ -69,7 +69,9 @@ HELP = {
     "upgrade_items_by_age": "The updates of upgrade_items with a known date, by days since the lane first saw the pull request and by size of the version step.",
     "upgrade_attempts_recent": "Merges in the last 7 or 30 days, by who merged (lane) and what the lane's check of the merge said (result). Not a counter: old entries leave the ledger.",
     "upgrade_lane_live": "1 when the night lane may merge, 0 in dry run.",
-    "upgrade_renovate_pending_approval": "Updates that Renovate holds back until someone ticks its dashboard issue. They have no pull request and are not in upgrade_items.",
+    "upgrade_renovate_pending_approval": "Updates that Renovate holds back until someone ticks its dashboard issue. They have no pull request and are not in upgrade_items. No series when unknown.",
+    "upgrade_renovate_awaiting_schedule": "Updates that Renovate keeps for its schedule, as the last run of the night saw them. They have no pull request and are not in upgrade_items. No series when unknown.",
+    "upgrade_renovate_issue_updated_timestamp_seconds": "When the Renovate dashboard issue behind these two numbers last changed. No series when unknown.",
     "upgrade_source_readable": "1 when the ConfigMap could be read and its format is known, else 0.",
     "upgrade_source_data_timestamp_seconds": "When the night lane last brought this ConfigMap up to date.",
 }
@@ -108,14 +110,20 @@ def parse_lane_state(data):
         raise ValueError("verify has a schema this exporter does not know")
     # A run that failed still writes "updated". The verifier's stamp is from the last good one.
     failed = "error" in data
-    pending = (json.loads(data.get("morning") or "{}").get("facts") or {}).get("renovate_pending_approval") or {}
+    # Also "morning" from before OP595, which has the first of these three only.
+    facts = json.loads(data.get("morning") or "{}").get("facts") or {}
+    issue_at = facts.get("renovate_issue_updated_at")
     return {
         "at": stamp(verify["at"] if failed else data["updated"]),
         "live": {"dryrun": 0, "live": 1}[data["mode"]],
         "ledger_ok": not failed and summary["history"]["write"] in ("written", "not-needed"),
         "verdicts": {item: verdict.split(" ")[0] for item, verdict in verify["done"].items()},
         "checking": set(verify["items"]),
-        "pending_approval": pending.get("count"),
+        "renovate": {
+            "upgrade_renovate_pending_approval": (facts.get("renovate_pending_approval") or {}).get("count"),
+            "upgrade_renovate_awaiting_schedule": (facts.get("renovate_awaiting_schedule") or {}).get("count"),
+            "upgrade_renovate_issue_updated_timestamp_seconds": stamp(issue_at) if issue_at else None,
+        },
     }
 
 
@@ -219,8 +227,9 @@ def metrics(ledger, lane_state, now):
     if lane_state:
         yield "upgrade_source_data_timestamp_seconds", {"configmap": LANE_STATE}, lane_state["at"]
         yield "upgrade_lane_live", {}, lane_state["live"]
-        if lane_state["pending_approval"] is not None:
-            yield "upgrade_renovate_pending_approval", {}, lane_state["pending_approval"]
+        for name, value in lane_state["renovate"].items():
+            if value is not None:
+                yield name, {}, value
     if ledger:
         # The lane rewrites the ledger only when something changed, but reads it on every run.
         confirmed = lane_state["at"] if lane_state and lane_state["ledger_ok"] else ledger["newest"]

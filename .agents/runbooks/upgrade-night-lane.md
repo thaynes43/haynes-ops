@@ -2331,8 +2331,7 @@ uses its existing GitHub reader and credential for one GET of dashboard issue #1
 a ten-second deadline. It checks the open issue's number, title, and Renovate bot login,
 type and account ID. It reads branch rows under `Pending Approval`, deduplicates by branch,
 and keeps the names of rows without PR links. The bulk checkbox and other sections
-contribute zero rows. Both checkbox states report membership in the section. The dashboard
-input ends at the morning summary.
+contribute zero rows. Both checkbox states report membership in the section.
 
 `facts.renovate_pending_approval` stores the count and sanitized names from that tick.
 A recognized dashboard with no pre-PR entries reports `0 pre-PR pending`. Unavailable,
@@ -2340,6 +2339,32 @@ unrecognized or malformed evidence reports `pre-PR queue unknown` with a null co
 Each read replaces the prior snapshot. The issue body and reader diagnostics stay out of
 the tick logs. The existing sender logs the bounded delivery text after a successful send.
 If the installed credential cannot read the issue, the queue stays unknown.
+
+**Awaiting Schedule, and the age of the issue (OP595).** The same GET also fills
+`facts.renovate_awaiting_schedule` (`count`, `names`; the same rules as above) and
+`facts.renovate_issue_updated_at` (the issue's `updated_at`). The phone message shows neither.
+The `upgrade-exporter` publishes both counts and the age, without names, for the panel "Not
+opened by Renovate yet" of the Grafana page Updates. From 2 days on the panel shows the age.
+
+- **Zero or unknown:** Renovate writes no heading for an empty section (`getBranchesListMd` in
+  its `lib/workers/repository/dependency-dashboard.ts`, read at 45.57.0). A missing heading
+  counts as zero only if "Detected Dependencies", which Renovate writes last, is there and
+  closed, none of the section's rows stands elsewhere, and every other section heading and
+  checkbox before it is one Renovate is known to write. Anything else is null, never zero.
+  This holds for both sections, so a new Renovate section makes a *missing* one unknown until
+  it is added to `DASHBOARD_HEADINGS` in `night-summary.mjs`. What cannot be told apart: a
+  Renovate that stops writing a section and changes nothing else.
+- **The Awaiting Schedule count is a night count.** Renovate opens updates from 22:00 to 06:00
+  New York time, the lane reads from 01:00 to 05:45. So the page shows what the night left
+  over, often 0, while the issue shows more by day (4 of the 5 nights to 2026-12-28 ended with
+  0, one with 4; the afternoons had up to 7). Compare it with the issue as it was at the last
+  run, not as it is now.
+- **The total number of dependencies is unknown.** Renovate shortens "Detected Dependencies"
+  until the issue fits, and the numbers behind the managers count what is left. It gives no
+  total. Looked at on 2026-12-29: Renovate's job log on developer.mend.io needs a login that
+  the lane does not have; GitHub's dependency graph has Go, Python and Actions packages but no
+  container images or charts; a Renovate run of our own would be a new heavy job. So "5. Out of
+  date" on the page says Unknown for haynes-ops.
 
 **Fixed phone template (story 890, Tom's ruling Q-548-08, 2026-11-18).** Summary first,
 then the punch list, then the upgrades. Empty sections have no heading. The five-PR

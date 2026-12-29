@@ -1706,7 +1706,7 @@ async function tick() {
     let S = null;
     try {
       S = await import('./night-summary.mjs');
-      let pendingApproval = null;
+      let pendingApproval = null, awaitingSchedule = null, dashboardAt = null;
       try {
         // gh api defaults to GET with no fields. Keep failures and the issue body out of logs.
         const issue = JSON.parse(run('gh', ['api', `repos/${REPO}/issues/1`], { allowFail: true, timeoutMs: 10_000 }));
@@ -1714,12 +1714,14 @@ async function tick() {
           && issue.title === 'Renovate Dashboard 🤖' && issue.user?.type === 'Bot'
           && issue.user.login === M.RENOVATE.commit_login && issue.user.id === M.RENOVATE.commit_id) {
           pendingApproval = S.parsePendingApproval(issue.body);
+          awaitingSchedule = S.parseAwaitingSchedule(issue.body);
+          dashboardAt = issue.updated_at ?? null;
         }
       } catch { /* Unknown dashboard evidence still allows the morning summary. */ }
       const verifyItems = ver.records ?? (() => { try { return JSON.parse(stateCm?.data?.verify || 'null')?.items ?? null; } catch { return null; } })();
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
-        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval,
+        workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';

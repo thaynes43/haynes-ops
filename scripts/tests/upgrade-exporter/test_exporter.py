@@ -59,6 +59,16 @@ def edited(name, key, change):
     return data
 
 
+def with_morning(**facts):
+    """The recorded lane state, which is from before OP595, with these facts in the morning record."""
+    return edited(X.LANE_STATE, "morning", lambda morning: morning["facts"].update(facts))
+
+
+# As the lane writes it since OP595: scripts/upgrade-agent/lane-summary-selftest.mjs, section 11b.
+RENOVATE = {"renovate_awaiting_schedule": {"count": 7, "names": ["esphome to v2026.12.3"]},
+            "renovate_issue_updated_at": "2026-12-28T08:54:57.000Z"}
+
+
 def with_events(*events, item="renovate-pr:new", about=None):
     """The recorded ledger and one more item with these events."""
     data = edited(X.LEDGER, "items", lambda items: items.update({item: {"name": "x", "type": "minor", "pr": 9001, **(about or {})}}))
@@ -114,9 +124,25 @@ class Normal(unittest.TestCase):
             self.assertEqual(found["upgrade_source_readable", name], 1)
             self.assertEqual(found["upgrade_source_data_timestamp_seconds", name], LAST_RUN)
 
+    def test_updates_that_renovate_has_not_opened(self):
+        found = samples(state=with_morning(**RENOVATE))
+        self.assertEqual(found["upgrade_renovate_pending_approval",], 4)
+        self.assertEqual(found["upgrade_renovate_awaiting_schedule",], 7)
+        self.assertEqual(found["upgrade_renovate_issue_updated_timestamp_seconds",], X.stamp("2026-12-28T08:54:57Z"))
+        none = samples(state=with_morning(renovate_pending_approval={"count": 0, "names": []}, renovate_awaiting_schedule={"count": 0, "names": []}))
+        self.assertEqual((none["upgrade_renovate_pending_approval",], none["upgrade_renovate_awaiting_schedule",]), (0, 0))
+        self.assertEqual(sum(of(found, "upgrade_items").values()), 8)  # they are not in the updates waiting
+
+    def test_the_state_from_before_awaiting_schedule(self):
+        """Until the first night with the new version: the old number as before, the new ones left out."""
+        found = samples()
+        self.assertEqual([key for key in found if "renovate" in key[0]], [("upgrade_renovate_pending_approval",)])
+        self.assertEqual({key: value for key, value in samples(state=with_morning(**RENOVATE)).items() if key in found}, found)
+
     def test_no_free_text_and_a_bounded_number_of_series(self):
-        parsed = X.parse_ledger(recorded(X.LEDGER)), X.parse_lane_state(recorded(X.LANE_STATE))
+        parsed = X.parse_ledger(recorded(X.LEDGER)), X.parse_lane_state(with_morning(**RENOVATE))
         page = X.render(X.metrics(*parsed, NOW))
+        self.assertNotIn("esphome", page)
         for about in json.loads(recorded(X.LEDGER)["items"]).values():
             self.assertNotIn(f'"{about["name"]}"', page)
             self.assertNotIn(str(about["pr"]), page)
@@ -176,6 +202,12 @@ class Unreadable(unittest.TestCase):
         del data["morning"]
         found = samples(state=data)
         self.assertNotIn(("upgrade_renovate_pending_approval",), found)
+        self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 1)
+
+    def test_unknown_to_the_lane_is_left_out(self):
+        unknown = {"count": None, "names": []}
+        found = samples(state=with_morning(renovate_pending_approval=unknown, renovate_awaiting_schedule=unknown, renovate_issue_updated_at=None))
+        self.assertEqual([key for key in found if "renovate" in key[0]], [])
         self.assertEqual(found["upgrade_source_readable", X.LANE_STATE], 1)
 
     def test_a_failed_read_drops_the_old_values_and_is_tried_again(self):

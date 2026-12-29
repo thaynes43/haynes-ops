@@ -7,7 +7,7 @@
 2. alert-tests.yaml: the alert rules, read from the GitOps manifest.
 3. Every query of the dashboard, on the exporter's numbers for the recorded ConfigMaps and
    on made-up UniFi, certificate and login data. Also with a source gone: then a number has
-   to disappear, not turn into 0.
+   to disappear or say "Unknown", not turn into 0.
 4. The access: two ConfigMaps by name, read only.
 
 Needs yq and promtool, taken from the Prometheus release that matches the live server
@@ -67,7 +67,7 @@ EXPECTED = {
     "How long they have waited": [4, 3, 1],
     "How big the step is": None,  # see below
     "Oldest": [41.25],
-    "Not opened by Renovate yet": [4],
+    "Not opened by Renovate yet": [4, 7, None],
     "Waiting, day by day": [8, 4],
     "Who merged": [6, 2, 0, 3, 0, 0],
     "What the check after the merge said": [8, 2, 1, 0, 0],
@@ -86,10 +86,10 @@ LANE = ("Merged automatically, last 30 days", "Night lane", "1. Updates waiting"
 def exporter_series():
     """The exporter's numbers for the recorded ConfigMaps, with the lane's last run at minute 0."""
     found = {}
-    parsed = T.X.parse_ledger(T.recorded(T.X.LEDGER)), T.X.parse_lane_state(T.recorded(T.X.LANE_STATE))
+    parsed = T.X.parse_ledger(T.recorded(T.X.LEDGER)), T.X.parse_lane_state(T.with_morning(**T.RENOVATE))
     for name, labels, value in T.X.metrics(*parsed, T.NOW):
         series = name + "{" + ",".join(f'{key}="{label}"' for key, label in labels.items()) + "}"
-        found[series] = 0 if name == "upgrade_source_data_timestamp_seconds" else value
+        found[series] = round(value - T.LAST_RUN) if name.endswith("_timestamp_seconds") else value
     return found
 
 
@@ -117,6 +117,7 @@ def dashboard_tests(panels):
              for group in (("major",), ("minor", "patch"), ("digest", "other"))]
     expected = {**EXPECTED, "How big the step is": sizes}
     nothing = {title: [None] * len(expected[title]) for title in expected}
+    nothing["Not opened by Renovate yet"] = [NAN, NAN, None]  # it says "Unknown"
     everything = {**exporter_series(), **{series: value for group in OTHERS.values() for series, value in group.items()}}
 
     def without(*prefixes):
@@ -136,6 +137,12 @@ def dashboard_tests(panels):
     stale = {series: AT - 26 * 3600 if series.startswith("upgrade_source_data_") else value for series, value in everything.items()}
     cases["the night lane has not run for 26 hours"] = (stale, {**expected, "Night lane": [26 * 3600, 0], "6. Areas watched": [3],
                                                                 "Is anyone watching?": [areas(*AREAS[1:4])]})
+    cases["the lane state is from before OP595, or Awaiting Schedule is unknown"] = (
+        without("upgrade_renovate_awaiting", "upgrade_renovate_issue"), {**expected, "Not opened by Renovate yet": [4, NAN, None]})
+    for hours, shown in ((47, None), (49, 49 * 3600)):
+        cases[f"the Renovate issue last changed {hours} hours ago"] = (
+            {**everything, "upgrade_renovate_issue_updated_timestamp_seconds{}": AT - hours * 3600},
+            {**expected, "Not opened by Renovate yet": [4, 7, shown]})
     cases["the UniFi data is 2 hours old"] = ({**everything, "unpoller_prometheus_cache_age_seconds{}": 7200}, {
         **expected, "6. Areas watched": [3], "Is anyone watching?": [areas(AREAS[0], *AREAS[2:4])]})
     for name, (series, wanted) in cases.items():

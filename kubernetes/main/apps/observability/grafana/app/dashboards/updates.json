@@ -565,7 +565,7 @@
       "id": 8,
       "type": "stat",
       "title": "5. Out of date",
-      "description": "Covers: the share of UniFi devices with newer firmware on offer.\n\nNot covered: a share for haynes-ops. Nobody counts yet how many packages it has in total (OP595), so the number of waiting updates has nothing to be compared with.",
+      "description": "Covers: the share of UniFi devices with newer firmware on offer.\n\nNot covered: a share for haynes-ops. The total number of its packages is unknown: Renovate cuts its list of packages off, and nothing else that this page can read has the total (OP595). So the number of waiting updates has nothing to be compared with.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1127,7 +1127,7 @@
       "id": 15,
       "type": "stat",
       "title": "Not opened by Renovate yet",
-      "description": "Covers: updates that Renovate holds back until someone ticks them in its dashboard issue in haynes-ops. They are not in the numbers above.\n\nNot covered: updates that Renovate keeps for a later time of day (OP595).",
+      "description": "Covers: updates in haynes-ops that Renovate knows about but has not opened as a pull request. They are not in the numbers above. The ones to tick are in [Renovate's list](https://github.com/thaynes43/haynes-ops/issues/1).\n\nLeft over from last night: Renovate opens updates between 22:00 and 06:00 New York time and keeps new ones for the next night. This is what it had not opened when the night lane last looked, normally at 05:45. So it is often 0, while the list grows again by day.\n\nUnknown: the lane could not read the list. A list over 2 days old shows its age.\n\nNot covered: what came in since that night, updates that Renovate holds back for other reasons, and other repositories.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1145,9 +1145,41 @@
             "fixedColor": "text"
           },
           "noValue": "No data",
-          "decimals": 0
+          "decimals": 0,
+          "mappings": [
+            {
+              "type": "special",
+              "options": {
+                "match": "null+nan",
+                "result": {
+                  "text": "Unknown",
+                  "index": 0
+                }
+              }
+            }
+          ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Renovate's list is old"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "reduceOptions": {
@@ -1157,16 +1189,16 @@
           "fields": "",
           "values": false
         },
-        "orientation": "auto",
-        "textMode": "value",
-        "wideLayout": false,
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "wideLayout": true,
         "colorMode": "value",
         "graphMode": "none",
-        "justifyMode": "center",
+        "justifyMode": "auto",
         "showPercentChange": false,
         "text": {
           "titleSize": 14,
-          "valueSize": 56
+          "valueSize": 30
         }
       },
       "targets": [
@@ -1175,9 +1207,31 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(upgrade_renovate_pending_approval)",
+          "expr": "max(upgrade_renovate_pending_approval) or vector(NaN)",
           "refId": "A",
-          "legendFormat": "Updates",
+          "legendFormat": "Wait for someone to tick them",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(upgrade_renovate_awaiting_schedule) or vector(NaN)",
+          "refId": "B",
+          "legendFormat": "Left over from last night",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(time() - max(upgrade_renovate_issue_updated_timestamp_seconds)) > 2 * 86400",
+          "refId": "C",
+          "legendFormat": "Renovate's list is old",
           "instant": true,
           "range": false
         }
