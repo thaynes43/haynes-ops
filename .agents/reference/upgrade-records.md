@@ -18,7 +18,7 @@ in dry-run; [Merge-step verdicts and the change lock](#merge-step-verdicts-and-t
 says which of its verdicts become events. The Grafana page "Updates" shows both ConfigMaps
 as numbers (story 594). How they are counted is in its reader,
 `kubernetes/main/apps/observability/upgrade-exporter/app/resources/exporter.py`: a change of
-this format needs a change there too. Run `scripts/tests/upgrade-exporter/run.py`. Tracker:
+this format needs a change there too. CI runs `scripts/tests/upgrade-exporter/run.py`. Tracker:
 [story 592](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/592).
 
 ## Files

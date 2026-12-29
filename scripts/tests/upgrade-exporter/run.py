@@ -11,7 +11,8 @@
 4. The access: two ConfigMaps by name, read only.
 
 Needs yq and promtool, taken from the Prometheus release that matches the live server
-(3.16.0 when written) and checked against its sha256sums.txt. No cluster access.
+(3.16.0 when written) and checked against its sha256sums.txt. No cluster access. CI runs it
+in .github/workflows/upgrade-agent-selftests.yml, which pins that promtool.
 """
 
 import json
@@ -56,7 +57,7 @@ def areas(*watched):
 # "Unknown" for haynes-ops in number 5 is a NaN on purpose.
 EXPECTED = {
     "Merged automatically, last 30 days": [8 / 11, 11],
-    "Night lane": [AT, 0],
+    "Night lane": [AT, 0, None, None],
     "1. Updates waiting": [8],
     "2. Done in the last 7 days": [7, 6],
     "3. Failed in the last 30 days": [2],
@@ -135,11 +136,20 @@ def dashboard_tests(panels):
             "6. Areas watched": [2], "Is anyone watching?": [areas(*AREAS[:2])]}),
     }
     stale = {series: AT - 26 * 3600 if series.startswith("upgrade_source_data_") else value for series, value in everything.items()}
-    cases["the night lane has not run for 26 hours"] = (stale, {**expected, "Night lane": [26 * 3600, 0], "6. Areas watched": [3],
+    cases["the night lane has not run for 26 hours"] = (stale, {**expected, "Night lane": [26 * 3600, 0, None, None], "6. Areas watched": [3],
                                                                 "Is anyone watching?": [areas(*AREAS[1:4])]})
     cases["the lane state is from before OP595, or Awaiting Schedule is unknown"] = (
         without("upgrade_renovate_awaiting", "upgrade_renovate_issue"), {**expected, "Not opened by Renovate yet": [4, NAN, None]})
-    cases["the lane is paused"] = ({**everything, "upgrade_lane_paused{}": 1}, {**expected, "Night lane": [AT, 2]})
+    # "Paused since" is the last time the page saw no pause, in milliseconds. A sample is 5 minutes,
+    # and the page looks at every third one: the lane says it anew every 15 minutes.
+    for name, samples, since, before in (
+            ("the lane is paused", "0x36 1x160", 36, None),
+            ("the lane was paused twice", "0x21 1x40 0x2 1x130", 63, None),
+            ("the lane is paused, and one run in between did not say", "0x36 1x10 _x5 1x140", 36, None),
+            ("the lane has been paused for longer than the record", "_x12 1x180", None, 12)):
+        cases[name] = ({**everything, "upgrade_lane_paused{}": samples}, {
+            **expected, "Night lane": [AT, 2, *(at if at is None else at * 300_000 for at in (since, before))]})
+    cases["the lane was paused, and no longer is"] = ({**everything, "upgrade_lane_paused{}": "0x20 1x40 0x130"}, expected)
     cases["the last run failed and did not say whether the lane is paused"] = (without("upgrade_lane_paused"), expected)
     for hours, shown in ((47, None), (49, 49 * 3600)):
         cases[f"the Renovate issue last changed {hours} hours ago"] = (
@@ -149,7 +159,7 @@ def dashboard_tests(panels):
         **expected, "6. Areas watched": [3], "Is anyone watching?": [areas(AREAS[0], *AREAS[2:4])]})
     for name, (series, wanted) in cases.items():
         yield {"name": name, "interval": "5m",
-               "input_series": [{"series": key, "values": f"{value}x200"} for key, value in series.items()],
+               "input_series": [{"series": key, "values": value if isinstance(value, str) else f"{value}x200"} for key, value in series.items()],
                "promql_expr_test": [question(panel["title"], target["expr"], want)
                                     for panel in panels for target, want in zip(panel["targets"], wanted[panel["title"]], strict=True)]}
 

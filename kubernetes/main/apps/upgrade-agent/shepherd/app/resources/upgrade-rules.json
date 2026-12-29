@@ -660,13 +660,16 @@
           "kubernetes/main/apps/upgrade-agent/cigar-curation/app/**",
           "kubernetes/main/apps/upgrade-agent/health-gate/app/resources/page.sh",
           "scripts/upgrade-agent/**",
+          "kubernetes/main/apps/observability/upgrade-exporter/**",
+          "kubernetes/main/apps/observability/grafana/app/dashboards/updates.json",
+          "scripts/tests/upgrade-exporter/**",
           ".github/workflows/**",
           ".renovate/**"
         ],
         "checks": [
           "Upgrade Agent Selftests - Success"
         ],
-        "note": "OP512 step 2: the night lane's selftests, the shell selftests, the delivery helper's offline suite and this check-map drift test. Not a required check (branch protection is the owner's)."
+        "note": "OP512 step 2: the night lane's selftests, the shell selftests, the delivery helper's offline suite, the exporter and the page Updates (OP1575) and this check-map drift test. Not a required check (branch protection is the owner's)."
       },
       {
         "id": "upgrade-shepherd-build",
