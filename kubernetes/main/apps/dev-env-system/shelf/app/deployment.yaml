@@ -1,6 +1,7 @@
 ---
 # The shelf (thaynes43/dev-env DESIGN-001 D-67).
-# - It mounts only dev-env-shared, at /home/dev/.shared as a session does, and runs
+# - It mounts dev-env-shared, at /home/dev/.shared as a session does, and Claude Duet's
+#   rescue claim beside it, and runs
 #   `agentd shelf`, which refuses to start without that mount and then waits.
 # - The operator finds the pod by app.kubernetes.io/name=dev-env-shelf, Running and Ready,
 #   and runs `agentd ctl rescues|hold-rescue|prune` in container "shelf" by exec.
@@ -57,6 +58,10 @@ spec:
           env:
             - name: HOME
               value: /home/dev
+            # Claude Duet's rescues (dev-env DESIGN-081). Without this mount the operator
+            # refuses to start a confined session. Needs the shelf image that knows it.
+            - name: AGENTD_CONFINED_RESCUE_DIR
+              value: /var/lib/dev-env/duet-rescue
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -74,12 +79,17 @@ spec:
           volumeMounts:
             - name: shared
               mountPath: /home/dev/.shared
+            - name: duet-rescue
+              mountPath: /var/lib/dev-env/duet-rescue
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: shared
           persistentVolumeClaim:
             claimName: dev-env-shared
+        - name: duet-rescue
+          persistentVolumeClaim:
+            claimName: dev-env-duet-rescue
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi

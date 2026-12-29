@@ -38,3 +38,21 @@ spec:
     requests:
       storage: 20Gi
   storageClassName: ceph-block
+---
+# dev-env DESIGN-081 section 6 (OpenProject #1582): the rescue bundles of Claude Duet's
+# confined sessions, apart from dev-env-shared, so a session that fills it stops only
+# Duet's own rescues. A confined pod mounts one directory of it; the shelf mounts all of
+# it. RWX because both do at once. The size is the limit: do not grow it by habit.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dev-env-duet-rescue
+  namespace: dev-agents
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: ["ReadWriteMany"]
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: ceph-filesystem
