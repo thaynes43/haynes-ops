@@ -8,7 +8,8 @@
 #   api_check.rb NAME [BASE]   reads everything, keeps checksums as NAME, compares with BASE
 #   api_check.rb writes        the writes of opwork, on the copy
 #
-# Prints counts, HTTP codes, field keys and names of types. Never a title, a note or a user.
+# Prints counts, HTTP codes, field keys, board numbers and names of types. Never a title, a
+# note or a user.
 require "digest"
 require "json"
 
@@ -17,7 +18,15 @@ module ActAsToolUser
 end
 Warden::Proxy.prepend(ActAsToolUser)
 
+# The board pages have another login step. They are asked for as a person who is active.
+module ActAsPerson
+  def find_current_user = $person
+end
+ApplicationController.prepend(ActAsPerson)
+
 $tool_user = Token::API.order(:id).first&.user or abort("no API token in the copy")
+$person = User.active.where(type: "User").where.not(id: $tool_user.id).first or abort("no person in the copy")
+WORK = ENV.fetch("WORK")
 HOST = ENV.fetch("OPENPROJECT_HOST__NAME")
 CUSTOM = /\AcustomField\d+\z/
 
@@ -93,6 +102,35 @@ def compare(old, new)
   end
 end
 
+# The boards: does the page load, and how many cards has each column? A column is a saved view,
+# and the board page asks for it with this same request.
+def boards
+  Boards::Grid.order(:id).to_h do |board|
+    env = Rack::MockRequest.env_for("https://#{HOST}/projects/#{board.project.identifier}/boards/#{board.id}",
+                                    "HTTP_HOST" => HOST, "REMOTE_ADDR" => "127.0.0.1", "HTTP_ACCEPT" => "text/html")
+    code, _headers, page = Rails.application.call(env)
+    page.close if page.respond_to?(:close)
+    cards = board.widgets.sort_by { |widget| [widget.start_row, widget.start_column] }.filter_map do |widget|
+      view = widget.options["queryId"] || widget.options["query_id"] or next
+      status, data = request("GET", "queries/#{view}?pageSize=1")
+      status == 200 ? data.dig("_embedded", "results", "total") : "HTTP #{status}"
+    end
+    [board.id.to_s, "page #{code}, cards per column #{cards.join(' ')}"]
+  rescue StandardError => e
+    [board.id.to_s, e.class.name]
+  end
+end
+
+# All saved views: which items does each one show?
+def views
+  User.current = $person
+  Query.order(:id).to_h do |view|
+    [view.id.to_s, checksum(view.results.work_packages.to_a.map(&:id).sort)]
+  rescue StandardError => e
+    [view.id.to_s, e.class.name]
+  end
+end
+
 def read_all(name, base)
   get("users/me")
   lists = %w[statuses types priorities].to_h { |list| [list, elements(get(list)).size] }
@@ -128,15 +166,21 @@ def read_all(name, base)
       notes["form #{row['id']}"] = "#{code} #{allowed&.pluck('name')&.sort.inspect}"
     end
   end
-  File.write("/work/api-#{name}.json", { "items" => result, "notes" => notes }.to_json)
+  shown = views
+  out "#{name}: saved views #{shown.size}, with an error #{shown.values.grep(/Error|Invalid/).size}"
+  columns = boards
+  columns.each { |id, text| out "#{name}: board #{id}: #{text}" }
+  File.write("#{WORK}/api-#{name}.json", { "items" => result, "notes" => notes, "views" => shown, "boards" => columns }.to_json)
   out "#{name}: #{result.size} work packages, #{notes.size} notes and status forms of a sample"
   return unless base
 
-  old = JSON.parse(File.read("/work/api-#{base}.json"))
+  old = JSON.parse(File.read("#{WORK}/api-#{base}.json"))
   out "compared with #{base}:"
   compare(old["items"], result)
   changed = old["notes"].count { |id, sum| notes[id] != sum }
   out "  notes and status forms: #{old['notes'].size}, different: #{changed}"
+  out "  saved views: #{old['views'].size}, with other items: #{old['views'].count { |id, sum| shown[id] != sum }}"
+  out "  boards: #{old['boards'].size}, with another result: #{old['boards'].count { |id, text| columns[id] != text }}"
 end
 
 # The order of opwork: read, write with lockVersion, read back.

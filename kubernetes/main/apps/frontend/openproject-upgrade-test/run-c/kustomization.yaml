@@ -1,0 +1,28 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./cluster.yaml
+  - ./networkpolicy.yaml
+  - ./volume.yaml
+  - ./first-pod.yaml
+  - ./second-pod.yaml
+# Flux replaces the braced variables in this folder (RUN, OP17, OP18). The scripts use none,
+# so they arrive unchanged.
+configMapGenerator:
+  - name: openproject-upgrade-test-${RUN}
+    options:
+      disableNameSuffixHash: true
+    files:
+      # The scripts of the live procedure. They are byte for byte the ones of its draft PR.
+      - ./scripts/common.sh
+      - ./scripts/before-upgrade.sh
+      - ./scripts/upgrade.sh
+      - ./scripts/go-back.sh
+      - ./scripts/place_fields.rb
+      # The scripts of the rehearsal.
+      - ./scripts/gate.sh
+      - ./scripts/step.sh
+      - ./scripts/digest_rows.sql
+      - ./scripts/api_check.rb

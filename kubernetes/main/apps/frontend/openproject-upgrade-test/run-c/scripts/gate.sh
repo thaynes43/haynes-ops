@@ -20,7 +20,7 @@ if [ "$1" = go ]; then
     opens "$(echo "$target" | cut -d: -f1)" "$(echo "$target" | cut -d: -f2)" && fail "a forbidden address is OPEN"
     echo "forbidden address: closed"
   done
-  touch /work/go
+  touch /tmp/go
   echo "GO given: $# forbidden addresses closed"
   exit 0
 fi
@@ -47,7 +47,7 @@ done
 
 echo "WAITING FOR GO (2 hours at most)"
 for _ in $(seq 1 1440); do
-  [ -e /work/go ] && echo "go" && exit 0
+  [ -e /tmp/go ] && echo "go" && exit 0
   sleep 5
 done
 fail "no go in 2 hours. Nothing was started."
