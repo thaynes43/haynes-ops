@@ -1,0 +1,79 @@
+---
+# promtool tests of the three upgrade-exporter alerts. Run with run.py.
+# Minute 0 is the last run of the night lane, 05:45 New York time.
+rule_files: [rules.yaml]
+evaluation_interval: 5m
+tests:
+  - name: A normal day and night. The next run comes after 19 h 15 min.
+    interval: 5m
+    input_series:
+      - series: upgrade_source_readable{configmap="upgrade-ledger"}
+        values: 1x600
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-ledger"}
+        values: 0x231 69300x2 70200x2 71100x500
+    alert_rule_test:
+      - { eval_time: 19h15m, alertname: UpgradeDataStale }
+      - { eval_time: 24h, alertname: UpgradeDataStale }
+      - { eval_time: 40h, alertname: UpgradeDataStale }
+      - { eval_time: 24h, alertname: UpgradeDataUnreadable }
+      - { eval_time: 24h, alertname: UpgradeExporterDown }
+
+  - name: A night in which only the last run worked. The data gets 24 h 10 min old.
+    interval: 5m
+    input_series:
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-lane-state"}
+        values: 0x289 87000x300
+    alert_rule_test:
+      - { eval_time: 24h10m, alertname: UpgradeDataStale }
+      - { eval_time: 25h30m, alertname: UpgradeDataStale }
+
+  - name: A whole night without a good run.
+    interval: 5m
+    input_series:
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-lane-state"}
+        values: 0x400
+      - series: upgrade_source_data_timestamp_seconds{configmap="upgrade-ledger"}
+        values: 0x230 69300x170
+    alert_rule_test:
+      - { eval_time: 25h, alertname: UpgradeDataStale }
+      - { eval_time: 25h15m, alertname: UpgradeDataStale }
+      - eval_time: 25h20m
+        alertname: UpgradeDataStale
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host, configmap: upgrade-lane-state }
+            exp_annotations:
+              summary: The Updates page in Grafana shows data that is over 25 hours old.
+
+  - name: One ConfigMap cannot be read. A short fault says nothing.
+    interval: 5m
+    input_series:
+      - series: upgrade_source_readable{configmap="upgrade-ledger",pod="a"}
+        values: 1x5 0x20 1x10
+      - series: upgrade_source_readable{configmap="upgrade-lane-state",pod="a"}
+        values: 1x5 0x3 1x30
+    alert_rule_test:
+      - { eval_time: 55m, alertname: UpgradeDataUnreadable }
+      - eval_time: 1h5m
+        alertname: UpgradeDataUnreadable
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host, configmap: upgrade-ledger }
+            exp_annotations:
+              summary: The upgrade exporter cannot read upgrade-ledger.
+      - { eval_time: 2h30m, alertname: UpgradeDataUnreadable }
+
+  - name: The exporter is gone. A restart says nothing.
+    interval: 1m
+    input_series:
+      - series: upgrade_source_readable{configmap="upgrade-ledger",pod="a"}
+        values: 1x20 stale
+      - series: upgrade_source_readable{configmap="upgrade-ledger",pod="b"}
+        values: _x25 1x10 stale
+    alert_rule_test:
+      - { eval_time: 35m, alertname: UpgradeExporterDown }
+      - { eval_time: 45m, alertname: UpgradeExporterDown }
+      - eval_time: 1h
+        alertname: UpgradeExporterDown
+        exp_alerts:
+          - exp_labels: { severity: warning, scope: host }
+            exp_annotations:
+              summary: The Updates page in Grafana has had no data for 15 minutes.

@@ -132,10 +132,13 @@ The selftest fails when a workflow's filter and the check map drift apart.
 - For upgrade-shepherd, upgrade-agent, audio-authoring, actions-runner and
   blender-authoring, a source merge reaches the cluster later. The cluster changes when
   Renovate auto-merges the digest pin. These are `delayed-cluster-change`.
-- The whisper pin follows a tag with no digest, so its source merge is an
+- An own image whose build re-pushes a tag that the cluster pulls with no digest is an
   `immediate-cluster-change`. The live step must not merge this class until its verify
-  step can observe the change. The pod only picks it up at its next start.
-- ComfyUI, dev-env v1 and the sha-tag builds have no cluster effect.
+  step can observe the change. The pod only picks it up at its next start. No image is in
+  this class today.
+- ComfyUI, whisper, dev-env v1 and the sha-tag builds have no cluster effect. The whisper
+  pin has no digest, but its build refuses an `IMAGE_TAG` that is already published, and
+  the pin moves only by a supervised PR after a GPU check.
 
 ## Order plan (preview)
 
@@ -2869,6 +2872,27 @@ regression claim still governs the autonomous handoff.
   A Deployment scaled to zero cannot be traced, so its alert blocks its namespace (fail
   closed).
 
+## Every repository: the fleet report (OP625)
+
+The lane covers this repository only. `scripts/upgrade-agent/fleet_report.py` shows the update
+state of every repository of the account: open bot PRs and their age, failing checks, the last
+merge, lockfile age, required checks, and the last deploy or build. It only reads and takes
+about 25 seconds.
+
+```bash
+python3 scripts/upgrade-agent/fleet_report.py            # summary and table
+python3 scripts/upgrade-agent/fleet_report.py --verbose  # every field, and why one is unreadable
+python3 scripts/upgrade-agent/fleet_report.py --json     # for a dashboard
+```
+
+- "unreadable" means that GitHub refused the read or gave no usable answer. It never means zero.
+- Run it with a token that can see the private repositories, such as the one in a dev-env
+  session. A private repository that the token cannot see is not in the list at all.
+- **The output names private repositories.** Keep it out of PRs, issues and workflow logs here.
+- No schedule yet, so run it by hand once a week. A schedule needs either the scheduled-work API
+  (`agent-run schedule`, which answered 404 on 2026-12-28) or a CronJob with a read-only token
+  for all repositories. The token of `haynes-ops-bot` covers this repository only.
+
 ## Tests
 
 ```bash
@@ -2916,7 +2940,8 @@ the two shared shell sources the selftests execute (`coordination-lib.sh`,
   `shepherd-stand-aside`, `shepherd-prefilter` (story 549), `stale-corpse`, `triage-claim`,
   `gate-morning` and `orphan-count` (story 554) (`scripts/upgrade-agent/*-selftest.sh`);
 - the delivery helper's offline suite:
-  `python3 -I -B scripts/upgrade-agent/test_deliver_reviewed_pr.py -v`.
+  `python3 -I -B scripts/upgrade-agent/test_deliver_reviewed_pr.py -v`;
+- the fleet report's offline suite (OP625): `scripts/upgrade-agent/test_fleet_report.py`.
 
 `Upgrade Agent Selftests - Success` passes when every job passed or was skipped. It is
 **not** a required check; branch protection is the owner's. The workflow's own entry in

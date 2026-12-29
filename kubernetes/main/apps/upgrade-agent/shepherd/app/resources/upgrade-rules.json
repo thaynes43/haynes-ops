@@ -813,13 +813,12 @@
       ],
       "build": ".github/workflows/wyoming-whisper-gpu-build.yml",
       "pin_follows": "tag-without-digest",
-      "pin_automerge": true,
-      "cluster_effect": "immediate",
+      "pin_automerge": false,
+      "cluster_effect": "none",
       "pins": [
         "kubernetes/main/apps/ai/wyoming-protocol/whisper/helmrelease.yaml"
       ],
-      "target": "kubernetes/main/apps/ai/wyoming-protocol",
-      "note": "the HelmRelease pins tag 3.8.1-3 with no digest and the main build re-pushes that tag, so the source merge changes what the cluster pulls at the next pod start."
+      "note": "the HelmRelease pins a tag with no digest, and the build refuses an IMAGE_TAG that is already published, so a source merge never changes what the cluster pulls. autoMerge.json5 sets automerge:false for whisper; the pin moves only by a supervised PR."
     },
     {
       "id": "comfyui",
@@ -992,6 +991,17 @@
       "needs": "agent",
       "reason": "a render check on the exact image; a restart is a cold model load",
       "source": "autoMerge.json5 comfyui carve-out"
+    },
+    {
+      "id": "whisper-gpu-check",
+      "match": {
+        "packages": [
+          "/thaynes43/wyoming-whisper-gpu$/"
+        ]
+      },
+      "needs": "agent",
+      "reason": "a real transcription with the exact image on the GPU; CI has no GPU",
+      "source": "autoMerge.json5 wyoming-whisper-gpu carve-out"
     },
     {
       "id": "comfyui-image-tag",

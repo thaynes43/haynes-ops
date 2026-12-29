@@ -245,6 +245,16 @@
       matchPackageNames: ['/thaynes43/comfyui$/'],
       automerge: false,
     },
+    // wyoming-whisper-gpu carve-out (2026-12-28, OP733) — our own image
+    // (scripts/wyoming-whisper-gpu), Home Assistant's speech to text on the A2000. CI has
+    // no GPU, so a green build does not show that Parakeet still loads on the card. The PR
+    // still opens; run one real transcription with the new image on the GPU, then merge.
+    {
+      description: 'wyoming-whisper-gpu image — manual/supervised merge only (needs a real transcription on the GPU first)',
+      matchDatasources: ['docker'],
+      matchPackageNames: ['/thaynes43/wyoming-whisper-gpu$/'],
+      automerge: false,
+    },
     // LazyLibrarian carve-out (2026-10-06) — the image runs with seven patched
     // upstream files mounted over it (apps/downloads/lazylibrarian/app/patches/),
     // each a copy of THIS tag's file plus marked fixes. A bump must re-derive them

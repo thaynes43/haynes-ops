@@ -154,7 +154,7 @@ happened during the wedge.
   Rule: `kubernetes/main/apps/observability/loki/app/lokirule.yaml`. When it fires, confirm
   with `check.sh`.
 
-**Kernel signature at boot** (`talosctl dmesg`, and in Loki as
+**Kernel signature at boot** (`talosctl dmesg | grep -E 'i915|ioremap'`, and in Loki as
 `{talos_service="kernel", node="talosw03"}`):
 
 ```

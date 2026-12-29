@@ -1,0 +1,63 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+# Says when the Grafana page "Updates" cannot be trusted (OP594).
+#
+# All three are warnings: they show in Alertmanager and Grafana, not on the phone. A night
+# run that fails or does not start pages by itself (UpgradeNightTickFailed and
+# UpgradeNightTickMissing). scope=host keeps the alert-responder out.
+#
+# Tests: scripts/tests/upgrade-exporter/run.py
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: upgrade-exporter
+  namespace: observability
+spec:
+  groups:
+    - name: upgrade-exporter
+      rules:
+        - alert: UpgradeExporterDown
+          annotations:
+            summary: The Updates page in Grafana has had no data for 15 minutes.
+            description: >-
+              Prometheus gets nothing from the upgrade exporter, so nobody sees which
+              updates wait or failed. The updates themselves go on. Check
+              `kubectl get pods -n observability -l app.kubernetes.io/name=upgrade-exporter`
+              and its logs.
+          expr: absent(upgrade_source_readable)
+          for: 15m
+          labels:
+            severity: warning
+            scope: host
+        - alert: UpgradeDataUnreadable
+          annotations:
+            summary: The upgrade exporter cannot read {{ $labels.configmap }}.
+            description: >-
+              For 30 minutes the ConfigMap {{ $labels.configmap }} in namespace upgrade-agent
+              has been missing, refused, or in a format the exporter does not know. The
+              Updates page leaves out the numbers that need it. The exporter's log names the
+              reason: `kubectl logs -n observability deploy/upgrade-exporter`.
+          expr: min by (configmap) (upgrade_source_readable) == 0
+          for: 30m
+          labels:
+            severity: warning
+            scope: host
+        # The lane runs every 15 minutes from 01:00 to 05:45 New York time. From the last
+        # run of one night to the first of the next is 19 h 15 min (19.2 h at most in the 30
+        # days to 2026-12-28), so by day this data is always hours old. From last run to last
+        # run is 24 h, plus 10 minutes for a run to finish. Over 25 hours means that a whole
+        # night brought nothing.
+        - alert: UpgradeDataStale
+          annotations:
+            summary: The Updates page in Grafana shows data that is over 25 hours old.
+            description: >-
+              The night lane last brought {{ $labels.configmap }} up to date
+              {{ $value | humanizeDuration }} ago, so a whole night is missing. Check that the
+              CronJob upgrade-shepherd-upgrade-night in namespace upgrade-agent is not
+              suspended, then the log of its last Job. For upgrade-ledger, look there for
+              "HISTORY NOT WRITTEN".
+          expr: time() - max by (configmap) (upgrade_source_data_timestamp_seconds) > 25 * 3600
+          for: 15m
+          labels:
+            severity: warning
+            scope: host
