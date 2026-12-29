@@ -234,8 +234,8 @@ spec:
               limits:
                 memory: 128Mi
       worker:
-        # OP1584: off during the upgrade. A follow-up sets it to 1 when 18 is accepted.
-        replicas: 0
+        # OP1584: on again since the first checks of 18.
+        replicas: 1
         strategy: Recreate
         annotations:
           reloader.stakater.com/auto: 'true'
