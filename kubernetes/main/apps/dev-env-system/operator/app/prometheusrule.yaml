@@ -33,9 +33,9 @@
 # DevEnvClaudeSessionStandingRejection and DevEnvClaudeSessionSubagentsStillStopped
 # (dev-env DESIGN-069 section 5.5 part D; OP1492): a session's login still refused 3 minutes
 # after the first refusal, and subagents still stopped 30 minutes after the newer login. The
-# longest routine change seen so far took about 100 seconds. The session reports its recovery
+# longest routine change seen so far took 100 to 110 seconds. The session reports its recovery
 # up to about 65 seconds late (a 5-second poll and a 60-second heartbeat), so such a change
-# can read as about 165 seconds: it should not fire the first, but the margin is only about
+# can read as 165 to 170 seconds: it should not fire the first, but the margin is only 10 to
 # 15 seconds. It fires the second if it stopped a subagent that nobody resumed. The keeper's
 # own page for a login that needs Tom is separate and unchanged. Both read the operator's
 # gauges, which end when the session ends or its observation is 5 minutes old. Without an

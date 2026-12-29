@@ -66,6 +66,7 @@ ALERT=${inodes} mutate_with "HOME inodes without keep_firing_for" \
 mutate "standing rejection >= 180 -> > 180" DevEnvClaudeSessionStandingRejection ">= 180" "> 180"
 mutate "standing rejection max by session -> no aggregation" DevEnvClaudeSessionStandingRejection "max by \(session\) " ""
 mutate "stopped subagents >= 1800 -> >= 1700" DevEnvClaudeSessionSubagentsStillStopped ">= 1800" ">= 1700"
+mutate "stopped subagents max by session -> sum by session" DevEnvClaudeSessionSubagentsStillStopped "max by" "sum by"
 cp "${tmp}/rules-good.yaml" "${tmp}/rules-noann.yaml"
 run tests.yaml claude-login.yaml
 echo "restored rules pass"

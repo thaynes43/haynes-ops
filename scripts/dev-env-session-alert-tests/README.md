@@ -29,13 +29,14 @@ then `promtool test rules` on `claude-login.yaml` and on two files that `fixture
   check also pins the percentage the warning would show;
 - three groups on the real rules that pin the rendered summary and description.
 
-With `--mutations` it also breaks each warning on purpose, 21 ways: thresholds moved,
+With `--mutations` it also breaks each warning on purpose, 22 ways: thresholds moved,
 `<` to `<=`, the 5 minute peak cut to 30 seconds, a 1 minute wait on the memory rule, `max by (pod, uid)` dropped from the
 limit side or changed to `min by` there and to `sum by` on the working-set side, the
 limit selector without `container`, `namespace` or `resource`, the join without `uid`,
 the `home-` claim filters widened, `min by` changed to `max by` or `sum by`, and
 `keep_firing_for` removed from the inodes rule; and for the login warnings `>= 180` to
-`> 180`, `max by (session)` dropped, and `>= 1800` to `>= 1700`. It requires the matrix to fail each
+`> 180` and its `max by (session)` dropped, and `>= 1800` to `>= 1700` and its `max by`
+changed to `sum by`. It requires the matrix to fail each
 time, names the groups that caught it, and finally reruns the restored rules. Not
 caught: a peak window moved from 5m to 7m; the outer `max by (session)` changed to
 `sum by`, which differs only if two uids of one pod name have a limit at once (live,
@@ -78,13 +79,12 @@ and 11%) gives one alert, on the lower value; two sessions give two alerts.
 
 Claude login (`claude-login.yaml`): a refusal fires at 180 seconds and not at 179; a
 stopped subagent fires at 1800 seconds and not at 1799; two operator replicas give one
-alert, with only the session and severity labels; both end when the series ends.
+alert for each rule, on the higher reading, with only the session and severity labels; both end when the series ends.
 
 ## What the tests cannot show
 
 No operator that emits the two Claude login gauges was live on 2026-12-29, so their
 fixtures follow the operator's source, not live series.
-
 
 A kill between two 15s cAdvisor samples, or before the next rule evaluation (every
 30s), comes before the warning. After a Prometheus restart the warning can come back for
