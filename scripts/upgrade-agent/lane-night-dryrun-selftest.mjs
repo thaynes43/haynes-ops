@@ -1582,8 +1582,8 @@ process.exit(0);
     }
     // the edges of the window on the right night; the clock can pass an edge while the tick runs
     const fresh = at => ({ ...pilotWorld(), pilotGatus: health(healthRow('1', 30 - (T(at) - T(NOW)) / 1000)), pilotMergedAt: at });
-    for (const [name, at, then, re] of [['00:59', '2026-11-02T05:59:00Z', null, /outside the merge window/], ['01:30', '2026-11-02T06:30:00Z', null, null], ['04:45', '2026-11-02T09:45:00Z', null, null], ['04:46', '2026-11-02T09:46:00Z', null, /outside the merge window/],
-      ['01:29, ending 01:31', '2026-11-02T06:29:50Z', '2026-11-02T06:31:00Z', /outside the merge window/], ['04:45, ending 04:46', '2026-11-02T09:45:50Z', '2026-11-02T09:46:10Z', /merge window is closed at the merge call/]]) {
+    for (const [name, at, then, re] of [['00:59', '2026-11-02T05:59:00Z', null, /outside the merge window/], ['01:30', '2026-11-02T06:30:00Z', null, null], ['03:45', '2026-11-02T08:45:00Z', null, null], ['03:46', '2026-11-02T08:46:00Z', null, /^the pilot merges until 03:45 only.*now 03:46/], ['04:45', '2026-11-02T09:45:00Z', null, /^the pilot merges until 03:45 only.*now 04:45/], ['04:46', '2026-11-02T09:46:00Z', null, /outside the merge window/],
+      ['01:29, ending 01:31', '2026-11-02T06:29:50Z', '2026-11-02T06:31:00Z', /outside the merge window/], ['03:45, ending 03:46', '2026-11-02T08:45:50Z', '2026-11-02T08:46:10Z', /the pilot merges until 03:45 only.*now 03:46/]]) {
       const w = fresh(at);
       if (T(at) < T('2026-11-02T06:40:00Z')) for (const c of w.prs[PILOT_PR].statusCheckRollup) c.startedAt = c.completedAt = '2026-11-02T05:50:00Z';
       const r = await tick(w, { ...ON, FAKE_NOW: at, ...(then ? { FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', then]) } : {}) });
@@ -1595,16 +1595,16 @@ process.exit(0);
     const SHARED = 'kubernetes/shared/components/common/repos/app-template/ocirepository.yaml', ELSEWHERE = 'kubernetes/main/apps/x/app4001/app/helmrelease.yaml';
     const OLD = 'ed'.repeat(20), NEW = 'de'.repeat(20), OLD_ID = 'renovate-pr:' + 'ab'.repeat(12), VERIFY_JS = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs';
     const commit = (sha, parent, file) => ({ sha, parents: [{ sha: parent }], commit: { message: 'chore: update (#4002)', author: { date: '2026-11-02T06:55:00Z' }, committer: { date: '2026-11-02T06:55:00Z' } }, files: [{ filename: file, status: 'modified' }] });
-    const earlier = (w, file) => {
+    const earlier = (w, file, actor = { kind: 'renovate', login: 'renovate[bot]' }) => {
       w.historySeed.items[OLD_ID] = { name: 'ghcr.io/example/app4001', from: '1.0.0', to: '1.1.0', type: 'minor', pr: 4001 };
-      w.historySeed.events.push(History.makeEvent({ item_id: OLD_ID, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T06:50:00.000Z', actor: { kind: 'renovate', login: 'renovate[bot]' }, recorded_by: 'lane', attempt: 1,
+      w.historySeed.events.push(History.makeEvent({ item_id: OLD_ID, type: 'merged', from: null, to: 'merged_unverified', at: '2026-11-02T06:50:00.000Z', actor, recorded_by: 'lane', attempt: 1,
         carrier: { repo: M.REPO, pr: 4001 }, evidence: { merge_commit: OLD } }));
       w.commitFiles[OLD] = commit(OLD, K8S0.sha, file);
       w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
       return w;
     };
     const known = await tick(earlier(pilotWorld(), SHARED), ON);
-    ok(held(known, /an earlier merge reaches the pinned target.*#4001/), 'OP556: no pilot while an earlier merge that reaches its target has no final verdict', why(known));
+    ok(held(known, /#4001 reaches the pinned target and has no final verdict yet \(not-yet\)/), 'OP556: no pilot while an earlier merge that reaches its target has no final verdict', why(known));
     const other = await tick(earlier(pilotWorld(), ELSEWHERE), ON);
     ok(other.merges.length === 1, 'OP556: an open merge that does not reach the target does not hold the pilot', why(other));
     const verdictWorld = (file, final) => {
@@ -1622,7 +1622,7 @@ process.exit(0);
     };
     // Flux has applied main (the settle gate is content), and the history does not know the merge yet
     const recent = await tick(recentWorld('renovate[bot]', SHARED), ON);
-    ok(held(recent, /an earlier merge reaches the pinned target.*#4002/), 'OP556: a Renovate merge on main since the last history write holds the pilot too', why(recent));
+    ok(held(recent, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a Renovate merge on main since the last history write holds the pilot too', why(recent));
     const person = await tick(recentWorld('someone', SHARED), ON);
     ok(person.merges.length === 1, 'OP556: another author\'s change is the settle gate\'s matter: the verifier does not hold it against the pilot either', why(person));
     const blind = recentWorld('renovate[bot]', ELSEWHERE); blind.compares[OLD] = 'FAIL';
@@ -1639,7 +1639,7 @@ process.exit(0);
     };
     const renovates = c => ({ ...c, author: { login: 'renovate[bot]' } });
     const lagging = await tick(indexLag([renovates(commit(NEW, BASE, SHARED)), renovates(commit(OLD, NEW, ELSEWHERE))]), ON);
-    ok(held(lagging, /an earlier merge reaches the pinned target.*#4002/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
+    ok(held(lagging, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
     const allHeld = await tick(indexLag([renovates(commit(OLD, BASE, SHARED))]), ON);
     ok(allHeld.merges.length === 1, 'OP556: a merge the history holds counts once, with its verdict', why(allHeld));
     // a busy day by people and agents: their commits are listed, not read, and cost no night
@@ -1648,12 +1648,12 @@ process.exit(0);
     const busy = await tick(busyWorld, ON);
     ok(busy.merges.length === 1 && !busy.calls.some(c => c.argv.some(a => a.endsWith(`/commits/${others[0].sha}`))), 'OP556: 70 commits by others since the last recorded merge neither hold the pilot nor get read', why(busy));
     const raced = await tick(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), ON);
-    ok(raced.merges.length === 0 && refsOf(raced).some(b => /an earlier merge reaches the pinned target.*#4002/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
+    ok(raced.merges.length === 0 && refsOf(raced).some(b => /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
 
     // the dry-run shadow says it too, reads main once, and the tick writes to GitHub what it wrote before
     const shadowOf = async w => { const r = await tick(w, { GH_TOKEN_PERMISSIONS_FILE: pilotToken }); return { r, s: r.summary.pilot_shadow?.find(x => x.pr === PILOT_PR) || {}, gh: JSON.stringify(r.ghWrites.map(c => [c.argv, c.stdin])) }; };
     const seen = await shadowOf(earlier(pilotWorld(), SHARED)), clear = await shadowOf(earlier(pilotWorld(), ELSEWHERE));
-    ok(seen.s.qualifies === false && /^an earlier merge reaches the pinned target.*#4001/.test(seen.s.first_blocker) && seen.r.summary.would_merge === null && clear.s.qualifies === true && clear.r.summary.would_merge?.pr === PILOT_PR && seen.gh === clear.gh && seen.r.merges.length + clear.r.merges.length === 0,
+    ok(seen.s.qualifies === false && /^#4001 reaches the pinned target and has no final verdict yet \(not-yet\)$/.test(seen.s.first_blocker) && seen.r.summary.would_merge === null && clear.s.qualifies === true && clear.r.summary.would_merge?.pr === PILOT_PR && seen.gh === clear.gh && seen.r.merges.length + clear.r.merges.length === 0,
       'OP556: the pilot shadow names the open merge, and nothing else in the dry run changes', JSON.stringify([seen.s, clear.s, seen.gh, clear.gh]));
 
     // a merge already made: the night is over, the setting names another night or none, and the
@@ -1700,6 +1700,109 @@ process.exit(0);
       const bad = await nights(await tick(pilotWorld(), ON), value, true);
       ok(/failed.*revert begun$/.test(bad), `OP556: with the night ${name}, a failed merge is still recorded and its revert begins`, bad);
     }
+
+    // a failed merge that the lane did not make (2026-12-30: app-template, merged by a session) is
+    // a practice verdict. The lane owes nothing for it, even when the verdict names it as the
+    // cause: no revert, no claim, and the pilot goes on. If the pilot fails too, only it is reverted
+    const HAND = { kind: 'hand', login: 'haynes-dev-bot[bot]' };
+    const besideFailed = (w, attributed) => { // a Kustomization of #4001's target stays in Flux's retry loop
+      const items = kind => w.k8s[`${kind}.toolkit.fluxcd.io`].items, rev = items('gitrepositories.source')[0].status.artifact.revision;
+      items('kustomizations.kustomize').find(k => k.metadata.name === 'dev-env-h7-metadata-audit').status = { lastAppliedRevision: `main@sha1:${'7'.repeat(40)}`, lastAttemptedRevision: rev,
+        conditions: [{ type: 'Reconciling', status: 'True', reason: 'ProgressingWithRetry' }, { type: 'Ready', status: 'False', reason: 'HealthCheckFailed' }] };
+      w.mainNewest = { [VERIFY_JS]: [{ sha: '6'.repeat(40), at: '2026-11-02T05:00:00Z' }] };
+      // main since #4001: another change to the same chart when the cause is unclear, then Flux's source
+      const since = [...(attributed ? [] : [[NEW, SHARED]]), [K8S0.sha, ELSEWHERE], ...(rev.endsWith(LANDED) ? [[LANDED, PILOT_PATH]] : [])].map(([sha, file], i, all) => ({ ...commit(sha, i ? all[i - 1][0] : OLD, file), author: { login: 'someone' } }));
+      for (const c of [commit(OLD, '8'.repeat(40), SHARED), ...since]) w.commitFiles[c.sha] ??= c;
+      w.compares = { [OLD]: { status: 'ahead', ahead_by: since.length, behind_by: 0, total_commits: since.length, commits: since } };
+      return w;
+    };
+    const foreignNight = async (attributed, crash) => {
+      const runs = []; let last = null, verify = null;
+      for (const minutes of [-15, 0, 15, 30]) {
+        const at = new Date(T(NOW) + minutes * 60e3).toISOString(), w = besideFailed(minutes > 0 ? landed(minutes, crash).w : earlier(fresh(at), SHARED, HAND), attributed);
+        if (last) { w.lock = last.lock; w.historySeed = docNow(); }
+        if (verify) w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data.verify = verify;
+        last = await tick(w, { ...ON, FAKE_NOW: at });
+        verify = verifyOf(last) ?? verify;
+        const rec = Object.values(JSON.parse(verify).items).find(x => x.pr === 4001), item = History.replay(docNow()).items.get(OLD_ID).item;
+        runs.push({ merges: last.merges.map(c => c.argv[2]).join(), verdict: `${rec.verdict}${rec.final ? ' final' : ''}`, cause: rec.attribution ?? null, practice: rec.practice, item: item.state, anchor: item.rollback ?? null,
+          events: docNow().events.filter(e => e.item_id === OLD_ID).map(e => e.type).join(), claims: (last.summary.claims || []).filter(c => c.pr === 4001).map(c => `${c.live}/${c.wrote}`).join(),
+          pilot: stateNow(), revert: last.summary.revert ? `${last.summary.revert.pr} ${last.summary.revert.outcome}` : null, owed: (last.summary.owed_work?.outstanding || []).map(o => o.pr).join(),
+          written: last.ghWrites.map(c => `${c.argv[3]} ${/\/(git|pulls)\b/.test(c.argv[3]) ? c.stdin : ''}`).filter(x => /4001|\/git\/|\/pulls\b/.test(x)).map(x => x.slice(0, 120)) });
+      }
+      return runs;
+    };
+    for (const attributed of [false, true]) for (const crash of [false, true]) {
+      const runs = await foreignNight(attributed, crash), [first, second, third, fourth] = runs, cause = attributed ? 'own-regression' : 'cannot-tell-which-change';
+      const name = `OP556: a failed merge by someone else (${cause}), the pilot ${crash ? 'fails' : 'is good'}`, seen = JSON.stringify(runs);
+      ok(!/ final/.test(first.verdict) && first.merges === '' && second.verdict === 'failed final' && second.cause === cause && second.practice === true && second.merges === String(PILOT_PR) && second.revert === null && second.claims === 'false/false',
+        `${name}: it holds the pilot until its verdict is final, and the pilot merges in that run`, seen);
+      ok(runs.every(r => r.item === 'merged_unverified' && r.anchor === null && r.events === 'merged' && !/4001/.test(`${r.revert} ${r.owed}`) && !r.written.some(x => /4001/.test(x))), `${name}: the lane owes and writes nothing for it`, seen);
+      ok(crash ? third.pilot === 'failed' && third.revert === `${PILOT_PR} revert owed, recording the failed verification first` && fourth.owed === String(PILOT_PR) && fourth.revert.startsWith(`${PILOT_PR} `) && !/multiple/.test(fourth.revert) && fourth.written.some(x => /\/git\/trees /.test(x))
+        : fourth.pilot === 'done' && runs.every(r => r.revert === null && r.written.length === 0), `${name}: ${crash ? 'only the pilot is reverted' : 'no revert at all'}`, seen);
+    }
+
+    // a late failure. The pilot's earlier end is asked again right before the call, after the
+    // slot is reserved (the history write); the general window keeps its own end
+    const passing = async (at, then) => { const r = await tick(fresh(at), { ...ON, FAKE_NOW: at, FAKE_NOW_THEN: JSON.stringify(['upgrade-night-history', then]) }); return { r, slot: docNow().meta.pilot?.state ?? null }; };
+    const tooLate = await passing('2026-11-02T08:45:50Z', '2026-11-02T08:46:05Z'), inTime = await passing('2026-11-02T08:44:50Z', '2026-11-02T08:45:05Z');
+    ok(tooLate.r.merges.length === 0 && tooLate.slot === 'no-merge' && /passed its time bound at the merge call/.test(why(tooLate.r)) && inTime.r.merges.length === 1 && inTime.slot === 'merged',
+      'OP556: a run that passes 03:45 after it reserved the slot does not merge', `${tooLate.slot} ${why(tooLate.r)} / ${inTime.slot} ${why(inTime.r)}`);
+    const general = t => ({ open: t <= T('2026-11-02T09:45:59Z'), local: new Date(t - 5 * 3600e3).toISOString().slice(11, 16) }), pw = M.pilotWindow(general);
+    ok(M.PILOT_LAST_MERGE_LOCAL === '03:45' && pw(T('2026-11-02T08:45:59Z')).open && !pw(T('2026-11-02T08:46:00Z')).open && general(T('2026-11-02T08:46:00Z')).open && !pw(T('2026-11-02T10:00:00Z')).open && !pw(T('2026-11-02T10:00:00Z')).why && !M.pilotWindow(() => ({ open: true }))(0).open,
+      'OP556: the pilot\'s end is 03:45, inside the general window, and an unknown time is closed');
+    // a slow run gives way before it reserves the night's one slot, and the next run still merges
+    const slowRun = async s => { const r = await tick(pilotWorld(), { ...ON, FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', new Date(T(NOW) + s * 1000).toISOString()]) }); return { r, slot: docNow().meta.pilot ?? null }; };
+    const slow = await slowRun(121), justInTime = await slowRun(120);
+    ok(slow.r.status === 0 && slow.r.merges.length === 0 && slow.slot === null && slow.r.lock?.data?.holder === '' && /too slow: 59s of its time budget are left, under the 60s/.test(why(slow.r)) && justInTime.r.merges.length === 1,
+      'OP556: a run with under 60 s of its budget left reserves nothing; with 60 s it merges', `${JSON.stringify(slow.slot)} ${why(slow.r)} / ${why(justInTime.r)}`);
+
+    // the 3-hour limit of a revert (night.claim.max_work_seconds, from the recorded failure),
+    // and what the morning message says about a failure that stays in place
+    const stateData = (r, key) => { let v = null; for (const c of r.writes) { try { v = JSON.parse(c.stdin).data?.[key] ?? v; } catch {} } return v; };
+    const laneState = w => w.k8s.configmaps.items.find(c => c.metadata.name === 'upgrade-lane-state').data;
+    const failNight = async () => { // merged at 02:00, the crash loop recorded at 02:15
+      const first = await tick(pilotWorld(), ON), { w, at } = landed(15, true);
+      w.lock = first.lock; w.historySeed = docNow();
+      const r = await tick(w, { ...ON, FAKE_NOW: at });
+      return { r, doc: docNow(), lock: r.lock, verify: verifyOf(r), morning: stateData(r, 'morning') };
+    };
+    const after = async (base, minutes, mut = () => {}) => {
+      const { w, at } = landed(minutes, true);
+      w.lock = base.lock; w.historySeed = structuredClone(base.doc);
+      Object.assign(laneState(w), { verify: base.verify, morning: base.morning });
+      mut(w);
+      const r = await tick(w, { ...ON, FAKE_NOW: at });
+      return { r, state: stateNow(), text: JSON.parse(stateData(r, 'morning')).text, begun: r.ghWrites.some(c => /git\/trees$/.test(c.argv[3])), revert: r.summary.revert, last: docNow().events.at(-1) };
+    };
+    const failedNight = await failNight(), LIMIT = 15 + rules.night.claim.max_work_seconds / 60;
+    ok([...History.replay(failedNight.doc).items.values()].find(s => s.item.rollback)?.item.state === 'failed' && /need you/.test(JSON.parse(failedNight.morning).text), 'OP556: the failure is recorded 15 minutes after the merge', JSON.parse(failedNight.morning).text);
+    ok(/ 1 failed verification, 1 need you/.test(JSON.parse(failedNight.morning).text) && JSON.parse(failedNight.morning).text.includes(`NEED YOU:\n- #${PILOT_PR} `) && /: failed, NOT taken back yet\n/.test(JSON.parse(failedNight.morning).text),
+      'OP556: a failure that is still in place when a run ends needs the reader, by name', JSON.parse(failedNight.morning).text);
+    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT);
+    ok(before.begun && before.state !== 'escalated', 'OP556: one second before the 3 hours are over the revert still begins', `${before.state} ${JSON.stringify(before.revert)}`);
+    ok(!over.begun && over.r.merges.length === 0 && over.state === 'escalated' && over.last.type === 'escalated' && over.last.class === 'revert-time-box' && over.revert.outcome === 'night stopped: revert needs a person',
+      'OP556: 3 hours after the recorded failure the lane gives the revert up and says so', `${over.state} ${JSON.stringify(over.revert)}`);
+    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+
+    // a night on which the pilot does not merge: one line in the morning message with the last
+    // reason from the pilot's time, although the later runs say "outside the merge window"
+    const runAt = async (w, at, { morning = null, doc = null, ...env } = {}) => {
+      if (doc) w.historySeed = structuredClone(doc);
+      if (morning) laneState(w).morning = morning;
+      const r = await tick(w, { ...ON, FAKE_NOW: at, ...env }), text = JSON.parse(stateData(r, 'morning')).text;
+      return { r, morning: stateData(r, 'morning'), text, line: text.split('\n').filter(l => l.startsWith(`Pilot #${PILOT_PR} `)).join('|'), doc: docNow() };
+    };
+    const FIVE = '2026-11-02T10:45:00Z', REAL = /: not merged; #400[12] reaches the pinned target and has no final verdict yet \(not(-yet| judged)\)$/;
+    const blockedRun = await runAt(earlier(fresh(NOW), SHARED), NOW), lastRun = await runAt(earlier(fresh(FIVE), SHARED), FIVE, { morning: blockedRun.morning });
+    ok(REAL.test(blockedRun.line) && lastRun.line === blockedRun.line && /outside the merge window/.test(lastRun.r.summary.why_none), 'OP556: the 05:45 run keeps the reason from the pilot\'s time', `${lastRun.line} / ${lastRun.r.summary.why_none}`);
+    const EDGE = '2026-11-02T08:45:50Z', lateRun = await runAt(fresh(EDGE), EDGE, { morning: blockedRun.morning, FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) }), onlyLate = await runAt(fresh(EDGE), EDGE, { FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) });
+    ok(lateRun.line === blockedRun.line && /not merged; the pilot merges until 03:45 only/.test(onlyLate.line), 'OP556: a run that only came too late is the reason when there is no other', `${lateRun.line} / ${onlyLate.line}`);
+    // the slot was used and the merge not made: the runs after it say only that the slot is used
+    const spent = await runAt(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), NOW), LATER = '2026-11-02T07:15:00Z', afterSpent = await runAt(fresh(LATER), LATER, { morning: spent.morning, doc: spent.doc });
+    ok(spent.doc.meta.pilot?.state === 'no-merge' && REAL.test(spent.line) && afterSpent.line === spent.line && afterSpent.r.merges.length === 0 && !/reaches the pinned target/.test(afterSpent.r.summary.why_none), 'OP556: once the slot is used, the reason stays that of the run that used it', `${spent.line} / ${afterSpent.line} / ${afterSpent.r.summary.why_none}`);
+    const otherNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-03' }), dryNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_MODE: 'dryrun' });
+    ok([otherNight, dryNight].every(x => x.line === '' && !('pilot_night' in JSON.parse(x.morning).facts)) && !/^Pilot /m.test(JSON.parse(failedNight.morning).text), 'OP556: no such line on another night, in dry run, or when the pilot merged', [otherNight.text, dryNight.text].join(' / '));
     // the reply to the merge call was lost: the slot is reserved and the lock says merging or unknown
     const lostReply = await tick({ ...pilotWorld(), mergeKilled: true }, ON);
     ok(docNow().meta.pilot?.state === 'reserved' && lostReply.lock?.data?.phase === 'merge-unknown', 'OP556: the lost reply leaves a reserved slot', JSON.stringify(docNow().meta.pilot));

@@ -130,6 +130,18 @@ export function pilotNightRefusal(night, at, tz) {
   const today = tz ? nightOf(at, tz) : 'an unknown date';
   return today === night ? null : `the pin is for the night of ${night} only, and this is ${today}`;
 }
+// The last minute, in night.timezone, in which the lane may merge the pilot (OP556). It is an
+// hour before the general window ends, because a failed merge needs more runs of the same
+// night: about two until the failure is recorded, one to open the revert and one to merge it.
+// After the last run (05:45) the next one is at 01:00, past night.claim.max_work_seconds.
+export const PILOT_LAST_MERGE_LOCAL = '03:45';
+// windowOpen (ms => { open, local }) with that earlier end. `why` names it when it is the
+// reason; outside the general window the answer is the general one.
+export const pilotWindow = windowOpen => at => {
+  const w = windowOpen(at);
+  return w.open && !(w.local <= PILOT_LAST_MERGE_LOCAL)
+    ? { ...w, open: false, why: `the pilot merges until ${PILOT_LAST_MERGE_LOCAL} only, so that a failure can still be taken back that night (now ${w.local})` } : w;
+};
 
 // ── the token: the permission JSON the mint-token init container sent to GitHub ─────
 // GitHub mints exactly the permissions requested or refuses the mint, so this file names
@@ -1635,7 +1647,8 @@ export function writePrRecords({ items, cfg, run, env, live, write = ghWrite, st
 // ── the lane's merge step (one per tick) ─────────────────────────────────────────────
 // subject = { pr, head, class, chosen } | null. chosen = false: the tick chose no PR and
 // this is the nearest lane-A candidate, exercised in dry-run only.
-// windowOpen(ms) = { open, local } for the merge window; tickStartedAt = when the tick
+// windowOpen(ms) = { open, local, why? } for the merge window (for the pilot: pilotWindow);
+// tickStartedAt = when the tick
 // began (its gates are that old). Live mode re-checks both, and the pause, just before
 // the merge call. rereadPause = the wait between mergeability reads (default sleepSync); the
 // re-reads sit in evaluate(), among the fact reads, so the freshness checks measure them.
@@ -1703,7 +1716,7 @@ export function laneMergeStep({ mode, subject, rules, run, env, clock, liveClass
     if (!held.rv) v.lane_refusals.push('the change lock was written but its resourceVersion is unknown; not merging on it');
     else if (left < cfg.min_lease_left_seconds * 1000) v.lane_refusals.push(`the change lock has ${Math.round(left / 1000)}s of lease left, under ${cfg.min_lease_left_seconds}s; not merging on a lease that may lapse`);
     const win = typeof windowOpen === 'function' ? windowOpen(t) : null;
-    if (!win || win.open !== true) v.lane_refusals.push(win ? `the merge window is closed at the merge call (now ${win.local})` : 'unreadable: whether the merge window is open at the merge call');
+    if (!win || win.open !== true) v.lane_refusals.push(win ? win.why ?? `the merge window is closed at the merge call (now ${win.local})` : 'unreadable: whether the merge window is open at the merge call');
     const age = t - tickStartedAt;
     if (!Number.isFinite(age) || age < 0 || age > cfg.max_gate_age_seconds * 1000) v.lane_refusals.push(Number.isFinite(age) ? `the tick's gates are ${Math.round(age / 1000)}s old at the merge call, over ${cfg.max_gate_age_seconds}s` : 'unreadable: when the tick began');
     const p1 = owedPauseRefusal(readPause(rules, run), 'just before the merge call', owed);
