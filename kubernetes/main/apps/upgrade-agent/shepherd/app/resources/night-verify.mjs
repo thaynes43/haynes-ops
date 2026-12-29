@@ -896,7 +896,11 @@ export function openMergesRefusal({ doc, memory, scope, rules, recent }) {
     .map(c => ({ sha: c.merge_commit, pr: c.pr, at: c.merged_at, verdict: mem.items?.[memoryKey(c)]?.verdict ?? null, files: mem.items?.[memoryKey(c)]?.files ?? null }));
   const fresh = recent.commits.map(c => ({ sha: c.sha, pr: c.pr, at: c.at, verdict: null, files: c.files }));
   const r = otherFor({ merge_commit: 'none' }, { complete: true, base: 'none', head: null, commits: [] }, scope, rules, null, [...known, ...fresh]);
-  if (r.changes.length) return `an earlier merge reaches the pinned target, so a failure could not be pinned on this update: ${r.changes.map(c => c.subject).join('; ')}`;
+  // short, with the numbers first: the morning line shows its first 90 characters
+  if (r.changes.length) {
+    const verdictOf = new Map([...known, ...fresh].map(c => [c.sha, c.verdict])), one = r.changes.length === 1;
+    return `${r.changes.map(c => c.pr ? `#${c.pr}` : short(c.sha)).join(', ')} ${one ? 'reaches' : 'reach'} the pinned target and ${one ? 'has' : 'have'} no final verdict yet (${uniq(r.changes.map(c => verdictOf.get(c.sha) ?? 'not judged')).join(', ')})`;
+  }
   return r.complete ? null : r.why;
 }
 

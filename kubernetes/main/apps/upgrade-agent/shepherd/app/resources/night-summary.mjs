@@ -185,11 +185,11 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
         if (!x) facts.reverted.push(x = { ...base, item: ev.item_id, recovered: null, reason: null });
         if (ev.type === 'revert-merged') x.reverted_at = ev.at;
         if (ev.type === 'recovery-verified') x.recovered = true;
-        if (ev.type === 'recovery-failed') { x.recovered = false; x.reason = clean(ev.reason, R); }
+        if (ev.type === 'recovery-failed') { x.recovered = false; x.reason = clean(ev.reason, R); if (ev.class === NOT_PROVED) x.not_proved = true; }
         x.at = ev.at;
       }
       // OP556: a failed merge of the lane that it gave up on, unless a person has settled it since
-      if (['escalated', 'recovery-failed'].includes(ev.type)) stuck.set(ev.item_id, { ...base, class: ev.type === 'recovery-failed' ? ev.type : ev.class || null, drill: ev.drill === true });
+      if (['escalated', 'recovery-failed'].includes(ev.type)) stuck.set(ev.item_id, { ...base, class: ev.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev.class || null, drill: ev.drill === true });
       else if (ev.type === 'resolved') stuck.delete(ev.item_id);
     }
     // and one it has not taken back when this run ends; after the last run that is the morning
@@ -314,6 +314,9 @@ const NOT_REVERTED = {
   'revert-pr-closed': ': its revert PR was closed',
   'revert-write-denied': ': GitHub refused the revert',
 };
+// It was taken back, and the target is not well, or was never read as well.
+const NOT_PROVED = 'recovery-not-proved';
+const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed' };
 
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));
@@ -334,7 +337,7 @@ function waitGroups(waits, records, cfg) {
   };
   // A failed merge that the lane left for a person comes first (OP556).
   for (const x of waits.given_up ?? []) {
-    add(itemFor(x), 'action', x.class === 'recovery-failed' ? 'taken back, but still not healthy' : `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}`);
+    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}`);
   }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {
@@ -437,7 +440,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   group('FAILED:', failures);
   const firstRevertRow = lines.length + 1;
   group('REVERTED:', facts.reverted.map(x => {
-    const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? ['not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
+    const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? [x.not_proved ? 'recovery not confirmed' : 'not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
   }));
   group('PR CHECKS:', waits.ci);

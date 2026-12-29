@@ -1604,7 +1604,7 @@ process.exit(0);
       return w;
     };
     const known = await tick(earlier(pilotWorld(), SHARED), ON);
-    ok(held(known, /an earlier merge reaches the pinned target.*#4001/), 'OP556: no pilot while an earlier merge that reaches its target has no final verdict', why(known));
+    ok(held(known, /#4001 reaches the pinned target and has no final verdict yet \(not-yet\)/), 'OP556: no pilot while an earlier merge that reaches its target has no final verdict', why(known));
     const other = await tick(earlier(pilotWorld(), ELSEWHERE), ON);
     ok(other.merges.length === 1, 'OP556: an open merge that does not reach the target does not hold the pilot', why(other));
     const verdictWorld = (file, final) => {
@@ -1622,7 +1622,7 @@ process.exit(0);
     };
     // Flux has applied main (the settle gate is content), and the history does not know the merge yet
     const recent = await tick(recentWorld('renovate[bot]', SHARED), ON);
-    ok(held(recent, /an earlier merge reaches the pinned target.*#4002/), 'OP556: a Renovate merge on main since the last history write holds the pilot too', why(recent));
+    ok(held(recent, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a Renovate merge on main since the last history write holds the pilot too', why(recent));
     const person = await tick(recentWorld('someone', SHARED), ON);
     ok(person.merges.length === 1, 'OP556: another author\'s change is the settle gate\'s matter: the verifier does not hold it against the pilot either', why(person));
     const blind = recentWorld('renovate[bot]', ELSEWHERE); blind.compares[OLD] = 'FAIL';
@@ -1639,7 +1639,7 @@ process.exit(0);
     };
     const renovates = c => ({ ...c, author: { login: 'renovate[bot]' } });
     const lagging = await tick(indexLag([renovates(commit(NEW, BASE, SHARED)), renovates(commit(OLD, NEW, ELSEWHERE))]), ON);
-    ok(held(lagging, /an earlier merge reaches the pinned target.*#4002/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
+    ok(held(lagging, /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/), 'OP556: a merge the search index gave late, older than the newest one recorded, holds the pilot', why(lagging));
     const allHeld = await tick(indexLag([renovates(commit(OLD, BASE, SHARED))]), ON);
     ok(allHeld.merges.length === 1, 'OP556: a merge the history holds counts once, with its verdict', why(allHeld));
     // a busy day by people and agents: their commits are listed, not read, and cost no night
@@ -1648,12 +1648,12 @@ process.exit(0);
     const busy = await tick(busyWorld, ON);
     ok(busy.merges.length === 1 && !busy.calls.some(c => c.argv.some(a => a.endsWith(`/commits/${others[0].sha}`))), 'OP556: 70 commits by others since the last recorded merge neither hold the pilot nor get read', why(busy));
     const raced = await tick(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), ON);
-    ok(raced.merges.length === 0 && refsOf(raced).some(b => /an earlier merge reaches the pinned target.*#4002/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
+    ok(raced.merges.length === 0 && refsOf(raced).some(b => /#4002 reaches the pinned target and has no final verdict yet \(not judged\)/.test(b)) && raced.lock?.data?.holder === '', 'OP556: and one that lands between the selection and the merge call', why(raced));
 
     // the dry-run shadow says it too, reads main once, and the tick writes to GitHub what it wrote before
     const shadowOf = async w => { const r = await tick(w, { GH_TOKEN_PERMISSIONS_FILE: pilotToken }); return { r, s: r.summary.pilot_shadow?.find(x => x.pr === PILOT_PR) || {}, gh: JSON.stringify(r.ghWrites.map(c => [c.argv, c.stdin])) }; };
     const seen = await shadowOf(earlier(pilotWorld(), SHARED)), clear = await shadowOf(earlier(pilotWorld(), ELSEWHERE));
-    ok(seen.s.qualifies === false && /^an earlier merge reaches the pinned target.*#4001/.test(seen.s.first_blocker) && seen.r.summary.would_merge === null && clear.s.qualifies === true && clear.r.summary.would_merge?.pr === PILOT_PR && seen.gh === clear.gh && seen.r.merges.length + clear.r.merges.length === 0,
+    ok(seen.s.qualifies === false && /^#4001 reaches the pinned target and has no final verdict yet \(not-yet\)$/.test(seen.s.first_blocker) && seen.r.summary.would_merge === null && clear.s.qualifies === true && clear.r.summary.would_merge?.pr === PILOT_PR && seen.gh === clear.gh && seen.r.merges.length + clear.r.merges.length === 0,
       'OP556: the pilot shadow names the open merge, and nothing else in the dry run changes', JSON.stringify([seen.s, clear.s, seen.gh, clear.gh]));
 
     // a merge already made: the night is over, the setting names another night or none, and the
@@ -1752,14 +1752,14 @@ process.exit(0);
       const r = await tick(w, { ...ON, FAKE_NOW: at, ...env }), text = JSON.parse(stateData(r, 'morning')).text;
       return { r, morning: stateData(r, 'morning'), text, line: text.split('\n').filter(l => l.startsWith(`Pilot #${PILOT_PR} `)).join('|'), doc: docNow() };
     };
-    const FIVE = '2026-11-02T10:45:00Z', REAL = /: not merged; an earlier merge reaches the pinned target/;
+    const FIVE = '2026-11-02T10:45:00Z', REAL = /: not merged; #400[12] reaches the pinned target and has no final verdict yet \(not(-yet| judged)\)$/;
     const blockedRun = await runAt(earlier(fresh(NOW), SHARED), NOW), lastRun = await runAt(earlier(fresh(FIVE), SHARED), FIVE, { morning: blockedRun.morning });
     ok(REAL.test(blockedRun.line) && lastRun.line === blockedRun.line && /outside the merge window/.test(lastRun.r.summary.why_none), 'OP556: the 05:45 run keeps the reason from the pilot\'s time', `${lastRun.line} / ${lastRun.r.summary.why_none}`);
     const EDGE = '2026-11-02T08:45:50Z', lateRun = await runAt(fresh(EDGE), EDGE, { morning: blockedRun.morning, FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) }), onlyLate = await runAt(fresh(EDGE), EDGE, { FAKE_NOW_THEN: JSON.stringify(['mergeStateStatus', '2026-11-02T08:46:10Z']) });
     ok(lateRun.line === blockedRun.line && /not merged; the pilot merges until 03:45 only/.test(onlyLate.line), 'OP556: a run that only came too late is the reason when there is no other', `${lateRun.line} / ${onlyLate.line}`);
     // the slot was used and the merge not made: the runs after it say only that the slot is used
     const spent = await runAt(recentWorld('renovate[bot]', SHARED, 'comparesLocked'), NOW), LATER = '2026-11-02T07:15:00Z', afterSpent = await runAt(fresh(LATER), LATER, { morning: spent.morning, doc: spent.doc });
-    ok(spent.doc.meta.pilot?.state === 'no-merge' && REAL.test(spent.line) && afterSpent.line === spent.line && afterSpent.r.merges.length === 0 && !/an earlier merge reaches/.test(afterSpent.r.summary.why_none), 'OP556: once the slot is used, the reason stays that of the run that used it', `${spent.line} / ${afterSpent.line} / ${afterSpent.r.summary.why_none}`);
+    ok(spent.doc.meta.pilot?.state === 'no-merge' && REAL.test(spent.line) && afterSpent.line === spent.line && afterSpent.r.merges.length === 0 && !/reaches the pinned target/.test(afterSpent.r.summary.why_none), 'OP556: once the slot is used, the reason stays that of the run that used it', `${spent.line} / ${afterSpent.line} / ${afterSpent.r.summary.why_none}`);
     const otherNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-03' }), dryNight = await runAt(earlier(fresh(NOW), SHARED), NOW, { UPGRADE_NIGHT_MODE: 'dryrun' });
     ok([otherNight, dryNight].every(x => x.line === '' && !('pilot_night' in JSON.parse(x.morning).facts)) && !/^Pilot /m.test(JSON.parse(failedNight.morning).text), 'OP556: no such line on another night, in dry run, or when the pilot merged', [otherNight.text, dryNight.text].join(' / '));
     // the reply to the merge call was lost: the slot is reserved and the lock says merging or unknown

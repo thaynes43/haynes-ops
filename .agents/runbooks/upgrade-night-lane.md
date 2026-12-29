@@ -676,7 +676,10 @@ The outcome of the call:
   be pinned on the pilot, and the lane would not revert it. The tick looks in the history and
   at main's newest Renovate commits that the history does not hold yet, at selection and again
   just before the merge call. Unreadable holds. An earlier merge usually settles on its second
-  reading, 15 to 30 minutes after the first tick that sees it.
+  reading, 15 to 30 minutes after the first tick that judges it. One made during the day is
+  recorded at the end of the 01:00 run and first judged at 01:15, so it holds the pilot until
+  the 01:30 or 01:45 run at the earliest. A final `failed` ends the wait too. The dry run
+  writes the same verdicts.
 - **What stays open: another change that lands after the pilot's merge.** If it reaches the
   pilot's target, its chain or a cluster-wide part, a failure is `cannot-tell` or `escalated`,
   with no revert. After the failure is recorded, such a change still stops the revert from
@@ -2490,7 +2493,8 @@ carry. The `short_name` fact shortens the package path before capping it.
    A failed merge of the lane that it gave up on, or has not taken back when the last run
    ends, comes first under `NEED YOU`, with its name and `NOT taken back` (OP556). One given up
    shows once, in the first message after it. A revert that did not help shows there as
-   `taken back, but still not healthy`.
+   `taken back, but still not healthy`, and one whose result was never proved as
+   `taken back, recovery not confirmed`.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target

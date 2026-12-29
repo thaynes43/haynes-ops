@@ -359,6 +359,8 @@ section('4a. a failed merge that stays in place, and the pilot of the night (OP5
   ok(compose({ mode: 'live', doc: { events: [ev('escalated', '2026-11-11T06:00:00Z', 'k', 5617, { class: 'revert-time-box' })], items } }).morning.text === `Updates 13 Nov: ${quietCounts}`, 'one given up before the message\'s span is not repeated');
   const sick = compose({ mode: 'live', doc: { events: [ev('revert-merged', '2026-11-13T06:00:00Z', 'k', 5617), ev('recovery-failed', '2026-11-13T07:00:00Z', 'k', 5617, { reason: 'not-ready' })], items } }).morning.text;
   ok(sick.includes('1 reverted') && sick.includes('NEED YOU:\n- #5617 kromgo: taken back, but still not healthy') && !/NOT taken back/.test(sick), 'a revert that did not help needs the reader too, and is not called missing', sick);
+  const unproved = compose({ mode: 'live', doc: { events: [ev('revert-merged', '2026-11-13T06:00:00Z', 'k', 5617), ev('recovery-failed', '2026-11-13T07:00:00Z', 'k', 5617, { class: 'recovery-not-proved', reason: 'NEEDS A PERSON: 2 nights without a verdict' })], items } }).morning.text;
+  ok(unproved.includes('NEED YOU:\n- #5617 kromgo: taken back, recovery not confirmed') && /REVERTED:\n- #5617 kromgo 1\.0\.1: recovery not confirmed/.test(unproved) && !/not healthy|not recovered/.test(unproved), 'a recovery that was never proved is not called unhealthy, in both places', unproved);
   for (const [state, open] of [['failed', true], ['reverting', true], ['reverted_unverified', false], ['merged_unverified', false], ['awaiting_pin', false]]) {
     const t = compose({ mode: 'live', doc: { events: [], items }, owed: [{ pr: 5617, state }] }).morning.text;
     ok(t.includes('- #5617 kromgo: failed, NOT taken back yet') === open && lines(t)[0].includes(`${open ? 1 : 0} need you`), `the lane's merge in state ${state} ${open ? 'needs' : 'does not need'} the reader`, t);
@@ -372,6 +374,12 @@ section('4a. a failed merge that stays in place, and the pilot of the night (OP5
   const line = m => lines(m.morning.text).find(l => l.startsWith('Pilot ')) ?? null;
   const early = night(pilot()), next = o => night(pilot(o), { prevText: JSON.stringify({ ...early.morning, night: '2026-11-13' }) });
   ok(line(early) === 'Pilot #5617 kromgo: not merged; settle gate: cilium is settling' && lines(early.morning.text)[0].includes('0 need you'), 'a pilot that did not merge: one line with the reason, no action asked', early.morning.text);
+  // the real text of the refusal, as the verifier writes it: the numbers survive the cut
+  const KROMGO = 'kubernetes/main/apps/observability/kromgo';
+  const open = (...prs) => V.openMergesRefusal({ doc: { events: [], items: {} }, memory: null, rules, scope: { targets: [KROMGO], own: ['observability/kromgo'], chain_paths: [] },
+    recent: { complete: true, commits: prs.map(pr => ({ sha: String(pr).repeat(10), pr, at: '2026-11-12T14:01:08Z', files: [`${KROMGO}/app/helmrelease.yaml`] })) } });
+  ok(line(night(pilot({ why: open(5523) }))) === 'Pilot #5617 kromgo: not merged; #5523 reaches the pinned target and has no final verdict yet (not judged)', 'an earlier merge that holds the pilot is named in its line, uncut', line(night(pilot({ why: open(5523) }))));
+  ok(line(night(pilot({ why: open(5523, 5527, 5610) }))) === 'Pilot #5617 kromgo: not merged; #5523, #5527, #5610 reach the pinned target and have no final verdict yet (not judged)', 'three of them too', line(night(pilot({ why: open(5523, 5527, 5610) }))));
   ok(line(next({ in_time: false, why: 'outside the merge window (01:30-04:45)' })) === line(early) && line(next({ late: true, why: 'too late' })) === line(early) && line(next({ why: 'checks failed' })) === 'Pilot #5617 kromgo: not merged; checks failed', 'only a later reason from the pilot\'s time replaces it');
   ok(line(night(pilot({ in_time: false, why: 'outside' }))) === 'Pilot #5617 kromgo: not merged; no run checked it in its time' && line(night(pilot({ late: true, why: 'too late' }))) === 'Pilot #5617 kromgo: not merged; too late', 'no run in its time, and a run that only came too late');
   ok(line(night(pilot({ name: null }))) === line(early), 'a pilot no longer in the open list keeps its name from the history');
