@@ -23,6 +23,9 @@ Assistant token out of another pod with `pod exec`. Put the step from this table
 | `got 'jammed'` | The checker is older than hass-sandbox 1.37.0 and does not ping | Press the ping button of a range extender (below) |
 | `Auto-repair is off, so no ping goes out` | Someone switched auto-repair off | Press the button the text names. Not Repair on the health card: that restarts the ESP32 |
 | `Pinged without success: …` | The simple step failed. It is a real jam, or the driver hangs in another way | Read the driver log (below), then decide on a restart of the driver |
+| `The ESP32 is being restarted, so no ping goes out` | The checker restarts the ESP32 right now | Wait 3 minutes and read the status again. If it is still jammed, press the button the text names |
+| `ping button missing` | Home Assistant does not have this button, or it is unavailable | Press another of the three buttons. If all three are missing, look at the Z-Wave integration in Home Assistant first |
+| `node is dead` or another status | The extender itself does not answer | Press the button of another extender. Then look whether this one has power |
 | `limit of 6 pings an hour` | Pings work, but it jams again and again | Find the device that sends without a pause (below) |
 
 Say `ACTION: none` only when `ALERTS{alertname="ZWaveUnhealthy",alertstate="firing"}`
