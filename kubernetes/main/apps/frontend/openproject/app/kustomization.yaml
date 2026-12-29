@@ -17,3 +17,15 @@ configMapGenerator:
       kustomize.toolkit.fluxcd.io/substitute: disabled
   files:
   - nginx.conf.template
+# OP1584: the scripts of the upgrade to 18 and of the way back.
+- name: openproject-upgrade
+  options:
+    disableNameSuffixHash: true
+    annotations:
+      kustomize.toolkit.fluxcd.io/substitute: disabled
+  files:
+  - upgrade/common.sh
+  - upgrade/before-upgrade.sh
+  - upgrade/upgrade.sh
+  - upgrade/go-back.sh
+  - upgrade/place_fields.rb
