@@ -775,7 +775,8 @@ What it checks:
   `--check-only` prints the lane and the reason;
 - the merge step's preflight, as above;
 - the lock and the pause. It refuses while either is set, and re-reads the pause just
-  before a merge call;
+  before a merge call. It also refuses an expired live lock whose merge nobody has proved
+  (OP1575, see [Hand runs](#hand-runs));
 - the settle gate and F4 (story 551), at its start and, with `--merge`, again just before
   the call. Their refusals start `settle gate:` and `F4`, and `… just before the merge call:`.
 
@@ -1110,6 +1111,25 @@ PR `EXCLUDED`. #4780 (traefik) was both LANE-A and on the ramp on 2026-11-10.
 
 - A hand run refuses while the lock is held or unreadable, in any phase: `handRun()` adds
   `lockStatus().why` for `held` and `unreadable` before anything else.
+- It refuses an **expired live lock** in phase `merging`, `merge-unknown` or
+  `merged-awaiting-verification` until the history proves what that merge did (OP1575). It
+  asks what the lane asks before it takes such a lock over: the same function
+  (`priorMergeKnown` in `upgrade-history.mjs`), on `upgrade-ledger`, read-only. The history
+  proves it with the pilot slot of that exact attempt (`merged`, or `no-merge` for a lock that
+  records no merge), or with the original merge verified or reverted. The refusal starts
+  `the expired live change lock still needs a proved outcome from history` and names the PR,
+  the phase and the reason:
+  - `the history holds no proof of that merge`: do not merge. Read that PR on GitHub. The
+    lane's next live tick records the outcome in the history; run the hand run again after
+    it. When no live tick will come (the lane is back in dry run, or suspended), nothing
+    records it: report it to Tom.
+  - `the history could not be read`: do not merge. Read `upgrade-ledger` and
+    `upgrade-ledger-marker` again. If they stay unreadable, see
+    [The history was lost](#the-history-was-lost).
+
+  Any other expired lock (phase `taken`, or taken in dry run) needs no proof. Then the hand
+  run does not read the history. The proof says how the merge call ended, not that the app is
+  healthy.
 - It cannot take the lock (no ConfigMap write in `upgrade-agent` for a session), so the
   lane and the shepherd cannot see it.
 - It runs the settle gate and F4 at its start and before a `--merge` call.
@@ -1561,6 +1581,17 @@ rotated out keeps its state in `items[id].base`:
   includes a `merged_unverified` the lane merged, whose verification is owed (story 553);
 - an item that is `closed` or `done`, or `merged_unverified` after someone else merged it,
   is forgotten once no event of it is left.
+
+**Room for the pilot (OP1575).** Rotation stops as soon as the data is under `max_bytes`, so
+next to nothing is free after it. The live pilot must add its reservation (`meta.pilot` and
+the item's `pilot` proof) before the tick's own rotation. `night.history.reserve_bytes`
+(32 KiB) is room above `max_bytes` for that write. The reservation may bring the data up to
+`max_bytes + reserve_bytes` (800 KiB); the next rotation, normally in the same tick, brings it
+back under `max_bytes`. So the reserve costs no history. A reservation with every name at its
+Kubernetes, image or file-name limit takes under 4 KiB. `reserve_bytes` must be 8192 to
+131072, and the sum at most 917,504 bytes; with any other value `night.history` is invalid,
+the history is not written and the pilot is refused. If the reserve is full too, live refuses
+with `the pilot proof cannot be recorded in history`.
 
 **A merge of a remembered version.** If GitHub shows a merge of a version the history
 holds as `reverted`, it is recorded as an event (`merged`, from `reverted`, by whoever

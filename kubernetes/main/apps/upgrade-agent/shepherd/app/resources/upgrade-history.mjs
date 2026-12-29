@@ -38,6 +38,8 @@
 // ROTATION keeps upgrade-ledger's data under night.history.max_bytes, oldest events first;
 // an item keeps its state in items[id].base. Forgotten, once no event is left, are only:
 // closed, done, and merged_unverified when someone other than the lane merged it.
+// The live pilot's reservation may go above max_bytes, by at most night.history.reserve_bytes
+// (OP1575): it is written before the tick's rotation, which brings the data back under it.
 //
 // THE WRITES. One spawn site, applyHistory(): kubectl apply --server-side of these two
 // ConfigMaps only. upgrade-ledger under upgrade-night-history, always at the
@@ -87,10 +89,10 @@ export function historyConfig(rules) {
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
   const logins = v => Array.isArray(v) && v.length > 0 && v.every(x => typeof x === 'string' && /^[A-Za-z0-9-]+(\[bot\])?$/.test(x));
   const a = c.actors || {};
-  const ok = c.configmap === HISTORY.name && c.marker_configmap === MARKER.name && int(c.max_bytes, 65536, 917504) && int(c.backfill_days, 1, 60) && int(c.catch_up_margin_hours, 1, 168)
+  const ok = c.configmap === HISTORY.name && c.marker_configmap === MARKER.name && int(c.max_bytes, 65536, 917504) && int(c.reserve_bytes, 8192, 131072) && c.max_bytes + c.reserve_bytes <= 917504 && int(c.backfill_days, 1, 60) && int(c.catch_up_margin_hours, 1, 168)
     && int(c.max_search_results, 100, 1000) && int(c.max_reason_chars, 40, 1000) && int(c.max_pr_reads_per_tick, 1, 200) && int(c.max_mirrors_per_tick, 0, 50) && int(c.time_budget_seconds, 30, 480)
     && logins(a.renovate) && logins(a.shepherd) && logins(a.hand);
-  return { ok, ...c, actors: a, why: ok ? null : 'night.history in upgrade-rules.json is invalid (configmap upgrade-ledger; marker_configmap upgrade-ledger-marker; 65536 <= max_bytes <= 917504; backfill_days 1 to 60; catch_up_margin_hours 1 to 168; max_search_results 100 to 1000; max_reason_chars 40 to 1000; max_pr_reads_per_tick 1 to 200; max_mirrors_per_tick 0 to 50; time_budget_seconds 30 to 480; actors renovate, shepherd and hand as login lists)' };
+  return { ok, ...c, actors: a, why: ok ? null : 'night.history in upgrade-rules.json is invalid (configmap upgrade-ledger; marker_configmap upgrade-ledger-marker; 65536 <= max_bytes <= 917504; reserve_bytes 8192 to 131072; max_bytes + reserve_bytes <= 917504; backfill_days 1 to 60; catch_up_margin_hours 1 to 168; max_search_results 100 to 1000; max_reason_chars 40 to 1000; max_pr_reads_per_tick 1 to 200; max_mirrors_per_tick 0 to 50; time_budget_seconds 30 to 480; actors renovate, shepherd and hand as login lists)' };
 }
 
 // ── actors ──────────────────────────────────────────────────────────────────────
@@ -299,6 +301,25 @@ export function validPilotProof(p) {
     [p.image.from, p.image.to].every(pin => /^v?\d+\.\d+\.\d+$/.test(pin?.tag || '') && /^sha256:[a-f0-9]{64}$/.test(pin?.digest || ''));
 }
 
+// Whether history proves the outcome of the expired live lock `old` (night-merge.mjs
+// lockUnproved). Live hands this to its merge step; the dry-run shadow asks it of a lock the
+// rehearsal left, and the hand run of the one it finds (OP1575).
+export const priorMergeKnown = (snapshot, rules) => old => {
+  const slot = pilotSlot(snapshot?.saved.doc).slot;
+  // Legacy locks wrote 'merging' before reserving the slot. The slot must
+  // still fall in that lock's preflight interval to prove its outcome.
+  const start = Date.parse(old.merge_started_at);
+  const reserved = Date.parse(slot?.at);
+  const bound = M.lockConfig(rules).max_gate_age_seconds * 1000;
+  const sameAttempt = old.pilot_reservation_at === undefined
+    ? reserved >= start && reserved - start <= bound
+    : slot?.at === old.pilot_reservation_at;
+  return (slot && old.holder?.startsWith('upgrade-night/') && sameAttempt && String(slot.pr) === old.pr && slot.head === old.head &&
+      (slot.state === 'merged' || (slot.state === 'no-merge' && old.phase !== 'merged-awaiting-verification' && !old.merge_commit))) ||
+    [...(snapshot?.history.items.values() || [])].some(({ item }) => String(item.rollback?.pr) === old.pr &&
+      item.rollback?.sha === old.merge_commit && ['done', 'reverted'].includes(item.state));
+};
+
 // The merge/recovery debt outlives the change lock, a process restart and event rotation.
 // A single reservation consumes that local night's ordinary attempt even if GitHub
 // refuses it. An unknown result holds subsequent nights until it can be established.
@@ -367,7 +388,9 @@ export function reservePilot({ snapshot, rec, proof, repo, now, startedAt = now,
   const deadline = iso(startedAt + lock.max_gate_age_seconds * 1000 + M.MERGE_CALL_TIMEOUT_MS);
   doc.meta.pilot = { pr: rec.pr, head: rec.head, item: item.id, file: rec.files[0], at, deadline, state: 'reserved' };
   const manifest = historyManifest(doc, saved.rv);
-  if (!pilotSlot(doc).ok || sizeOf(manifest) > historyConfig(rules).max_bytes) return { why: 'ordinary upgrade held: the pilot proof cannot be recorded in history' };
+  // rotation leaves next to no room under max_bytes; the reserve above it is for this write (OP1575)
+  const cfg = historyConfig(rules);
+  if (!pilotSlot(doc).ok || sizeOf(manifest) > cfg.max_bytes + cfg.reserve_bytes) return { why: 'ordinary upgrade held: the pilot proof cannot be recorded in history' };
   return apply(manifest, MANAGER, env).ok ? { slot: doc.meta.pilot }
     : { why: 'ordinary upgrade held: the pilot reservation could not be written at the history resourceVersion' };
 }

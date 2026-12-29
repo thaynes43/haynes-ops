@@ -51,7 +51,8 @@
 // prints the verdict and changes nothing; --merge merges once with the caller's own gh
 // identity when the verdict is clean, and needs the owner's yes. It runs the classifier
 // (the PR must be LANE-A) and the same preflight, reads the lock and the pause and
-// refuses when either is set, but cannot take the lock (a session cannot write ConfigMaps in
+// refuses when either is set, or when the lock is an expired live one whose merge nobody has
+// proved (OP1575), but cannot take the lock (a session cannot write ConfigMaps in
 // upgrade-agent). It runs the settle gate and F4 (story 551) at its start and again before
 // a --merge call. It skips the merge window, the class allowlist and the tick's other
 // gates. --merge refuses UPGRADE_NIGHT_NOW.
@@ -479,7 +480,7 @@ function installExitRelease() {
 
 // Whether an expired lock is a live merge whose outcome nobody has proved: `old` is the lock's
 // data, `known` answers from history. Live asks it here; the dry-run shadow asks it of a lock
-// its rehearsal did not take (OP1558).
+// its rehearsal did not take (OP1558), and the hand run of the lock it finds (OP1575).
 export const LOCK_UNPROVED = 'the expired live change lock still needs a proved outcome from history';
 export const lockUnproved = (old, known) => old.mode === 'live' &&
   ['merging', 'merge-unknown', 'merged-awaiting-verification'].includes(old.phase) && !known?.(old);
@@ -1815,13 +1816,25 @@ export function parseCli(argv) {
 // merge step's preflight must pass. It skips what only the tick knows: the merge window,
 // the class allowlist and the tick's gates (backups, the Flux baseline, critical alerts,
 // work orders). It needs the owner's yes for the PR; it reads no approval.
-export function handRun(opt, { rules, run, env, now, rereadPause }) {
+// H = the history module (upgrade-history.mjs), which main() loads; without it nothing is proved.
+export function handRun(opt, { rules, run, env, now, rereadPause, H = null }) {
   const out = { mode: opt.merge ? 'hand --merge' : 'hand --check-only', pr: opt.pr, head: opt.head, refusals: [], notes: [] };
   const p0 = pauseRefusal(readPause(rules, run), 'at the start');
   if (p0) out.refusals.push(p0);
-  const lock = lockStatus(readNamedConfigMap(LOCK.name, run), now);
+  const lockRead = readNamedConfigMap(LOCK.name, run), lock = lockStatus(lockRead, now);
   out.lock = { state: lock.state, holder: lock.holder || null, expires_at: lock.expires_at || null };
   if (['held', 'unreadable'].includes(lock.state)) out.refusals.push(lock.why);
+  // the history is read only when the lock's phase asks for its proof
+  if (lock.state === 'expired' && lockUnproved(lockRead.cm.data, null)) {
+    const old = lockRead.cm.data, pr = old.pr ? `#${old.pr}` : 'an unnamed PR';
+    let seen = null;
+    try { seen = H?.readReplay(run) ?? null; } catch { seen = null; }
+    if (!seen || lockUnproved(old, H.priorMergeKnown(seen, rules))) {
+      out.refusals.push(`${LOCK_UNPROVED} (${pr}, phase ${old.phase}, holder ${old.holder}): ${seen
+        ? `the history holds no proof of that merge. Do not merge. Read ${pr} on GitHub, let the lane's next live tick record the outcome, then run this again; with no live tick to come, it needs a person`
+        : 'the history could not be read. Do not merge. Run this again once ConfigMaps upgrade-ledger and upgrade-ledger-marker can be read'} (runbook upgrade-night-lane.md, "Hand runs")`);
+    }
+  }
   out.notes.push('a hand run reads the change lock and refuses while it is held; it cannot take it (a session cannot write ConfigMaps in upgrade-agent), so the shepherd and the lane do not see it');
   out.notes.push('a hand run runs the settle gate and F4 (story 551) at its start and, with --merge, again just before the call');
   out.notes.push('a hand run skips the merge window, the class allowlist and the tick gates (backups, Flux baseline, critical alerts, work orders); it needs the owner\'s yes');
@@ -1879,7 +1892,8 @@ async function main(argv) {
   const rules = L.loadRules(process.env.UPGRADE_RULES || join(dirname(fileURLToPath(import.meta.url)), 'upgrade-rules.json'));
   const now = Date.parse(process.env.UPGRADE_NIGHT_NOW || '') || Date.now();
   // gh uses the caller's own identity; this CLI reads no token file.
-  const r = handRun(opt, { rules, run: L.runReadOnly, env: process.env, now });
+  const H = await import('./upgrade-history.mjs').catch(() => null); // it imports this file, so not at the top
+  const r = handRun(opt, { rules, run: L.runReadOnly, env: process.env, now, H });
   if (opt.json) process.stdout.write(JSON.stringify(r, null, 2) + '\n');
   else {
     const lines = [`merge step (${r.mode}) #${r.pr} head ${short(r.head)}: ${r.verdict.toUpperCase()}`];
