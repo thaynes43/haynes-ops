@@ -62,9 +62,10 @@ to the next request, without a restart.
 **This needs a Kavita admin who signs in through Authentik.** As long as there is none (see "OIDC →
 admin linkage" below), go straight to step 2.
 
-### 2. Last resort — raw SQLite edit of the ServerSetting blob
+### 2. Raw SQLite edit of the ServerSetting blob
 
-Only if the UI/API is unreachable. The pod image has **no `sqlite3` and no `python3`**, and the DB
+Use this when no Kavita admin can sign in through Authentik, also when the web page itself works, or
+when Kavita does not answer. The pod image has **no `sqlite3` and no `python3`**, and the DB
 is live in WAL mode, so do NOT edit it in-place while Kavita is running (corruption risk). Safe
 procedure — scale down, edit via a throwaway sqlite pod that mounts the PVC, scale up:
 
