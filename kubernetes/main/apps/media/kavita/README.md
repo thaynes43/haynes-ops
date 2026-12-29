@@ -59,6 +59,9 @@ There is no password way around it any more, so an OIDC problem is best fixed in
 Server Settings → OpenID Connect → uncheck **Disable Password Authentication** → Save. It applies
 to the next request, without a restart.
 
+**This needs a Kavita admin who signs in through Authentik.** As long as there is none (see "OIDC →
+admin linkage" below), go straight to step 2.
+
 ### 2. Last resort — raw SQLite edit of the ServerSetting blob
 
 Only if the UI/API is unreachable. The pod image has **no `sqlite3` and no `python3`**, and the DB
