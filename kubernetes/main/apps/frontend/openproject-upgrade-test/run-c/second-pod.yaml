@@ -1,16 +1,12 @@
 ---
 # yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.35.0-standalone-strict/job-batch-v1.json
-# One pod, five steps. The kubelet starts a step only after the one before it ended well.
-#   gate  no password. Proves that the pod is closed, then waits for a go by hand.
-#   old   17.9.12: its database steps, a read of the copy through the API, the counts
-#   new   18.0.3: its database steps, the same read and a comparison, then test writes
-#   web   the web process of 18 and its health check, for 20 minutes
-# No worker process. It never retries and it is never cleaned up on its own, because Flux
-# would make it again and repeat the upgrade.
+# The second pod, on another node with the same volume: it ends the upgrade, starts a second
+# time, goes back to 17.9.12, starts again and repeats the upgrade. scripts/step.sh explains
+# each step. It has its own gate and waits for the end of the first pod.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: openproject-upgrade-test-${RUN}
+  name: openproject-upgrade-test-${RUN}-second
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 14400
@@ -29,6 +25,14 @@ spec:
         options:
           - name: ndots
             value: "1"
+      # The two pods never share a node.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: openproject-upgrade-test-${RUN}
+              topologyKey: kubernetes.io/hostname
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -53,21 +57,18 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
-          volumeMounts: &mounts
+          volumeMounts:
             - name: scripts
               mountPath: /scripts
               readOnly: true
-            - name: work
-              mountPath: /work
-            # An empty folder in the place of the attachments.
-            - name: assets
-              mountPath: /var/openproject/assets
-        - name: old
+        - name: take-over
           image: ${OP17}
-          command: ["bash", "/scripts/step.sh", "old"]
+          command: ["bash", "/scripts/step.sh", "take-over"]
           env: &env
-            - name: FORMS
-              value: ${FORMS}
+            - name: NODE
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
             - name: COPY_NAME
               value: openproject-db-upgrade-test-${RUN}
             # The password that the operator made for the copy. It is not the live one.
@@ -120,18 +121,58 @@ spec:
               memory: 1Gi
             limits:
               memory: 4Gi
-          volumeMounts: *mounts
-        - name: new
+          volumeMounts: &mounts
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: assets
+              mountPath: /var/openproject/assets
+        - name: finish
           image: ${OP18}
-          command: ["bash", "/scripts/step.sh", "new"]
+          command: ["bash", "/scripts/step.sh", "finish"]
+          env: *env
+          securityContext: *closed
+          resources: *resources
+          volumeMounts: *mounts
+        - name: second-17
+          image: ${OP17}
+          command: ["bash", "/scripts/step.sh", "second-17"]
+          env: *env
+          securityContext: *closed
+          resources: *resources
+          volumeMounts: *mounts
+        - name: second-18
+          image: ${OP18}
+          command: ["bash", "/scripts/step.sh", "second-18"]
+          env: *env
+          securityContext: *closed
+          resources: *resources
+          volumeMounts: *mounts
+        - name: back
+          image: ${OP17}
+          command: ["bash", "/scripts/step.sh", "back"]
+          env: *env
+          securityContext: *closed
+          resources: *resources
+          volumeMounts: *mounts
+        - name: back-again
+          image: ${OP17}
+          command: ["bash", "/scripts/step.sh", "back-again"]
+          env: *env
+          securityContext: *closed
+          resources: *resources
+          volumeMounts: *mounts
+        - name: retry-17
+          image: ${OP17}
+          command: ["bash", "/scripts/step.sh", "retry-17"]
           env: *env
           securityContext: *closed
           resources: *resources
           volumeMounts: *mounts
       containers:
-        - name: web
+        - name: retry-18
           image: ${OP18}
-          command: ["bash", "/scripts/step.sh", "web"]
+          command: ["bash", "/scripts/step.sh", "retry-18"]
           env: *env
           securityContext: *closed
           resources: *resources
@@ -140,10 +181,6 @@ spec:
         - name: scripts
           configMap:
             name: openproject-upgrade-test-${RUN}
-        # Row counts, checksums and the raw logs. Gone with the pod.
-        - name: work
-          emptyDir:
-            sizeLimit: 2Gi
         - name: assets
-          emptyDir:
-            sizeLimit: 1Gi
+          persistentVolumeClaim:
+            claimName: openproject-upgrade-test-${RUN}
