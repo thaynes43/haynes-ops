@@ -7,9 +7,9 @@ metadata:
 spec:
   endpointSelector: {}
   ingress:
-    - {}
+    - fromEntities: [none]
   egress:
-    - {}
+    - toEntities: [none]
   enableDefaultDeny:
     ingress: true
     egress: true
@@ -29,6 +29,7 @@ spec:
             io.kubernetes.pod.namespace: network
             app.kubernetes.io/name: traefik
             app.kubernetes.io/instance: traefik-external-network
+            io.cilium.k8s.policy.serviceaccount: traefik-external
       toPorts:
         - ports: [{port: '8443', protocol: TCP}]
     # Kubelet HTTPS health probes originate on the pod's node.

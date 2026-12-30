@@ -39,6 +39,7 @@ spec:
          object.metadata.?ownerReferences.orValue([]).exists(o,
            o.?controller.orValue(false) && o.apiVersion == 'apps/v1' &&
            o.kind == 'ReplicaSet' && o.name.matches('^dev-env-approvals-[a-z0-9]+$')))
+      reason: Forbidden
       message: Flux creates the approval Deployment; only its Kubernetes controllers create its ReplicaSets and pods.
 ---
 apiVersion: admissionregistration.k8s.io/v1

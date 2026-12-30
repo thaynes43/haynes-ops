@@ -46,3 +46,23 @@ subjects:
   - kind: ServiceAccount
     name: dev-env-operator
     namespace: dev-env-system
+---
+# The operator's control-plane namespace has default-deny ingress. Its half
+# of this connection is owned by the approvals lane and starts after the guard.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: dev-env-approvals-operator
+  namespace: dev-env-system
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-operator
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-approvals
+            io.cilium.k8s.policy.serviceaccount: dev-env-v2-approvals
+            app.kubernetes.io/name: dev-env-approvals
+      toPorts:
+        - ports: [{port: '8443', protocol: TCP}]

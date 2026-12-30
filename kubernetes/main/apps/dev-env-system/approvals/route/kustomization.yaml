@@ -5,3 +5,9 @@ kind: Kustomization
 resources:
   - ./ingressroute.yaml
   - ./tunnel-origin.yaml
+  - ./edge.yaml
+configMapGenerator:
+  - name: dev-env-approvals-edge
+    namespace: network
+    files:
+      - nginx.conf

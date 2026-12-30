@@ -8,52 +8,39 @@ metadata:
     external-dns.kubernetes.io/target: ingress-ext.haynesnetwork.com
     kubernetes.io/ingress.class: traefik-external
 spec:
-  # This tunnel-only entry point preserves doubled slashes for the matcher.
-  # See the held Traefik and cloudflared values in the install runbook.
+  # The tunnel gate checks raw paths and limits visitors before this listener.
   entryPoints: [approval]
   routes:
     - kind: Rule
-      # One router shares a visitor's bucket across all allowed methods and paths.
       match: >-
-        Host(`approve.haynesnetwork.com`) &&
-        HeaderRegexp(`Cf-Connecting-Ip`, `^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:.]+$`) &&
-        (
-          (Method(`GET`) && (
-            Path(`/auth/bootstrap`) || Path(`/auth/callback`) ||
-            Path(`/phone/setup`) || Path(`/phone/this`) ||
-            Path(`/phone/app.js`) || Path(`/phone/app.webmanifest`) ||
-            Path(`/phone/icon-192.png`) || Path(`/phone/icon-512.png`) ||
-            Path(`/portal/projects/dev-env/environments/internal/asks`) ||
-            PathRegexp(`^/portal/projects/dev-env/environments/internal/asks/ask-[0-9a-f]{16}$`)
-          )) ||
-          (Method(`POST`) && (
-            Path(`/auth/login`) || Path(`/auth/logout`) ||
-            Path(`/phone/setup/begin`) || Path(`/phone/setup/finish`) ||
-            Path(`/phone/open/begin`) || Path(`/phone/open/finish`) || Path(`/phone/remove`) ||
-            PathRegexp(`^/portal/projects/dev-env/environments/internal/asks/ask-[0-9a-f]{16}/(answer|challenge)$`)
-          ))
-        )
-      middlewares:
-        - name: dev-env-approvals-rate
-      services:
+        Host(`approve.haynesnetwork.com`) && Method(`GET`) &&
+        HeaderRegexp(`Cf-Connecting-Ip`, `^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:.]+$`) &&
+        (Path(`/auth/bootstrap`) || Path(`/auth/callback`) ||
+        Path(`/phone/setup`) || Path(`/phone/this`) ||
+        Path(`/phone/app.js`) || Path(`/phone/app.webmanifest`) ||
+        Path(`/phone/icon-192.png`) || Path(`/phone/icon-512.png`) ||
+        Path(`/portal/projects/dev-env/environments/internal/asks`) ||
+        PathRegexp(`^/portal/projects/dev-env/environments/internal/asks/ask-[0-9a-f]{16}$`))
+      observability: &private
+        # OAuth code and state are in the callback query.
+        accessLogs: false
+        tracing: false
+      services: &backend
         - kind: Service
           name: dev-env-approvals
           namespace: dev-env-approvals
           port: 8443
           scheme: https
           serversTransport: dev-env-approvals
+    - kind: Rule
+      match: >-
+        Host(`approve.haynesnetwork.com`) && Method(`POST`) &&
+        HeaderRegexp(`Cf-Connecting-Ip`, `^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^[0-9a-fA-F:]+:[0-9a-fA-F:.]+$`) &&
+        (Path(`/auth/login`) || Path(`/auth/logout`) ||
+        Path(`/phone/setup/begin`) || Path(`/phone/setup/finish`) ||
+        Path(`/phone/open/begin`) || Path(`/phone/open/finish`) || Path(`/phone/remove`) ||
+        PathRegexp(`^/portal/projects/dev-env/environments/internal/asks/ask-[0-9a-f]{16}/(answer|challenge)$`))
+      observability: *private
+      services: *backend
   tls:
-    secretName: certificate-haynesnetwork
----
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: dev-env-approvals-rate
-  namespace: network
-spec:
-  rateLimit:
-    average: 4
-    period: 1s
-    burst: 16
-    sourceCriterion:
-      requestHeaderName: Cf-Connecting-Ip
+    secretName: dev-env-approvals-edge-tls

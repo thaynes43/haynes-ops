@@ -32,8 +32,8 @@ metadata:
 spec:
   serverName: approve.haynesnetwork.com
   insecureSkipVerify: false
-  rootCAsSecrets:
-    - dev-env-approvals-tls
+  rootCAs:
+    - secret: dev-env-approvals-tls
   maxIdleConnsPerHost: 2
   forwardingTimeouts:
     dialTimeout: 5s

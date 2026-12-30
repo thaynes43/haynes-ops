@@ -18,6 +18,7 @@ spec:
     - expression: >-
         request.userInfo.username in ['system:serviceaccount:dev-env-system:dev-env-operator',
                                       'system:serviceaccount:dev-env-system:dev-env-keeper']
+      reason: Forbidden
       message: Only the operator and keeper may change the phone notice ledger.
 ---
 apiVersion: admissionregistration.k8s.io/v1

@@ -10,11 +10,11 @@ spec:
       - apiGroups: [kustomize.toolkit.fluxcd.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [kustomizations]
+        resources: [kustomizations, kustomizations/status]
       - apiGroups: [source.toolkit.fluxcd.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [gitrepositories]
+        resources: [gitrepositories, gitrepositories/status]
   matchConditions:
     - name: session-or-summoning-account
       expression: >-
@@ -48,7 +48,7 @@ spec:
     # Preserve the shared source's requestedAt and the two shared ancestors'
     # reconcile/suspend operations. Pin all other fields affecting this chain.
     - expression: >-
-        request.namespace == 'flux-system' && request.operation == 'UPDATE' &&
+        request.namespace == 'flux-system' && request.operation == 'UPDATE' && request.?subResource.orValue('') == '' &&
         object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
         object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
         object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
@@ -58,6 +58,7 @@ spec:
         variables.newSpec.all(k, (variables.parentSuspendAllowed && k == 'suspend') ||
           (k in variables.oldSpec && variables.newSpec[k] == variables.oldSpec[k])) &&
         variables.oldSpec.all(k, (variables.parentSuspendAllowed && k == 'suspend') || k in variables.newSpec)
+      reason: Forbidden
       message: Approval Flux objects are held. Shared ancestors allow reconcile and suspend or resume; the shared source allows reconcile only.
 ---
 apiVersion: admissionregistration.k8s.io/v1

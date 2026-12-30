@@ -14,6 +14,21 @@ metadata:
 spec:
   type: ClusterIP
   selector:
+    app.kubernetes.io/name: dev-env-approvals-edge
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-env-approvals-traefik
+  namespace: network
+spec:
+  type: ClusterIP
+  selector:
     app.kubernetes.io/name: traefik
     app.kubernetes.io/instance: traefik-external-network
   ports:
@@ -25,7 +40,7 @@ spec:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: dev-env-approvals-origin
+  name: dev-env-approvals-traefik
   namespace: network
 spec:
   endpointSelector:
@@ -35,8 +50,8 @@ spec:
   enableDefaultDeny:
     ingress: false
   ingressDeny:
-    # Preserve the rest of the Traefik listeners. The approval listener
-    # accepts traffic from the tunnel's pod identity on this port only.
+    # Preserve the rest of Traefik's listeners. The raw-path and rate gate
+    # is the only pod identity permitted to reach the approval listener.
     - fromEndpoints:
         - matchExpressions:
             - key: io.kubernetes.pod.namespace
@@ -45,11 +60,11 @@ spec:
         - matchExpressions:
             - key: io.cilium.k8s.policy.serviceaccount
               operator: NotIn
-              values: [dev-env-approvals-origin]
+              values: [dev-env-approvals-edge]
         - matchExpressions:
             - key: app.kubernetes.io/name
               operator: NotIn
-              values: [cloudflare-tunnel]
+              values: [dev-env-approvals-edge]
       toPorts:
         - ports: [{port: '8445', protocol: TCP}]
     - fromEntities: [world, host, remote-node, unmanaged, ingress, init, health, kube-apiserver]
@@ -59,7 +74,7 @@ spec:
     - fromEndpoints:
         - matchLabels:
             io.kubernetes.pod.namespace: network
-            io.cilium.k8s.policy.serviceaccount: dev-env-approvals-origin
-            app.kubernetes.io/name: cloudflare-tunnel
+            io.cilium.k8s.policy.serviceaccount: dev-env-approvals-edge
+            app.kubernetes.io/name: dev-env-approvals-edge
       toPorts:
         - ports: [{port: '8445', protocol: TCP}]
