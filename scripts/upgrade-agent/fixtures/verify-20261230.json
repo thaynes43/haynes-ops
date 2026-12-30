@@ -1,0 +1,249 @@
+{
+ "_about": "Read-only captures of 2026-12-30 for story OP1600, trimmed to what night-verify.mjs reads: a Kustomization kept failed by one old Job (PR 5523), the two later commits on the OpenProject HelmRelease (PR 5166), and a GitHub runner HelmRelease (PR 5591).",
+ "older": {
+  "ks": {
+   "metadata": {
+    "name": "dev-env-h7-metadata-audit",
+    "namespace": "dev-env-system",
+    "generation": 1
+   },
+   "spec": {
+    "dependsOn": [
+     {
+      "name": "dev-env-h7-metadata-reader"
+     },
+     {
+      "name": "dev-env-shelf"
+     }
+    ],
+    "force": false,
+    "healthChecks": [
+     {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "name": "dev-env-h7-metadata-audit-1013a",
+      "namespace": "dev-env-system"
+     }
+    ],
+    "interval": "30m",
+    "path": "./kubernetes/main/apps/dev-env-system/h7-metadata-audit/app",
+    "prune": false,
+    "sourceRef": {
+     "kind": "GitRepository",
+     "name": "haynes-ops",
+     "namespace": "flux-system"
+    },
+    "timeout": "5m",
+    "wait": false
+   },
+   "status": {
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-12-30T11:00:48Z",
+      "message": "Running health checks for revision main@sha1:92f815fc57d0363446312f2aed7f30375238c37a with a timeout of 5m0s",
+      "observedGeneration": 1,
+      "reason": "ProgressingWithRetry",
+      "status": "True",
+      "type": "Reconciling"
+     },
+     {
+      "lastTransitionTime": "2026-12-30T11:00:48Z",
+      "message": "health check failed after 21.637521ms: failed early due to stalled resources: [Job/dev-env-system/dev-env-h7-metadata-audit-1013a status: 'Failed']",
+      "observedGeneration": 1,
+      "reason": "HealthCheckFailed",
+      "status": "False",
+      "type": "Ready"
+     },
+     {
+      "lastTransitionTime": "2026-12-30T11:00:48Z",
+      "message": "failed early due to stalled resources: [Job/dev-env-system/dev-env-h7-metadata-audit-1013a status: 'Failed']",
+      "observedGeneration": 1,
+      "reason": "HealthCheckFailed",
+      "status": "False",
+      "type": "Healthy"
+     }
+    ],
+    "history": [
+     {
+      "digest": "sha256:0c7c642770256cb0add446d36a0faed4aad77e4e4f456de39f2cd64c589411b9",
+      "firstReconciled": "2026-10-13T21:06:38Z",
+      "lastReconciled": "2026-12-30T11:00:48Z",
+      "lastReconciledDuration": "267.728729ms",
+      "lastReconciledStatus": "HealthCheckFailed",
+      "metadata": {
+       "revision": "main@sha1:92f815fc57d0363446312f2aed7f30375238c37a"
+      },
+      "totalReconciliations": 4298
+     }
+    ],
+    "inventory": {
+     "entries": [
+      {
+       "id": "dev-env-system_dev-env-h7-metadata-audit-1013a_batch_Job",
+       "v": "v1"
+      }
+     ]
+    },
+    "lastAttemptedRevision": "main@sha1:92f815fc57d0363446312f2aed7f30375238c37a",
+    "observedGeneration": -1
+   }
+  },
+  "job": {
+   "metadata": {
+    "name": "dev-env-h7-metadata-audit-1013a",
+    "namespace": "dev-env-system",
+    "creationTimestamp": "2026-10-13T21:06:28Z"
+   },
+   "status": {
+    "conditions": [
+     {
+      "lastProbeTime": "2026-10-13T21:06:33Z",
+      "lastTransitionTime": "2026-10-13T21:06:33Z",
+      "message": "Job has reached the specified backoff limit",
+      "reason": "BackoffLimitExceeded",
+      "status": "True",
+      "type": "FailureTarget"
+     },
+     {
+      "lastProbeTime": "2026-10-13T21:06:34Z",
+      "lastTransitionTime": "2026-10-13T21:06:34Z",
+      "message": "Job has reached the specified backoff limit",
+      "reason": "BackoffLimitExceeded",
+      "status": "True",
+      "type": "Failed"
+     }
+    ],
+    "failed": 1,
+    "ready": 0,
+    "startTime": "2026-10-13T21:06:28Z",
+    "terminating": 0,
+    "uncountedTerminatedPods": {}
+   }
+  }
+ },
+ "replaced": {
+  "file": "kubernetes/main/apps/frontend/openproject/app/helmrelease.yaml",
+  "merge_commit": "beacf7c15f28c80e01690da1f86f6faec8c1d460",
+  "package": "docker.io/openproject/openproject",
+  "to": "17.9.12-slim",
+  "running": "docker.io/openproject/openproject:18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385",
+  "later": [
+   {
+    "sha": "afef45d548d8d408900af255de45732490b5952e",
+    "pr": 5647,
+    "at": "2026-12-29T20:26:39Z",
+    "patch": "@@ -234,8 +234,8 @@ spec:\n               limits:\n                 memory: 128Mi\n       worker:\n-        # OP1584: off during the upgrade. A follow-up sets it to 1 when 18 is accepted.\n-        replicas: 0\n+        # OP1584: on again since the first checks of 18.\n+        replicas: 1\n         strategy: Recreate\n         annotations:\n           reloader.stakater.com/auto: 'true'"
+   },
+   {
+    "sha": "73f1e85b643d8bc992b5031b551c3b26a00850fd",
+    "pr": 5643,
+    "at": "2026-12-29T20:19:07Z",
+    "patch": "@@ -18,7 +18,8 @@ spec:\n   upgrade:\n     cleanupOnFail: true\n     remediation:\n-      retries: 2\n+      # OP1584: no rollback. Helm would put 17 back on a database that 18 has changed.\n+      retries: 0\n   values:\n     defaultPodOptions:\n       dnsConfig:\n@@ -37,11 +38,13 @@ spec:\n         annotations:\n           reloader.stakater.com/auto: 'true'\n         initContainers:\n-          migrate-seed:\n+          # OP1584: keeps a dump and repairs the forms, once, just before the upgrade.\n+          # It must stay at 17.9.12. It goes away when the upgrade is accepted.\n+          before-upgrade:\n             image:\n               repository: docker.io/openproject/openproject\n               tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6\n-            env:\n+            env: &upgrade-env\n               RAILS_ENV: production\n               BIND: 127.0.0.1\n               PORT: '8080'\n@@ -82,14 +85,35 @@ spec:\n                 memory: 2Gi\n             command:\n             - bash\n-            - -ec\n-            - until pg_isready -h openproject-db-rw.frontend.svc.cluster.local -U\n-              openproject >/dev/null 2>&1; do sleep 2; done; exec /app/docker/prod/seeder\n+            - /upgrade/before-upgrade.sh\n+          migrate-seed:\n+            dependsOn: before-upgrade\n+            image:\n+              repository: docker.io/openproject/openproject\n+              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.\n+              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385\n+            env: *upgrade-env\n+            envFrom:\n+            - secretRef:\n+                name: openproject-secret\n+            securityContext:\n+              runAsNonRoot: true\n+              runAsUser: 1000\n+              runAsGroup: 1000\n+              allowPrivilegeEscalation: false\n+              capabilities:\n+                drop:\n+                - ALL\n+            resources: *id001\n+            command:\n+            - bash\n+            - /upgrade/upgrade.sh\n         containers:\n           app:\n             image:\n               repository: docker.io/openproject/openproject\n-              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6\n+              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.\n+              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385\n             env:\n               RAILS_ENV: production\n               BIND: 127.0.0.1\n@@ -210,15 +234,17 @@ spec:\n               limits:\n                 memory: 128Mi\n       worker:\n-        replicas: 1\n+        # OP1584: off during the upgrade. A follow-up sets it to 1 when 18 is accepted.\n+        replicas: 0\n         strategy: Recreate\n         annotations:\n           reloader.stakater.com/auto: 'true'\n         initContainers:\n           wait-for-database:\n             image:\n               repository: docker.io/openproject/openproject\n-              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6\n+              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.\n+              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385\n             env:\n               RAILS_ENV: production\n               BIND: 127.0.0.1\n@@ -278,7 +304,8 @@ spec:\n           app:\n             image:\n               repository: docker.io/openproject/openproject\n-              tag: 17.9.12-slim@sha256:f3c7aa0e1e910b5bd414bf854b31645f7414da4a2e6697053b1324b08b1ae1e6\n+              # OP1584: never put 17.9.12 back by tag or revert, only with PR 5644.\n+              tag: 18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385\n             env:\n               RAILS_ENV: production\n               BIND: 127.0.0.1\n@@ -372,13 +399,26 @@ spec:\n           web:\n             app:\n             - path: /var/openproject/assets\n+            before-upgrade:\n+            - path: /var/openproject/assets\n             migrate-seed:\n             - path: /var/openproject/assets\n           worker:\n             app:\n             - path: /var/openproject/assets\n             wait-for-database:\n             - path: /var/openproject/assets\n+      upgrade-scripts:\n+        type: configMap\n+        name: openproject-upgrade\n+        advancedMounts:\n+          web:\n+            before-upgrade:\n+            - path: /upgrade\n+              readOnly: true\n+            migrate-seed:\n+            - path: /upgrade\n+              readOnly: true\n       nginx-config:\n         type: configMap\n         name: openproject-nginx"
+   }
+  ]
+ },
+ "runners": {
+  "hr": {
+   "metadata": {
+    "name": "arc-sigo-alumni",
+    "namespace": "arc-runners",
+    "generation": 6
+   },
+   "spec": {
+    "chartRef": {
+     "kind": "OCIRepository",
+     "name": "arc-runner-scale-set"
+    },
+    "values": {
+     "template": {
+      "spec": {
+       "containers": [
+        {
+         "name": "runner",
+         "image": "ghcr.io/thaynes43/actions-runner:0.1.4@sha256:ee66f4e40b611c41d498e9e45df986f3b20c949b8ec8200f6e2b31088349c854"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "status": {
+    "conditions": [
+     {
+      "lastTransitionTime": "2026-12-29T03:37:27Z",
+      "message": "Helm upgrade succeeded for release arc-runners/arc-sigo-alumni.v7 with chart gha-runner-scale-set@0.15.1+2ae7e43db610",
+      "observedGeneration": 6,
+      "reason": "UpgradeSucceeded",
+      "status": "True",
+      "type": "Ready"
+     },
+     {
+      "lastTransitionTime": "2026-12-29T03:37:27Z",
+      "message": "Helm upgrade succeeded for release arc-runners/arc-sigo-alumni.v7 with chart gha-runner-scale-set@0.15.1+2ae7e43db610",
+      "observedGeneration": 6,
+      "reason": "UpgradeSucceeded",
+      "status": "True",
+      "type": "Released"
+     }
+    ],
+    "history": [
+     {
+      "action": "upgrade",
+      "apiVersion": "v2",
+      "appVersion": "0.15.1",
+      "chartName": "gha-runner-scale-set",
+      "chartVersion": "0.15.1+2ae7e43db610",
+      "configDigest": "sha256:4c91a9b485c474fe0a427676ed1f993e1159ebc941b9915bfff6e55c9d10b26d",
+      "digest": "sha256:acd5564e1d129499f6287a239a3ebc38a6dfa2c0d472026e498b7cb52016083a",
+      "firstDeployed": "2026-10-07T14:59:16Z",
+      "lastDeployed": "2026-12-29T03:37:22Z",
+      "name": "arc-sigo-alumni",
+      "namespace": "arc-runners",
+      "ociDigest": "sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365",
+      "status": "deployed",
+      "version": 7
+     },
+     {
+      "apiVersion": "v2",
+      "appVersion": "0.15.1",
+      "chartName": "gha-runner-scale-set",
+      "chartVersion": "0.15.1+2ae7e43db610",
+      "configDigest": "sha256:8306707723a481fc98df41b0127d8fbc79d833178b14ab06c1f890bc63961dae",
+      "digest": "sha256:90e744c76754d30786d71efe38102c9733c6b7352901a3c408d723a5ca224fdb",
+      "firstDeployed": "2026-10-07T14:59:16Z",
+      "lastDeployed": "2026-12-15T03:15:29Z",
+      "name": "arc-sigo-alumni",
+      "namespace": "arc-runners",
+      "ociDigest": "sha256:2ae7e43db61047aa3c4182e73c8f58ace35e796fa07d41b64fb3c39e81e1f365",
+      "status": "superseded",
+      "version": 6
+     }
+    ],
+    "inventory": {
+     "entries": [
+      {
+       "id": "arc-runners_arc-sigo-alumni-gha-rs-no-permission__ServiceAccount",
+       "v": "v1"
+      },
+      {
+       "id": "arc-runners_arc-sigo-alumni-gha-rs-manager_rbac.authorization.k8s.io_Role",
+       "v": "v1"
+      },
+      {
+       "id": "arc-runners_arc-sigo-alumni-gha-rs-manager_rbac.authorization.k8s.io_RoleBinding",
+       "v": "v1"
+      },
+      {
+       "id": "arc-runners_arc-sigo-alumni_actions.github.com_AutoscalingRunnerSet",
+       "v": "v1alpha1"
+      }
+     ]
+    },
+    "lastAttemptedConfigDigest": "sha256:4c91a9b485c474fe0a427676ed1f993e1159ebc941b9915bfff6e55c9d10b26d",
+    "lastAttemptedGeneration": 6,
+    "lastAttemptedRevision": "0.15.1+2ae7e43db610",
+    "observedGeneration": 6
+   }
+  }
+ }
+}

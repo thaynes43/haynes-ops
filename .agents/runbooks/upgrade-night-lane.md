@@ -777,6 +777,10 @@ that has a blocker gets no further check. Live mode does not run the shadow.
   replace an earlier real one for the same head; `at` is the time of the answer. The text
   does not change.
 
+In dry run, the tick log line `the expired live change lock still needs a proved outcome from
+history` is a standing question about an old live lock, not a finding of that tick;
+`summary.pilot_shadow_lane.tick` has the answer.
+
 It only reads. Every command goes through the tick's read-only runner. It is handed no
 write function. At most 5 PRs a tick get the runtime reads (the head commit, the chart
 source, the leaf's namespace when the tick has not read it, one Prometheus query, the
@@ -1892,11 +1896,11 @@ on the tick's own clock; on the first read the fact waits and says since when.
 | Fact | What is read | Fails when | Unreadable when |
 |---|---|---|---|
 | `source` | GitRepository `flux-system/haynes-ops` `status.artifact.revision` contains the merge commit (position on main from the tick's one commit-range read, else a GitHub compare) | (waits) | the revision or the compare cannot be read |
-| `applied` | the target's own Kustomizations (`settleScope`: those whose `spec.path` is the target or below) have a `lastAppliedRevision` that contains the merge and are settled; the `dependsOn` chain and the Kustomizations that apply the target are settled (`fluxStates`, story 551) | on two reads: `not-applied` (attempted the merge and failing), `not-ready` (applied it and failing) | no Kustomization applies the target; one is suspended; it waits on a failing dependency; a chain Kustomization or an applier is failing (not charged to the update) |
+| `applied` | the target's own Kustomizations (`settleScope`: those whose `spec.path` is the target or below) have a `lastAppliedRevision` that contains the merge and are settled; the `dependsOn` chain and the Kustomizations that apply the target are settled (`fluxStates`, story 551) | on two reads: `not-applied` (attempted the merge and failing; not when that failure is proved older than the merge, [below](#not-charged-to-an-update-op1600)), `not-ready` (applied it and failing) | no Kustomization applies the target; one is suspended; it waits on a failing dependency; a chain Kustomization or an applier is failing (not charged to the update) |
 | `helmreleases` | the HelmReleases in those inventories (and with their Flux labels) are settled and their last release is `deployed` | `not-applied`: failing, or its last release failed, on two reads | a HelmRelease is missing or suspended |
 | `pods` | in pods made at or after the merge, the update's containers (init containers included) | `crash-loop`; `image-pull`; `not-ready`: CreateContainerConfigError, CreateContainerError or RunContainerError on two reads | pods unreadable; the same in another container; a Pending pod (with the scheduler's reason) |
 | `alerts` | Prometheus `/api/v1/alerts`, critical and firing, traced by R5's `alertSubject`; new means `activeAt` at or after the merge; Prometheus's start from `/api/v1/status/runtimeinfo` | `critical-alert`: a new alert whose subject belongs to the target or its chain | Prometheus or its start unreadable; a new alert within `prometheus_restart_slack_seconds` (300) of a Prometheus restart after the merge (a rule with no `for:` restarts its clock); a new alert in a target namespace that cannot be traced, or names no workload; for a cluster-wide target, a new alert with no namespace |
-| `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart | `wrong-image`: the old version with nothing rolling; a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
+| `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart; else the HelmReleases of its GitHub runner sets ([below](#not-charged-to-an-update-op1600)) | `wrong-image`: another version with nothing rolling; a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; none of them when a later merge on main is proved to have put that version there (then `not-applicable`, below); `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
 | `exercised` | a CronJob whose template names the update: the newest finished Job from the new template made since the merge (a newer one still running does not hide it) | `job-failed`: that Job failed, the last finished old-template Job did not fail too, and the last kept run created before the merge is from the old template, completed by the merge, matches `status.lastSuccessfulTime`, and has no later scheduled run before the merge (schedule and time zone read with `nextCron`); `lastScheduleTime` must not name a later pre-merge run | Jobs unreadable; the CronJob suspended; the last old-template Job failed too; the last pre-merge run is missing, unfinished at the merge, or lacks the timestamp and schedule evidence. The detail names the last kept success and its completion time, plus `lastSuccessfulTime` (or their absence). None yet waits for the first run, with its schedule, last run and next run |
 | `rollout` | each inventoried Deployment, StatefulSet and DaemonSet: controller generation observed; desired replicas updated and Ready (available too for Deployments and DaemonSets; StatefulSet revisions match); that many pods by owner, of one template, none terminating, all Ready. Zero desired replicas are distinguishable from replicas not yet created | (waits for incomplete generation/counts or pods) | the controller list, controller object, generation, desired count or pods cannot be read |
 | `app-check` | every matching Gatus series for each endpoint, mapped by the target's inventoried `<APP>-gatus-ep` ConfigMap and exact live `group`, `name`, `key` labels; raw `gatus_results_endpoint_success` samples from Prometheus after observed rollout completion | `not-ready`: a failing series after rollout and a passing sample for that same series before the update, with every series readable; the existing other-change rule still governs own-regression and the revert decision | unreadable or partly unparseable inventory, failed read, missing or duplicate series identity, no sample newer than observed rollout completion, stale sample, or a failure with no passing pre-update sample; only a completely parsed inventory with no shared-component endpoint is `not-applicable` |
@@ -1906,6 +1910,33 @@ on the tick's own clock; on the first read the fact waits and says since when.
 `workloads` appears as an extra unreadable fact when an inventory cannot be read. Facts
 are read in order: until `source` passes, the rest wait; `image`, `exercised`, `rollout` and
 `app-check` and `stable` wait until `applied` passes and the HelmReleases are settled.
+
+#### Not charged to an update (OP1600)
+
+Three answers were wrong in the night of 2026-12-30. Each now has its own proof. Without the
+proof the stricter answer above stands.
+
+- **A failure older than the merge.** A Kustomization that attempted the merge and did not
+  apply it is listed in the detail (`failing since before the merge: …`) and not charged when
+  both of these hold. (1) The newest entry of its `status.history` is this failed health
+  check, at the attempted revision, began before the merge, and has no other result after it.
+  Flux keeps one entry per digest of the built manifests and result, so the update changed
+  nothing that this Kustomization applies. (2) The Ready message names only Jobs, and each has
+  been `Failed` since before the merge. The Ready condition's own `lastTransitionTime` proves
+  nothing: Flux rewrites it on every retry. A recovery compares with the first merge, not with
+  the revert. The other facts of the update are read as usual.
+- **Replaced by a later merge.** Only when `image` would say `wrong-image`, the verifier reads
+  the commits on main that changed one of the update's files after its merge, up to the
+  revision Flux has. When one of them takes the update's version out, and the newest that sets
+  either version sets exactly the one in place (tag and digest), the update was replaced. The
+  detail names the version, the commit and the PR. A commit that puts the update back, a patch
+  GitHub does not give, or more than 10 such commits is no proof. A recovery is never asked.
+- **GitHub runners.** Runner pods exist only while a job runs. For a target with no
+  Deployment, StatefulSet, DaemonSet or CronJob, `image` reads the HelmReleases whose
+  inventory holds an `AutoscalingRunnerSet`: the version their values name for the runner
+  pods, when exactly those values were released (`configDigest`) and no `valuesFrom` or
+  post-renderer can change them. Another version there, or a runner pod of the new version
+  that cannot start, is `cannot-tell`. An app with a workload never takes this path.
 
 **App check (story 755).** The fact is named `app-check`: `pass`, `fail`,
 `not-applicable` (said in words), or `unreadable` with “cannot tell”; while rollout or
@@ -1978,7 +2009,10 @@ update's:
 
 **The verdict.** `failed` when any fact fails; else `cannot-tell` when any is unreadable;
 else `not-yet` (with what it waits for); else `verified`. An unreadable fact never yields a
-pass. A merge with no cluster effect (a GitHub Action, a script outside `kubernetes/`) has
+pass. An update that a later merge replaced is `replaced` instead of `verified`: at once when
+nothing of it is left to judge, else when the rest has passed. It is final and says neither
+good nor bad. Another failing fact still makes it `failed`, but never its own regression, so
+an update that is no longer there is never reverted. A merge with no cluster effect (a GitHub Action, a script outside `kubernetes/`) has
 nothing in the cluster to verify: its facts are `not-applicable` and it is verified.
 
 **Other changes** (Tom's ruling Q-548-04). Every verdict lists the other commits on main after
@@ -2021,8 +2055,8 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   has the counts and the verdicts by PR. A practice verdict never writes the history, never
   opens a pull request, never reverts, and changes no merge verdict, no lock, no PR record and
   none of the tick's own keys. Each record shows the events it would write (`would_write`),
-  checked against the item with the format's `applyEvent`. A practice verdict that is verified
-  or failed is final: kept, and not judged again.
+  checked against the item with the format's `applyEvent`. A practice verdict that is verified,
+  failed or replaced is final: kept, and not judged again.
 - **The memory is kept** when the verifier fails, when it cannot read `upgrade-lane-state` or
   the history, and when its time budget runs out: then it writes nothing. A tick that cannot
   list the practice candidates (no install time) drops no open record.
@@ -2030,7 +2064,9 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   `night.verify.write_history_events: true` (git ships `false`): `verified`;
   `verification-failed` with the failing fact's class (its own regression: `failed`, a revert
   is owed, story 753); `escalated` with class `cannot-tell-which-change` (a person owns it; no
-  revert is owed); `awaiting-pin`. Not yet and cannot tell write nothing. The history refuses a
+  revert is owed); `escalated` with class `replaced` (no revert is owed; until a person closes
+  the item with `resolved`, it holds the lane's next merge, because the format has no edge
+  that closes a replaced merge by itself); `awaiting-pin`. Not yet and cannot tell write nothing. The history refuses a
   verifier event on an item whose current attempt the lane did not make.
 
 **Budget.** Per tick at most `max_items_per_tick` (12) updates, the least recently judged
@@ -2052,7 +2088,8 @@ go, and an open record is dropped only last (`summary.verify.trimmed_open`).
   only when a HelmRelease is settled on another chart;
 - GitHub: one compare plus one read per commit on main since the oldest open merge (at most
   60), one read of the oldest merge's files, and per own-image source one build-run read and
-  one read per pin candidate;
+  one read per pin candidate. Only for an image that would be called wrong: one commit list per
+  file of the update (at most 10) and one read per later commit on it (at most 10);
 - Prometheus: `/api/v1/alerts` and `/api/v1/status/runtimeinfo`.
 
   Measured on 2026-11-13 from a session pod, last night's five merges: 24 reads (12 GitHub, 12
@@ -2092,6 +2129,11 @@ recorded. At 14:26:13Z all four were still not yet: "recorded 322 s ago; read ag
 one other change, #4873 on its chain (`network/traefik-external`); the others listed none. The
 selftest's fixture is that night, captured read-only
 (`scripts/upgrade-agent/fixtures/verify-20261113.json`).
+
+On 2026-12-30 three practice merges were judged again with OP1600. #5166 (OpenProject 17.9.12)
+is replaced by 18.0.3 (#5643), and #5591 (the runner image) is verified. #5523 (app-template
+5.5.2) no longer fails, but stays `cannot-tell`: Gatus has no series for `ollama-prime` and
+`panel-gateway`, which `app-check` needs (see Known limits).
 
 ### What pods alone cannot tell (story 755)
 
@@ -2136,6 +2178,12 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
   template; its hash cannot be checked against the Deployment through its ReplicaSet.
 - A package the target names only outside a container image, a CronJob template or a chart
   (a CRD URL, a kustomize remote resource) is `cannot-tell`.
+- Only a failed Job can prove a failure older than the merge (OP1600). A Kustomization that has
+  long failed for another reason, or whose own manifests the update changed, still fails it.
+- A replaced version is found only in an `image:`, `tag:` or `version:` line whose image or
+  chart is named within the same hunk of the patch. Any other layout stays `wrong-image`.
+- A verified runner set proves the image that was released, not that a job ran in it. The lane
+  cannot read `EphemeralRunner` objects, so runners that failed and left no pod do not show.
 - A failed new-template CronJob run is the update's regression only with positive evidence
   that its last run before the merge succeeded (story 878). The next scheduled run after
   the retained old Job's **creation**, in the CronJob's time zone, must be at or after the
@@ -2500,7 +2548,8 @@ carry. The `short_name` fact shortens the package path before capping it.
    ends, comes first under `NEED YOU`, with its name and `NOT taken back` (OP556). One given up
    shows once, in the first message after it. A revert that did not help shows there as
    `taken back, but still not healthy`, and one whose result was never proved as
-   `taken back, recovery not confirmed`.
+   `taken back, recovery not confirmed`. A merge of the lane that a later merge replaced before
+   it was verified shows there as `replaced by a later merge; close it` (OP1600).
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target
@@ -2509,7 +2558,9 @@ carry. The `short_name` fact shortens the package path before capping it.
    of first appearance in the span. Newest is determined by merge time, including digest
    updates, rather than input order or a version-string comparison. These are activity
    counts: a target subsequently reverted in the span stays counted, with `: reverted`
-   on its upgrade line. A later re-merge is unmarked. New revert facts keep `reverted_at`
+   on its upgrade line. A later re-merge is unmarked. An update that a later merge replaced
+   reads `: replaced by <version>` there (OP1600) and is no failure; when that later merge is
+   in the span too, only its own line shows. New revert facts keep `reverted_at`
    separately from the last recovery verdict's `at`; older facts use their existing `at`.
 
 **Reason vocabulary.** Each reason phrase is at most four words; multiple facts on one
@@ -2815,7 +2866,7 @@ and `lane_refusal`: the first of each of the step's lists), `owed_work`
 (`paused`, `control`, `outstanding` as a count, `revert`), `activity` (`action`, `pr`),
 `pilot_first_blocker`, `pilot_shadow` (dry-run only: `checked` and `unchecked` as counts,
 `qualifying`, `first_lane_blocker`, `not_checked`, `error`), `verifier` (counts of
-candidates, evaluated, verified, failed, not yet, cannot tell and needs a person), `history`
+candidates, evaluated, verified, failed, not yet, cannot tell, replaced and needs a person), `history`
 (`write`, `written`, `events`),
 `github_writes`, `github_writes_by_kind`, `counts`, `error`, `state` (`written`, `failed`,
 `written; the verifier memory failed`, `not written`, `not written (local run)`,
@@ -3042,7 +3093,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)
 bash scripts/upgrade-agent/gate-morning-selftest.sh          # story 554: the 06:30 sender: priority -1, no summary, not finished, bytes not characters, three attempts, the missed night, hostile text runs nothing

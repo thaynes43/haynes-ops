@@ -390,6 +390,24 @@ section('4a. a failed merge that stays in place, and the pilot of the night (OP5
   ok(line(night(undefined)) === null && !('pilot_night' in night(undefined).morning.facts), 'no pilot this night: no line and no fact');
 }
 
+section('4b. an update that a later merge replaced (OP1600)');
+{
+  const pkg = 'docker.io/openproject/openproject', gone = (o = {}) => vrec(5166, pkg, { verdict: 'replaced', replaced_by: [{ name: pkg, to: '18.0.3-slim', pr: 5643, sha: '7'.repeat(40) }], ...o });
+  const items = { k: { name: pkg, to: '17.9.12-slim', pr: 5166 }, n: { name: pkg, to: '18.0.3-slim', pr: 5643 } };
+  const events = [ev('merged', '2026-11-13T06:00:00Z', 'k', 5166)];
+  const m = compose({ doc: { events, items }, verify: { k: gone() } }).morning;
+  ok(m.text === `Updates 13 Nov (dry-run): ${quietCounts.replace('0 in', '1 in')}\nUPGRADED:\n- openproject 17.9.12-slim: replaced by 18.0.3-slim`, 'said on its own upgrade line: no failure, nothing for the reader, not still being checked', m.text);
+  ok(m.facts.replaced[0].pr === 5166 && m.facts.replaced[0].by_pr === 5643 && m.facts.failed.length === 0 && m.facts.checking.length === 0, 'the facts name the later merge', JSON.stringify(m.facts.replaced));
+  const newer = compose({ doc: { events: [...events, ev('merged', '2026-11-13T07:00:00Z', 'n', 5643)], items }, verify: { k: gone() } }).morning.text;
+  ok(newer.endsWith('UPGRADED:\n- openproject 18.0.3-slim'), 'with the later merge in the same message, its own line says it', newer);
+  ok(!('replaced' in compose({ verify: { k: gone({ verdict_at: '2026-11-11T06:00:00Z' }) } }).morning.facts) && !('replaced' in compose().morning.facts), 'one from before the message\'s span is not repeated, and a night without one has no new field');
+  const own = compose({ mode: 'live', doc: { events: [...events, ev('escalated', '2026-11-13T08:00:00Z', 'k', 5166, { class: 'replaced' })], items }, verify: { k: gone({ practice: false }) } }).morning.text;
+  ok(lines(own)[0].includes('0 reverted, 0 failed verification, 1 need you') && own.includes('NEED YOU:\n- #5166 openproject: replaced by a later merge; close it') && !/NOT taken back|FAILED/.test(own), 'the lane\'s own one asks a person to close it, and is not called failed', own);
+  const many = Array.from({ length: 60 }, (_, n) => ({ id: `m${n}`, pr: 6000 + n }));
+  const long = compose({ doc: { events: many.map(x => ev('merged', '2026-11-13T06:00:00Z', x.id, x.pr)), items: Object.fromEntries(many.map(x => [x.id, { name: `package-${x.pr}`, to: '1.0.0', pr: x.pr }])) }, verify: Object.fromEntries(many.map(x => [x.id, gone({ pr: x.pr, name: `package-${x.pr}`, replaced_by: [{ to: '9'.repeat(200), pr: 1 }] })])) }).morning;
+  ok(long.bytes <= 1000 && long.lines_cut > 0 && lines(long.text).every(l => l.length < 120), 'the byte limit holds, and a long version is cut', `${long.bytes}`);
+}
+
 section('5. finish by the last local tick, including DST');
 {
   const start = compose({ prevText: JSON.stringify(PREV), now: at('2026-11-13T06:00:00Z') });

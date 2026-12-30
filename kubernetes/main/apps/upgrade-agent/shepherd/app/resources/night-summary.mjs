@@ -31,6 +31,7 @@
 export const SUMMARY_SCHEMA = 'haynes.upgrade-morning/v1';
 export const DELIVERY_KEYS = Object.freeze(['morning_text', 'morning_night', 'morning_composed_at', 'morning_ticks', 'morning_last_tick', 'morning_last_tick_expected', 'morning_mode']);
 const parse = s => { try { return JSON.parse(s); } catch { return null; } };
+const uniq = a => [...new Set(a)];
 const iso = ms => new Date(ms).toISOString();
 
 export function summaryConfig(rules) {
@@ -206,6 +207,8 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     const base = { pr: r.pr, ...nameFields(r.name, N), practice: !!r.practice };
     if (r.verdict === 'verified' && inWindow(r.verdict_at)) facts.verified.push(base);
     else if (r.verdict === 'failed' && (inWindow(r.verdict_at) || !r.final)) facts.failed.push({ ...base, attribution: r.attribution || null, why: clean((r.failing || []).map(f => `${f.fact} ${f.class}`).join(', '), R) });
+    // OP1600: a later merge put another version in its place: said on its upgrade line, no failure
+    else if (r.verdict === 'replaced' && inWindow(r.verdict_at)) (facts.replaced ??= []).push({ ...base, by: clean(uniq((r.replaced_by || []).map(x => x.to)).join(', '), 24), by_pr: r.replaced_by?.[0]?.pr ?? null });
     else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
     const finalPractice = r.practice === true && r.final === true;
     if (r.needs_person && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
@@ -316,7 +319,9 @@ const NOT_REVERTED = {
 };
 // It was taken back, and the target is not well, or was never read as well.
 const NOT_PROVED = 'recovery-not-proved';
-const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed' };
+// OP1600: or a later merge replaced it before it was verified. Nothing failed, but the lane holds
+// its next merge until a person closes the item in the history.
+const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed', replaced: 'replaced by a later merge; close it' };
 
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));
@@ -450,7 +455,8 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   // target. Recovery timestamps must not make a later re-merge look reverted. Older facts
   // have only at, which is the best timestamp available for their revert.
   const wasReverted = x => facts.reverted.some(r => packageKey(r) === packageKey(x) && (!r.to || r.to === x.to) && Date.parse(r.reverted_at || r.at) >= Date.parse(x.at));
-  group('UPGRADED:', [...upgrades.values()].map(x => `- ${displayName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}${wasReverted(x) ? ': reverted' : ''}`));
+  const replacedBy = x => (facts.replaced || []).find(r => r.pr === x.pr)?.by;
+  group('UPGRADED:', [...upgrades.values()].map(x => `- ${displayName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}${wasReverted(x) ? ': reverted' : replacedBy(x) ? `: replaced by ${replacedBy(x)}` : ''}`));
   const maxBytes = cfg.max_bytes || 1000;
   const fitWithCoverage = rows => {
     const fitted = fit(rows, maxBytes);

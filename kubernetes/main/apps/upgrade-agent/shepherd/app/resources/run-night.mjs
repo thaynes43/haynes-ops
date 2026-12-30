@@ -76,7 +76,7 @@
 // STORY 553 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/553):
 // before selection and before the history write, night-verify.mjs judges, read-only, each
 // merged update the history holds in merged_unverified or awaiting_pin: verified, failed,
-// not-yet or cannot-tell, fact by fact, with the other changes on main since the merge. In
+// not-yet, cannot-tell or replaced, fact by fact, with the other changes on main since the merge. In
 // dry-run it practises on merges the lane did not make; those verdicts go to data.verify and
 // data.verify_table on upgrade-lane-state and never to the history. A verdict on the lane's
 // own merge becomes history events only with night.verify.write_history_events (git ships
@@ -995,7 +995,7 @@ export function tickEvidence(summary, extra = {}) {
       verifier: v.error ? { error: scrubEvidence(v.error) } : {
         candidates: Number.isSafeInteger(v.candidates) ? v.candidates : null, evaluated: evLen(v.evaluated),
         verified: evLen(v.verdicts?.verified), failed: evLen(v.verdicts?.failed), not_yet: evLen(v.verdicts?.['not-yet']),
-        cannot_tell: evLen(v.verdicts?.['cannot-tell']), needs_person: evLen(v.needs_person) },
+        cannot_tell: evLen(v.verdicts?.['cannot-tell']), replaced: evLen(v.verdicts?.replaced), needs_person: evLen(v.needs_person) },
       history: h.error ? { error: scrubEvidence(h.error), write: scrubEvidence(h.write, 16) }
         : { write: scrubEvidence(h.write, 16), written: h.written === true, events: Number.isSafeInteger(h.events) ? h.events : null },
       github_writes: Number.isSafeInteger(s.github_writes) ? s.github_writes : null, github_writes_by_kind: by,
