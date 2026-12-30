@@ -307,19 +307,28 @@ export function factSource(m, ctx) {
 //     changed nothing this Kustomization applies, and its health check failed all along;
 //   - the message names what fails: only Jobs, each Failed since before the merge (a Failed Job
 //     never recovers, and one made again has a new time).
+// Returns { why, unsure }. unsure: the proof stands but is not complete, so it is cannot-tell and
+// charges nobody: the Jobs could not be read, or something else of the Kustomization may fail too
+// (the health check stops at the first Failed object and names no other one, so only a check
+// that reads nothing but the named Jobs proves that nothing else does).
 function failingBefore(k, attempted, since, ctx) {
   const t = Date.parse(since), ready = (k.status?.conditions || []).find(c => c.type === 'Ready');
   const [h, ...rest] = k.status?.history || [];
   if (ready?.reason !== 'HealthCheckFailed' || h?.lastReconciledStatus !== ready.reason || M.revisionSha(h.metadata?.revision) !== attempted) return null;
   if (!(Date.parse(h.firstReconciled) < t) || !rest.every(x => Date.parse(x.lastReconciled) <= Date.parse(h.firstReconciled))) return null;
-  const jobs = [];
+  const jobs = new Map(), unsure = [];
   for (const item of (/: \[(.+)\]$/.exec(ready.message || '')?.[1] ?? '').split(', ')) {
     const [, ns, name] = /^Job\/([a-z0-9.-]+)\/([a-z0-9.-]+) status: 'Failed'$/.exec(item) || [];
-    const at = name && (ctx.pods(ns)?.jobs?.items || []).find(j => j.metadata?.name === name)?.status?.conditions?.find(c => c.type === 'Failed' && c.status === 'True')?.lastTransitionTime;
-    if (!(Date.parse(at) < t)) return null;
-    jobs.push(`Job ${ns}/${name}, failed at ${at}`);
+    if (!name) return null;
+    const list = ctx.pods(ns)?.jobs?.items;
+    const at = list?.find(j => j.metadata?.name === name)?.status?.conditions?.find(c => c.type === 'Failed' && c.status === 'True')?.lastTransitionTime;
+    if (list && !(Date.parse(at) < t)) return null;
+    if (!list) unsure.push(`when Job ${ns}/${name} failed (Jobs in ${ns} could not be read)`);
+    jobs.set(`${ns}/${name}`, `Job ${ns}/${name}, failed at ${at ?? 'an unread time'}`);
   }
-  return `the same manifests failed the same health check since ${h.firstReconciled} (${jobs.join('; ')})`;
+  const checks = k.spec?.healthChecks || [];
+  if (k.spec?.wait === true || !checks.length || !checks.every(c => c.kind === 'Job' && jobs.has(`${c.namespace}/${c.name}`))) unsure.push('whether anything else of it fails (its health check reads more than it names)');
+  return { why: `the same manifests failed the same health check since ${h.firstReconciled} (${[...jobs.values()].join('; ')})`, unsure };
 }
 
 // A failing Kustomization of the target fails only on two reads min_stable_seconds apart (N2):
@@ -343,7 +352,8 @@ export function factApplied(m, sc, ctx, seen = {}, next = {}, since = null) {
       else if (has === true) parts.push(twice(`ks:${id}`, `Kustomization ${id} applied ${short(applied)} and is failing: ${s.why}`, 'not-ready', seen, next, ctx.now, minMs));
       else if (attempted && ctx.contains(m, attempted) === true) {
         const before = failingBefore(k, attempted, since, ctx);
-        if (before) older.push(`Kustomization ${id}: ${before}`);
+        if (before?.unsure.length) parts.push({ r: 'unreadable', d: `Kustomization ${id}: ${before.why}; cannot tell ${before.unsure.join(' or ')}` });
+        else if (before) older.push(`Kustomization ${id}: ${before.why}`);
         else parts.push(twice(`ks:${id}`, `Kustomization ${id} attempted ${short(attempted)} and did not apply it: ${s.why}`, 'not-applied', seen, next, ctx.now, minMs));
       } else parts.push({ r: 'unreadable', d: `Kustomization ${id} is failing (${s.why}) before it attempted the merge` });
       continue;
@@ -476,38 +486,55 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
 }
 
 // The versions of one package (repo) that a patch of one file adds ('+') or removes ('-'): an
-// image line that names it, or a tag (chart: version) line whose nearest repository, url or
-// chart line in its hunk does.
+// image line that names it, or a tag (chart: version) line of the same YAML block as the
+// repository or chart line that does; for an OCIRepository, ref.tag beside its url. A tag line
+// whose image the hunk does not show has repo null: it may be this package or any other.
 export function patchPins(patch, sign, repo) {
   const value = (line, key) => new RegExp(`^.\\s*(?:- )?(?:${key}):\\s*["']?(?:oci://)?([^\\s"'#]+)`).exec(line)?.[1];
+  const starts = l => l.slice(1).search(/\S/), column = l => /^.(\s*(?:- )?)/.exec(l)[1].length;
   return String(patch || '').split(/^@@.*$/m).flatMap(hunk => {
-    const rows = hunk.split('\n').filter(l => l[0] === ' ' || l[0] === sign);
+    const rows = hunk.split('\n').filter(l => (l[0] === ' ' || l[0] === sign) && /^.\s*[^\s#]/.test(l));
     return rows.flatMap((line, i) => {
       if (line[0] !== sign) return [];
       const image = parseImage(value(line, 'image')), tag = value(line, 'tag|version');
       if (image) return image.repo === repo ? [image] : [];
-      const near = tag && rows.map((l, j) => [Math.abs(i - j), value(l, 'repository|url|chart')]).filter(x => x[1]).sort((a, b) => a[0] - b[0])[0];
-      return near && normRepo(near[1]) === repo ? [parseImage(`${repo}:${tag}`)] : [];
+      if (!tag) return [];
+      const ref = /^.\s*ref:/.test(rows[i - 1] || '');
+      const near = rows.map((l, j) => [Math.abs(i - j), value(l, ref ? 'url' : 'repository|chart'), l, rows.slice(Math.min(i, j) + 1, Math.max(i, j) + 1)])
+        .filter(([, name, l, between]) => name && (ref || column(l) === column(line)) && between.every(x => starts(x) >= column(l))).sort((x, y) => x[0] - y[0])[0];
+      return !near || normRepo(near[1]) === repo ? [{ ...parseImage(`${repo}:${tag}`), repo: near ? repo : null }] : [];
     });
   });
 }
-// OP1600: the later merge on main that put the version in place now (have: { tag, digest }) where
-// this update's was, or null (not proved). The proof is in the commits that changed one of the
-// update's files after its merge, up to the revision Flux has: one of them takes the update's
-// version out, and the newest that sets either version sets `have`, so main did not put the
-// update back after it. A patch GitHub does not give, or more than 10 such commits, is no proof.
-function replacedBy(pkg, kind, have, change, ctx) {
+// OP1600: what main did with one package of the update after its merge, up to the revision Flux
+// has. The proof is in the commits that changed the files in which the merge set the update's
+// version, and it needs all of those files. { left: in how many places they still name the
+// update; by(have): the later merge that put have ({ tag, digest }) in its place, or null }.
+// by: of a file that lost the update's version, the newest commit that sets either version sets
+// have. null = not proved: a patch GitHub does not give, more than 10 such files or commits, or
+// a later tag line whose image its patch does not show (it may put the update back).
+function laterPins(pkg, kind, change, ctx) {
   const repo = normRepo(pkg.name), its = p => versionMatches(p, pkg.to, kind) === true;
-  const same = p => p.digest === have.digest && L.bareVersion(p.tag) === L.bareVersion(have.tag);
-  for (const file of (change.files || []).slice(0, 10)) {
+  const moved = [];
+  let left = 0, named = 0;
+  for (const file of change.files || []) {
+    const pins = (c, sign) => { const patch = ctx.patchOf(c, file); return patch === null ? null : patchPins(patch, sign, repo); };
+    const set = pins(change.merge_commit, '+');
+    if (!set) return null;
+    if (!set.some(its)) continue;
     const log = ctx.fileLog?.(file) || [], n = log.findIndex(c => c.sha === change.merge_commit);
-    if (n < 1 || n > 10) continue;
-    const later = log.slice(0, n).map(c => ({ ...c, patch: ctx.patchOf(c.sha, file) }));
-    if (later.some(c => c.patch === null)) continue;
-    const by = later.find(c => patchPins(c.patch, '+', repo).some(p => same(p) || its(p)));
-    if (by && patchPins(by.patch, '+', repo).some(same) && later.some(c => patchPins(c.patch, '-', repo).some(its))) return by;
+    if (n < 0 || n > 10 || ++named > 10) return null;
+    const after = log.slice(0, n).map(c => ({ ...c, plus: pins(c.sha, '+'), minus: pins(c.sha, '-')?.filter(p => p.repo && its(p)) }));
+    if (after.some(c => !c.plus || c.plus.some(p => !p.repo))) return null;
+    left += set.filter(its).length + after.reduce((sum, c) => sum + c.plus.filter(its).length - c.minus.length, 0);
+    if (after.some(c => c.minus.length)) moved.push(after);
   }
-  return null;
+  const by = have => {
+    const tagIs = p => L.bareVersion(p.tag) === L.bareVersion(have.tag), same = p => p.digest === have.digest && tagIs(p);
+    const newest = moved.map(after => ({ after, c: after.find(c => c.plus.some(p => same(p) || its(p))) })).find(x => x.c?.plus.some(same));
+    return newest ? { sha: newest.c.sha, pr: newest.c.pr, same_tag: newest.after.some(c => c.minus.some(tagIs)) } : null;
+  };
+  return { left, by };
 }
 
 // The packages of the update: the update's containers run the new version (digest or tag by
@@ -515,43 +542,52 @@ function replacedBy(pkg, kind, have, change, ctx) {
 // it is runs it; else the settled HelmReleases of its runner sets name it. A package found
 // nowhere is unreadable. A chart source failing on two reads is not-applied (M4). Where the
 // answer would be wrong-image and a later merge on main is proved to have put every version in
-// place there (replacedBy), the package is replaced: not-applicable when nothing of the update is
-// left to judge, else pass with replaced_by. change: the merge and its files; null: not asked.
+// place there (laterPins), that part is replaced: not-applicable when nothing of the update is
+// left, else pass with replaced_by, and what is left is judged. Not proved, so wrong-image, when
+// a version in place is the one from before the update (someone took it back), or when main names
+// the update in more places than run it. change: the merge and its files; null: not asked.
 export function factImage(cand, u, rollout, ctx, seen = {}, next = {}, change = null) {
   const parts = [], gone = [];
   const kind = versionKindOf(cand.type);
-  const replaced = (pkg, inPlace) => {
-    const all = change ? [...new Map(inPlace.map(({ tag, digest }) => [`${tag}@${digest}`, { tag, digest, by: replacedBy(pkg, kind, { tag, digest }, change, ctx) }])).values()] : [];
-    if (!all.length || all.some(x => !x.by)) return null;
-    const said = all.map(x => ({ name: pkg.name, to: x.tag ?? x.digest, pr: x.by.pr, sha: x.by.sha }));
+  // off: what no longer runs the update; on: in how many places something still does
+  const replaced = (pkg, off, on) => {
+    const main = change && !off.some(x => versionMatches(x, pkg.from, kind) === true) ? laterPins(pkg, kind, change, ctx) : null;
+    if (!main || main.left > on) return null;
+    const all = [...new Map(off.map(({ tag, digest }) => [`${tag}@${digest}`, { tag, digest, by: main.by({ tag, digest }) }])).values()];
+    if (all.some(x => !x.by)) return null;
+    const said = all.map(x => ({ name: pkg.name, to: cand.own_image ? 'a newer build' : x.by.same_tag && x.digest ? digestOf(x.digest).slice(0, 7) : x.tag ?? x.digest, pr: x.by.pr, sha: x.by.sha }));
     for (const x of said) if (!gone.some(g => g.name === x.name && g.to === x.to)) gone.push(x);
-    return { r: 'pass', replaced: true, d: `${pkg.name} ${pkg.to} was replaced by ${said.map(x => `${x.to} (${short(x.sha)}${x.pr ? ` #${x.pr}` : ''}, a later merge on main)`).join(', ')}` };
+    return { r: 'pass', replaced: !on, d: `${pkg.name} ${pkg.to} was replaced by ${said.map(x => `${x.to} (${short(x.sha)}${x.pr ? ` #${x.pr}` : ''}, a later merge on main)`).join(', ')}${on ? `; ${on} place(s) still run it` : ''}` };
   };
+  const places = list => new Set(list.map(c => `${wkey(c.w)}/${c.container}`)).size;
   if (!cand.packages.length || cand.packages.some(p => !p.name)) return fact('image', 'unreadable', 'the update names no package (no package table in the PR)');
   for (const pkg of cand.packages) {
     const label = `${pkg.name} ${pkg.to ?? '(no version)'}`;
     const conts = u.hits.filter(h => h.pkg === pkg), crons = u.crons.filter(c => c.pkg === pkg), charts = u.charts.filter(c => c.pkg === pkg);
+    const off = [...conts, ...crons].filter(c => versionMatches(c, pkg.to, kind) === false), on = places([...conts, ...crons].filter(c => !off.includes(c)));
     if (conts.length) {
       const unk = conts.filter(c => versionMatches(c, pkg.to, kind) === null), bad = conts.filter(c => versionMatches(c, pkg.to, kind) === false);
       if (unk.length) parts.push({ r: 'unreadable', d: `the version ${unk[0].pod}/${unk[0].container} runs (${unk[0].image}; the update is a ${kind} update)` });
       else if (bad.length) {
         const rolling = bad.some(c => rollout.get(wkey(c.w)) === 'waiting');
         parts.push(rolling ? { r: 'waiting', d: `${bad.length} container(s) still run ${bad[0].image} while ${bad[0].w.kind} ${bad[0].w.ns}/${bad[0].w.name} rolls` }
-          : replaced(pkg, bad) ?? { r: 'fail', class: 'wrong-image', d: `${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling` });
-      } else parts.push({ r: 'pass', d: `${conts.length} container(s) in ${uniq(conts.map(c => `${c.w.ns}/${c.w.name}`)).join(', ')} run ${label}` });
+          : replaced(pkg, off, on) ?? { r: 'fail', class: 'wrong-image', d: `${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling` });
+      } else parts.push({ r: 'pass', d: `${conts.length} container(s) in ${uniq(conts.map(c => `${c.w.ns}/${c.w.name}`)).join(', ')} run ${label}` }, ...(off.length ? [replaced(pkg, off, on)].filter(Boolean) : [])); // only its CronJobs replaced
       continue;
     }
     if (crons.length) {
       const unk = crons.filter(c => versionMatches(c, pkg.to, kind) === null), bad = crons.filter(c => versionMatches(c, pkg.to, kind) === false);
-      parts.push(bad.length ? replaced(pkg, bad) ?? { r: 'fail', class: 'wrong-image', d: `CronJob ${bad[0].w.ns}/${bad[0].w.name} names ${bad[0].image}, not ${label}` }
+      parts.push(bad.length ? replaced(pkg, off, on) ?? { r: 'fail', class: 'wrong-image', d: `CronJob ${bad[0].w.ns}/${bad[0].w.name} names ${bad[0].image}, not ${label}` }
         : unk.length ? { r: 'unreadable', d: `the version CronJob ${unk[0].w.ns}/${unk[0].w.name} names (${unk[0].image}; the update is a ${kind} update)` }
           : { r: 'pass', d: `CronJob ${crons.map(c => `${c.w.ns}/${c.w.name}`).join(', ')} names ${label}` });
       continue;
     }
     if (charts.length) {
+      const verOf = h => String(h.status.history[0].chartVersion || '').split('+')[0];
+      // the releases that run the update or are still on their way
+      const still = charts.filter(({ id, h }) => L.bareVersion(verOf(h)) === L.bareVersion(pkg.to) || (ctx.st.hrState.get(id) || M.fluxSettleState(h)).state !== 'settled').length;
       for (const { id, h } of charts) {
-        const last = h.status.history[0];
-        const ver = String(last.chartVersion || '').split('+')[0];
+        const last = h.status.history[0], ver = verOf(h);
         if (L.bareVersion(ver) === L.bareVersion(pkg.to) && last.status === 'deployed') { parts.push({ r: 'pass', d: `HelmRelease ${id} runs chart ${last.chartName} ${ver}` }); continue; }
         const s = ctx.st.hrState.get(id) || M.fluxSettleState(h);
         if (s.state !== 'settled') { parts.push({ r: 'waiting', d: `HelmRelease ${id} runs chart ${ver} and is ${s.state} (${s.why})` }); continue; }
@@ -559,7 +595,7 @@ export function factImage(cand, u, rollout, ctx, seen = {}, next = {}, change = 
         const src = ctx.chartSource ? ctx.chartSource(h) : null;
         if (!src) parts.push({ r: 'unreadable', d: `HelmRelease ${id} is settled on chart ${ver}; its chart source could not be read` });
         else if (src.version && L.bareVersion(src.version) === L.bareVersion(pkg.to)) parts.push({ r: 'waiting', d: `HelmRelease ${id} is settled on chart ${ver}; its source ${src.id} has ${src.version}` });
-        else if (src.state === 'settled') parts.push((src.version && replaced(pkg, [{ tag: src.version, digest: null }])) || { r: 'fail', class: 'wrong-image', d: `HelmRelease ${id} runs chart ${ver}, and its source ${src.id} is settled on ${src.version ?? 'an unreadable version'}, not ${pkg.to}` });
+        else if (src.state === 'settled') parts.push((L.bareVersion(src.version) === L.bareVersion(ver) && replaced(pkg, [{ tag: ver, digest: null }], still)) || { r: 'fail', class: 'wrong-image', d: `HelmRelease ${id} runs chart ${ver}, and its source ${src.id} is settled on ${src.version ?? 'an unreadable version'}, not ${pkg.to}` });
         else if (src.state === 'failing') parts.push(twice(`src:${src.id}`, `HelmRelease ${id} runs chart ${ver}; its source ${src.id} is failing (${src.why || 'no reason'})`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3));
         else parts.push({ r: 'waiting', d: `HelmRelease ${id} runs chart ${ver}; its source ${src.id} is ${src.state}` });
       }
@@ -580,10 +616,12 @@ function runnerPart(runners, pkg, kind, label, replaced, ctx) {
   const id = h => `${h.metadata.namespace}/${h.metadata.name}`, unread = d => ({ r: 'unreadable', d });
   const loose = runners.find(({ h }) => { const released = h.status?.history?.[0]?.configDigest; return !released || released !== h.status.lastAttemptedConfigDigest || h.spec.valuesFrom?.length || h.spec.postRenderers?.length; });
   if (loose) return unread(`whether HelmRelease ${id(loose.h)} released the runner image its values name (${loose.image})`);
-  const bad = runners.filter(r => versionMatches(r, pkg.to, kind) !== true);
-  if (bad.length) return replaced(pkg, bad) ?? unread(`HelmRelease ${id(bad[0].h)} names ${bad[0].image} for its runner pods, not ${label}`);
+  const on = runners.filter(r => versionMatches(r, pkg.to, kind) === true), bad = runners.filter(r => !on.includes(r));
+  const gone = bad.length ? replaced(pkg, bad, on.length) : null;
+  if (bad.length && !gone) return unread(`HelmRelease ${id(bad[0].h)} names ${bad[0].image} for its runner pods, not ${label}`);
+  if (gone?.replaced) return gone;
   let live = 0;
-  for (const ns of uniq(runners.map(r => r.h.metadata.namespace))) {
+  for (const ns of uniq(on.map(r => r.h.metadata.namespace))) {
     const pods = ctx.pods(ns)?.pods?.items;
     if (!pods) return unread(`pods in ${ns} (runner pods of ${label})`);
     const mine = current(pods).filter(p => (p.metadata.ownerReferences || []).some(o => o.kind === 'EphemeralRunner')).flatMap(containersOf).filter(c => c.repo === normRepo(pkg.name) && versionMatches(c, pkg.to, kind) === true);
@@ -591,7 +629,7 @@ function runnerPart(runners, pkg, kind, label, replaced, ctx) {
     if (stuck) return unread(`runner pod ${stuck.pod} container ${stuck.container} is ${stuck.waiting}: cannot tell whether ${label} starts`);
     live += uniq(mine.map(c => c.uid)).length;
   }
-  return { r: 'pass', d: `HelmRelease ${uniq(runners.map(r => id(r.h))).join(', ')} released ${runners[0].image} for runner pods, which exist only while a job runs (${live} now)` };
+  return { r: 'pass', d: `${gone ? `${gone.d}; ` : ''}HelmRelease ${uniq(on.map(r => id(r.h))).join(', ')} released ${on[0].image} for runner pods, which exist only while a job runs (${live} now)` };
 }
 
 // The next time a cron schedule fires, in its time zone, scanning minutes for up to 8 days.
@@ -613,6 +651,9 @@ export function nextCron(expr, tz, fromMs) {
   }
   return null;
 }
+// OP1600: the CronJobs whose runs are still to be judged: one that a later merge is proved to have
+// moved off the update has no run of the update to wait for. Any other one stays.
+export const cronsLeft = (crons, im, kind) => crons.filter(c => versionMatches(c, c.pkg.to, kind) !== false || !(im.replaced_by || []).some(g => g.name === c.pkg.name));
 // M1, L-c: a CronJob whose template names the update has run from the new template since the
 // merge. The newest finished Job from the new template made since the merge decides (a newer
 // one still running does not hide it). A failure is the update's only when the CronJob's last
@@ -1033,7 +1074,8 @@ export function eventsFor(cand, rec, at, repo) {
   if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'verified', from: cand.state, to: 'done', reason, evidence })];
   if (rec.verdict === 'failed' && rec.attribution === 'own-regression') return [H.makeEvent({ ...base, type: 'verification-failed', from: cand.state, to: 'failed', class: rec.failing[0].class, reason, evidence })];
   if (rec.verdict === 'failed') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'cannot-tell-which-change', reason, evidence })];
-  // no revert is owed; a person closes it, because the format has no edge from merged to replaced
+  // no revert is owed, but it holds the lane until a person's `resolved` to `done`: the format has
+  // no edge from merged to replaced
   if (rec.verdict === 'replaced') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'replaced', reason, evidence })];
   if (rec.verdict === 'not-yet' && rec.pin?.state === 'awaiting' && cand.state === 'merged_unverified') return [H.makeEvent({ ...base, type: 'awaiting-pin', from: cand.state, to: 'awaiting_pin', reason, evidence })];
   return [];
@@ -1054,7 +1096,7 @@ export function checkEvents(item, events) {
 // own: the merge was the lane's (the merged event's actor). Practice: anyone else's, merged at
 // or after `since`. A merge whose merged event rotated out (no merge commit) is skipped. type:
 // the update type the history recorded (H1: digest or tag).
-const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null }] : []);
+const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
 const memoryKey = c => c.recovery ? `${c.id}/${c.merge_commit}` : c.id;
 export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
   const st = H.replay(doc);
@@ -1216,7 +1258,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   const oldRollout = prior.mem?.app_rollout;
   if (gatusEndpoints(sc, ctx.ks).names.length) rec.mem.app_rollout = appReady ? (oldRollout?.signature === ro.signature && Number.isFinite(Date.parse(oldRollout.at)) && Date.parse(oldRollout.at) >= Date.parse(change.merged_at) && Date.parse(oldRollout.at) <= now ? oldRollout : { at: iso(now), signature: ro.signature }) : null;
   rec.facts.push(await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot));
-  const ex = im.result === 'pass' ? factExercised(im.replaced_by ? { ...u, crons: u.crons.filter(c => !im.replaced_by.some(g => g.name === c.pkg.name)) } : u, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
+  const ex = im.result === 'pass' ? factExercised({ ...u, crons: cronsLeft(u.crons, im, versionKindOf(upd.type)) }, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
   if (ex) rec.facts.push(ex);
   const podsOk = rec.facts.find(f => f.fact === 'pods')?.result === 'pass';
   const rolloutDone = ['pass', 'not-applicable'].includes(ro.fact.result);
@@ -1297,7 +1339,7 @@ async function pinPath(rec, cand, images, ctx) {
   const sc = M.settleScope({ cluster_effect: 'immediate', targets: ce.targets }, ctx.ks, ctx.hr);
   rec.scope = { own: sc.own, chain: sc.chain.filter(x => !sc.own.includes(x)), namespaces: sc.namespaces, via_pin: pin.pr };
   rec.other_changes = otherFor({ ...cand, merge_commit: pin.sha }, range, sc, rules, M.revisionSha(ctx.sourceRev), ctx.earlier || []);
-  return judgeTarget(rec, cand, { merge_commit: pin.sha, merged_at: pin.at || cand.merged_at, files: pin.files }, sc, L.clusterWide(pin.files, rules), { packages: pinItem.packages, type: pinItem.type }, ctx);
+  return judgeTarget(rec, cand, { merge_commit: pin.sha, merged_at: pin.at || cand.merged_at, files: pin.files }, sc, L.clusterWide(pin.files, rules), { packages: pinItem.packages, type: pinItem.type, own_image: true }, ctx);
 }
 
 function finish(rec, cand, ctx) {

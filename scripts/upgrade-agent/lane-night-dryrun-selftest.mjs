@@ -1779,11 +1779,12 @@ process.exit(0);
     ok([...History.replay(failedNight.doc).items.values()].find(s => s.item.rollback)?.item.state === 'failed' && /need you/.test(JSON.parse(failedNight.morning).text), 'OP556: the failure is recorded 15 minutes after the merge', JSON.parse(failedNight.morning).text);
     ok(/ 1 failed verification, 1 need you/.test(JSON.parse(failedNight.morning).text) && JSON.parse(failedNight.morning).text.includes(`NEED YOU:\n- #${PILOT_PR} `) && /: failed, NOT taken back yet\n/.test(JSON.parse(failedNight.morning).text),
       'OP556: a failure that is still in place when a run ends needs the reader, by name', JSON.parse(failedNight.morning).text);
-    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT);
+    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT), nextDay = await after({ ...failedNight, doc: docNow() }, LIMIT + 1440);
     ok(before.begun && before.state !== 'escalated', 'OP556: one second before the 3 hours are over the revert still begins', `${before.state} ${JSON.stringify(before.revert)}`);
     ok(!over.begun && over.r.merges.length === 0 && over.state === 'escalated' && over.last.type === 'escalated' && over.last.class === 'revert-time-box' && over.revert.outcome === 'night stopped: revert needs a person',
       'OP556: 3 hours after the recorded failure the lane gives the revert up and says so', `${over.state} ${JSON.stringify(over.revert)}`);
-    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time; lane held; resolve to done\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+    ok(/^Updates 3 Nov/.test(nextDay.text) && nextDay.state === 'escalated' && nextDay.text.includes(': failed, NOT taken back: the lane ran out of time; lane held; resolve to done'), 'OP1600: and so does the message of the next day, while it holds the lane', `${nextDay.state} ${nextDay.text}`);
 
     // a night on which the pilot does not merge: one line in the morning message with the last
     // reason from the pilot's time, although the later runs say "outside the merge window"

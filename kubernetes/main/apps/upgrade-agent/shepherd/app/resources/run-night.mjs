@@ -1024,6 +1024,18 @@ function owedItems(history) {
       ? [{ pr: anchor.pr, merge_commit: anchor.sha, state: item.state }] : [];
   });
 }
+// OP1600: the lane's own merges that hold its next one (upgrade-history.mjs pilotHistoryRefusal)
+// and that no later tick settles: a person must. By the item's state, not by a recent event, so
+// the morning message says it for as long as the gate holds.
+export function heldItems(history) {
+  return [...(history?.items || [])].flatMap(([id, { item }]) => {
+    const anchor = item.rollback;
+    const free = anchor ? item.state === 'done' || (item.state === 'reverted' && anchor.recovery === 'verified')
+      : item.attempts.at(-1)?.actor?.kind !== 'lane' || ['needed', 'held', 'blocked', 'unknown', 'closed'].includes(item.state);
+    return free || [...rollbackStates, 'merged_unverified', 'awaiting_pin', 'in_progress', 'merge_unknown'].includes(item.state)
+      ? [] : [{ item: id, pr: anchor?.pr ?? item.carrier?.pr ?? null, state: item.state }];
+  });
+}
 
 // The dev-env declaration writers require their session filesystem or operator API
 // identity. This record uses the lane's existing state writer and responder read.
@@ -1741,7 +1753,7 @@ async function tick() {
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
         workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
-        owed: summary.owed_work.outstanding, pilotNight,
+        owed: summary.owed_work.outstanding, held: heldItems(replay), pilotNight,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';

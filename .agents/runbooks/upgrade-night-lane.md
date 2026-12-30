@@ -1924,13 +1924,24 @@ proof the stricter answer above stands.
   nothing that this Kustomization applies. (2) The Ready message names only Jobs, and each has
   been `Failed` since before the merge. The Ready condition's own `lastTransitionTime` proves
   nothing: Flux rewrites it on every retry. A recovery compares with the first merge, not with
-  the revert. The other facts of the update are read as usual.
+  the revert. The other facts of the update are read as usual. When the same proof stands but is
+  not complete, `applied` is unreadable, so `cannot-tell` and never a revert: the Jobs could not
+  be read, or the health check reads more than the named Jobs (`spec.wait: true`, or another
+  `spec.healthChecks` entry). Flux stops at the first `Failed` object and names no other one, so
+  something that the update broke could hide behind the old Job.
 - **Replaced by a later merge.** Only when `image` would say `wrong-image`, the verifier reads
-  the commits on main that changed one of the update's files after its merge, up to the
-  revision Flux has. When one of them takes the update's version out, and the newest that sets
-  either version sets exactly the one in place (tag and digest), the update was replaced. The
-  detail names the version, the commit and the PR. A commit that puts the update back, a patch
-  GitHub does not give, or more than 10 such commits is no proof. A recovery is never asked.
+  the update's own patch and the commits on main that changed those files after its merge, up to
+  the revision Flux has. The proof needs every file in which the update set its version. When
+  later commits take that version out, and the newest that sets either version sets exactly the
+  one in place (tag and digest), that place was replaced. The detail names the version, the
+  commit and the PR; for a new digest on the same tag it gives the short digest, and for one of
+  our own images `a newer build`. The update closes at once only when nothing runs it any more.
+  A container, CronJob, chart release or runner set that still runs it is judged to the end
+  (`N place(s) still run it`). No proof, so `wrong-image`: main names the update in more places
+  than run it (one was moved by hand); the version in place is the one from before the update
+  (someone took it back, or it never left); a later commit puts the update back; a later `tag:`
+  or `version:` line whose image its patch does not show; a patch GitHub does not give; more than
+  10 such files, or 10 such commits on one file. A recovery is never asked.
 - **GitHub runners.** Runner pods exist only while a job runs. For a target with no
   Deployment, StatefulSet, DaemonSet or CronJob, `image` reads the HelmReleases whose
   inventory holds an `AutoscalingRunnerSet`: the version their values name for the runner
@@ -2064,10 +2075,17 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   `night.verify.write_history_events: true` (git ships `false`): `verified`;
   `verification-failed` with the failing fact's class (its own regression: `failed`, a revert
   is owed, story 753); `escalated` with class `cannot-tell-which-change` (a person owns it; no
-  revert is owed); `escalated` with class `replaced` (no revert is owed; until a person closes
-  the item with `resolved`, it holds the lane's next merge, because the format has no edge
-  that closes a replaced merge by itself); `awaiting-pin`. Not yet and cannot tell write nothing. The history refuses a
-  verifier event on an item whose current attempt the lane did not make.
+  revert is owed); `escalated` with class `replaced` (no revert is owed; the format has no edge
+  that closes a replaced merge by itself); `awaiting-pin`. Not yet and cannot tell write
+  nothing. The history refuses a verifier event on an item whose current attempt the lane did
+  not make.
+- **What releases the lane.** An `escalated` merge of the lane, of any class, holds every later
+  merge of the lane (`pilotHistoryRefusal`) until a `resolved` event takes the item to `done`,
+  by a person or by hand. `resolved` to `closed` or to `reverted` does not release it. After
+  that, only a merge of the same update by someone else does. After a revert that did not help,
+  `done` still keeps the version remembered as reverted. No tool or lane code writes `resolved`
+  today. The morning message lists the item under `NEED YOU` every morning until it is released
+  (OP1600). A cleared drill (`drill-cleared` to `needed`) holds the lane in the same way.
 
 **Budget.** Per tick at most `max_items_per_tick` (12) updates, the least recently judged
 first. No read starts once the tick has run `time_budget_seconds` (150; the Job's deadline is
@@ -2131,7 +2149,8 @@ selftest's fixture is that night, captured read-only
 (`scripts/upgrade-agent/fixtures/verify-20261113.json`).
 
 On 2026-12-30 three practice merges were judged again with OP1600. #5166 (OpenProject 17.9.12)
-is replaced by 18.0.3 (#5643), and #5591 (the runner image) is verified. #5523 (app-template
+is replaced by 18.0.3 (#5643) but for one init container, `before-upgrade`, which still runs it
+and is judged to the end, and #5591 (the runner image) is verified. #5523 (app-template
 5.5.2) no longer fails, but stays `cannot-tell`: Gatus has no series for `ollama-prime` and
 `panel-gateway`, which `app-check` needs (see Known limits).
 
@@ -2181,7 +2200,10 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
 - Only a failed Job can prove a failure older than the merge (OP1600). A Kustomization that has
   long failed for another reason, or whose own manifests the update changed, still fails it.
 - A replaced version is found only in an `image:`, `tag:` or `version:` line whose image or
-  chart is named within the same hunk of the patch. Any other layout stays `wrong-image`.
+  chart is named in the same YAML block within the same hunk of the patch. Any other layout
+  stays `wrong-image`: on 2026-12-30, 10 image tags in this repository stood more than three
+  lines from their `repository:` line, so a patch does not show both. So does an update that is
+  only partly replaced while another place that main still names runs nothing (zero replicas).
 - A verified runner set proves the image that was released, not that a job ran in it. The lane
   cannot read `EphemeralRunner` objects, so runners that failed and left no pod do not show.
 - A failed new-template CronJob run is the update's regression only with positive evidence
@@ -2545,11 +2567,14 @@ carry. The `short_name` fact shortens the package path before capping it.
    A final practice escalation counts only in the summary window that contains its
    final verdict time (`verdict_at`). Records without that timestamp stay visible.
    A failed merge of the lane that it gave up on, or has not taken back when the last run
-   ends, comes first under `NEED YOU`, with its name and `NOT taken back` (OP556). One given up
-   shows once, in the first message after it. A revert that did not help shows there as
-   `taken back, but still not healthy`, and one whose result was never proved as
-   `taken back, recovery not confirmed`. A merge of the lane that a later merge replaced before
-   it was verified shows there as `replaced by a later merge; close it` (OP1600).
+   ends, comes first under `NEED YOU`, with its name and `NOT taken back` (OP556). A revert that
+   did not help shows there as `taken back, but still not healthy`, and one whose result was
+   never proved as `taken back, recovery not confirmed`. A merge of the lane that a later merge
+   replaced before it was verified shows there as `replaced by a later merge`. Each of these
+   holds the lane's next merge, so its row comes back every morning until it is released
+   (OP1600). `lane held; resolve to done` names the only step that does: a `resolved` event to
+   `done` (see "What releases the lane"). `closed, lane still held` means that a person settled
+   the item in another way, which does not release the lane.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target
@@ -2559,7 +2584,8 @@ carry. The `short_name` fact shortens the package path before capping it.
    updates, rather than input order or a version-string comparison. These are activity
    counts: a target subsequently reverted in the span stays counted, with `: reverted`
    on its upgrade line. A later re-merge is unmarked. An update that a later merge replaced
-   reads `: replaced by <version>` there (OP1600) and is no failure; when that later merge is
+   reads `: replaced by <version>` there (OP1600; the short digest when only the digest is new,
+   `a newer build` for one of our own images) and is no failure; when that later merge is
    in the span too, only its own line shows. New revert facts keep `reverted_at`
    separately from the last recovery verdict's `at`; older facts use their existing `at`.
 
@@ -2572,6 +2598,7 @@ item are separated by commas or semicolons. No raw explanations or bracketed des
 | Incomplete PR checks, missing PR facts | `checks pending`, `facts unreadable` |
 | Standing or current-head review hold | `standing hold`, `held by review` |
 | Owner decisions | `major`, `v1 restart window`, `prerelease`, `owner decision` |
+| A merge of the lane that a person must settle | `lane held`, `resolve to done`, `closed, lane still held`, `not settled` |
 | Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned`, `pin pending` |
 | History review, unknown blocked class | `needs review`, `blocked` |
 | Failed verification categories | `job failed`, `pods crashing`, `rollout failed`, `critical alert`, `wrong image`, `pods replaced`, `restarts growing`, `not ready`, `image pull failed`, `pin timed out` |

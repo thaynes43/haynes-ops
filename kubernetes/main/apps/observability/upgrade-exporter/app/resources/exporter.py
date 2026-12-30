@@ -61,7 +61,7 @@ EVENT_RESULTS = {
     "verification-failed": "failed", "revert-opened": "failed", "revert-merged": "failed",
     "recovery-verified": "failed", "recovery-failed": "failed",
 }
-PRACTICE_RESULTS = {"verified": "verified", "failed": "failed", "given-up": "given_up"}
+PRACTICE_RESULTS = {"verified": "verified", "failed": "failed", "given-up": "given_up", "replaced": "given_up"}
 
 HELP = {
     "upgrade_items": "Updates that are not finished, by who acts next (lane), kind of update (source) and state.",

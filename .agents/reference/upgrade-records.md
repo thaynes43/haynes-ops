@@ -254,6 +254,10 @@ When an edge applies to the lane, it can also limit which lanes the item may be 
 | `resolved` | reverted to needed or closed (releases a remembered version, for example after a revert that was not the version's fault) | person only | attempt, reason | 753 |
 | `drill-cleared` | reverted to needed, only when the current attempt is a drill | lane, hand | attempt, drill | 753 |
 
+Only `resolved` to `done` releases the lane from an escalated merge of its own. After `resolved`
+to `closed` or `reverted` the item still holds the lane's next merge (`pilotHistoryRefusal`,
+OP1600). No tool writes `resolved` today.
+
 **Attempts.** An attempt opens with `merge-attempted`, with a `merged` that someone else
 made, or with `drill-requested`. Each of these adds an entry to `attempts[]` with the next
 number. Every later event names that attempt and updates its `at`, its `result` (where
