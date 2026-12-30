@@ -5,12 +5,15 @@
 # 1. Turn the switch off and withdraw the route.
 # 2. List this file in ../../kustomization.yaml in place of 100-dev-env-duet-oidc.yaml.
 #    Removing that file alone deletes nothing in Authentik.
-# 3. Wait until every worker pod runs without the old file. An older worker, or a task it
-#    queued, could create the app again. Then the app's OpenID address must answer 404, and
-#    still do so after Authentik's next hourly blueprint run.
-# 4. Remove the worker's mount and ../../../duet-signing. Then delete the key pair in
-#    Authentik, or it is imported again. The Secret stays behind: an owner deletes it. Its
-#    numbered name is never used again.
+# 3. Wait until no worker pod with the old file is left. A worker reads the file when it runs
+#    the blueprint, so a task that is still queued cannot create the app after that. Then the
+#    app's OpenID address must answer 404, and still do so after the next hourly run.
+# 4. Take the worker's mount out of helmrelease.yaml, and wait until no worker pod has it.
+# 5. Take the Kustomization `authentik-duet-signing` out of ../../../ks.yaml, together with
+#    ../../../duet-signing. Without the first, Flux fails on the missing directory and prunes
+#    nothing. Check that the Certificate and the Issuer are gone.
+# 6. Delete the key pair in Authentik. The Secret stays behind: an owner deletes it. The
+#    generation number is never used again, for the key or for the provider.
 #
 # The entries name the objects only: with !KeyOf references the importer would skip a
 # deletion. The app takes its policy binding and saved consent with it, and the provider
@@ -26,7 +29,7 @@ entries:
   - model: authentik_providers_oauth2.oauth2provider
     state: absent
     identifiers:
-      name: dev-env-duet
+      name: dev-env-duet-1
   - model: authentik_providers_oauth2.scopemapping
     state: absent
     identifiers:

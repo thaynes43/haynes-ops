@@ -94,11 +94,14 @@ entries:
     state: present
     identifiers:
       managed: goauthentik.io/crypto/discovered/dev-env-duet-signing-1
+  # The number is the generation, as in the signing key's name, and is never used twice. A
+  # client ID is unique in Authentik. So if a backup brings an older Duet provider back, with
+  # its old client secret and refresh tokens, this blueprint is invalid and does not adopt it.
   - model: authentik_providers_oauth2.oauth2provider
     id: duet-provider
     state: present
     identifiers:
-      name: dev-env-duet
+      name: dev-env-duet-1
     attrs:
       client_type: confidential
       client_id: dev-env-duet
