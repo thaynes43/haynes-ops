@@ -36,10 +36,6 @@ spec:
         - matchLabels:
             io.kubernetes.pod.namespace: dev-env-system
             app.kubernetes.io/name: dev-env-frontdoor
-        # Claude Duet's front door (DESIGN-081, OpenProject #1582).
-        - matchLabels:
-            io.kubernetes.pod.namespace: dev-env-system
-            app.kubernetes.io/name: dev-env-duet
       toPorts:
         - ports:
             - port: "8443"

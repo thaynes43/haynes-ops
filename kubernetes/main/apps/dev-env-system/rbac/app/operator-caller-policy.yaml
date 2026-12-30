@@ -19,8 +19,6 @@ rules:
     resources: [callerpolicies]
     resourceNames:
       - meatball
-      # Claude Duet's front door (dev-env DESIGN-081, OpenProject #1582).
-      - claude-duet
       - upgrade-agent.alert-responder
       - upgrade-agent.upgrade-shepherd
       - upgrade-agent.upgrade-health-gate
