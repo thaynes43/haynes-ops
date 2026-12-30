@@ -223,7 +223,9 @@ func TestSummoningPodConnections(t *testing.T) {
 		t.Fatal("exec guard must fail closed with Deny")
 	}
 	h := compile(t, p)
-	targets := append(summonCallers(t), "frontend/headlamp", "upgrade-agent/default", "ordinary/default")
+	targets := append(summonCallers(t), "frontend/headlamp",
+		"network/cloudflare-tunnel", "network/cloudflare-tunnel-sigoalumni",
+		"upgrade-agent/default", "ordinary/default")
 	for _, target := range targets {
 		namespace, account, _ := strings.Cut(target, "/")
 		pod := workload("Pod", "fixture", "")
@@ -237,7 +239,7 @@ func TestSummoningPodConnections(t *testing.T) {
 					if exempt {
 						f.wantCalls = 0
 					}
-					checkSummoningDecision(t, h, f, "dev-env-exec-guard")
+					checkSummoningDecision(t, h, f, "privileged ServiceAccount "+target+" (")
 					if !exempt && h.mock.calls[0] != key("v1", "pods", namespace, "fixture") {
 						t.Fatalf("lookup must resolve the actual Pod name: %v", h.mock.calls)
 					}
