@@ -4,10 +4,3 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ./ingressroute.yaml
-  - ./tunnel-origin.yaml
-  - ./edge.yaml
-configMapGenerator:
-  - name: dev-env-approvals-edge
-    namespace: network
-    files:
-      - nginx.conf

@@ -126,16 +126,3 @@ spec:
   interval: 30m
   retryInterval: 1m
   timeout: 5m
-  healthChecks:
-    - apiVersion: apps/v1
-      kind: Deployment
-      name: dev-env-approvals-edge
-      namespace: network
-    - apiVersion: cert-manager.io/v1
-      kind: Certificate
-      name: dev-env-approvals-edge
-      namespace: network
-  healthCheckExprs:
-    - apiVersion: cert-manager.io/v1
-      kind: Certificate
-      current: status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')

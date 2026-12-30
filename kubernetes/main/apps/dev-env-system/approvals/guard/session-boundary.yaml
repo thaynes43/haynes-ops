@@ -22,31 +22,7 @@ spec:
         request.namespace == 'dev-env-approvals' ||
         (request.resource.group == '' && request.resource.resource == 'namespaces' &&
           (request.name == 'dev-env-approvals' ||
-           (object != null && object.metadata.name == 'dev-env-approvals'))) ||
-        (request.namespace == 'network' &&
-          ((request.resource.group == '' && request.resource.resource in ['services', 'serviceaccounts', 'configmaps', 'secrets']) ||
-           (request.resource.group == 'apps' && request.resource.resource in ['deployments', 'statefulsets', 'replicasets']) ||
-           (request.resource.group == 'traefik.io' && request.resource.resource == 'ingressroutes') ||
-           (request.resource.group == 'cert-manager.io' && request.resource.resource == 'certificates') ||
-           (request.resource.group == 'cilium.io' && request.resource.resource == 'ciliumnetworkpolicies')) &&
-          (request.name in ['dev-env-approvals-origin', 'dev-env-approvals', 'dev-env-approvals-edge', 'dev-env-approvals-edge-tls', 'dev-env-approvals-traefik'] ||
-           (request.resource.resource == 'services' &&
-            request.name.matches('^(https?:)?dev-env-approvals-(origin|traefik)(:[^:]+)?$')) ||
-           (request.resource.resource == 'configmaps' &&
-            (request.name.startsWith('dev-env-approvals-edge-') ||
-             (object != null && object.metadata.name.startsWith('dev-env-approvals-edge-')))) ||
-           (object != null && object.metadata.name in ['dev-env-approvals-origin', 'dev-env-approvals',
-                                                       'dev-env-approvals-edge', 'dev-env-approvals-edge-tls', 'dev-env-approvals-traefik']))) ||
-        (request.namespace == 'network' &&
-          ((request.resource.group == '' && request.resource.resource == 'pods') ||
-           (request.resource.group == 'apps' && request.resource.resource in ['deployments', 'replicasets', 'statefulsets', 'daemonsets']) ||
-           (request.resource.group == 'batch' && request.resource.resource in ['jobs', 'cronjobs'])) &&
-          (request.name.matches('^(https?:)?(dev-env-approvals-edge|cloudflare-tunnel|traefik-external)(-|:|$)') ||
-           [object, oldObject].exists(o, o != null &&
-             [o.?spec.orValue({}), o.?spec.?template.?spec.orValue({}),
-              o.?spec.?jobTemplate.?spec.?template.?spec.orValue({})].exists(s,
-                s.?serviceAccountName.orValue('') in ['dev-env-approvals-origin', 'dev-env-approvals-edge', 'traefik-external'] ||
-                s.?serviceAccount.orValue('') in ['dev-env-approvals-origin', 'dev-env-approvals-edge', 'traefik-external']))))
+           (object != null && object.metadata.name == 'dev-env-approvals')))
   validations:
     - expression: 'false'
       reason: Forbidden
@@ -58,4 +34,46 @@ metadata:
   name: dev-env-approvals-session-boundary
 spec:
   policyName: dev-env-approvals-session-boundary
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-network-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CONNECT]
+        resources: [pods/exec, pods/attach, pods/portforward, pods/proxy]
+      - apiGroups: [traefik.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [ingressroutes, middlewares]
+  matchConditions:
+    - name: session-account
+      expression: request.userInfo.username.startsWith('system:serviceaccount:dev-agents:')
+    - name: protected-network-target
+      # CONNECT admission sees connection options, not the target Pod's labels
+      # or service account. Match deployed pod name prefixes and proxy syntax.
+      expression: >-
+        request.namespace == 'network' &&
+        (request.operation == 'CONNECT'
+          ? request.name.matches('^(https?:)?(traefik-external|cloudflare-tunnel)(-|:|$)')
+          : (request.resource.resource == 'ingressroutes'
+             ? request.name == 'dev-env-approvals' || (object != null && object.metadata.name == 'dev-env-approvals')
+             : request.name == 'dev-env-approvals-rate' || (object != null && object.metadata.name == 'dev-env-approvals-rate')))
+  validations:
+    - expression: 'false'
+      reason: Forbidden
+      message: Dev-agents accounts cannot connect to the external ingress pods or change the approval route.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-network-boundary
+spec:
+  policyName: dev-env-approvals-network-boundary
   validationActions: [Deny]

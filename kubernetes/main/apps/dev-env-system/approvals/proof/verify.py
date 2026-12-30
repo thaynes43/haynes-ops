@@ -199,6 +199,8 @@ def install_fixtures(api, args):
     api.install_crd(yaml.safe_load(
         (ROOT.parent / "crds/app/dev-env.haynesops.com_callerpolicies.yaml").read_text()
     ))
+    for path in sorted(args.traefik_crds.glob("traefik.io_*.yaml")):
+        api.install_crd(yaml.safe_load(path.read_text()))
     for namespace in (APP_NS, SYSTEM_NS, "network", "flux-system", "unrelated"):
         document = named(render("base"), "Namespace") if namespace == APP_NS else resource(
             "v1", "Namespace", namespace
@@ -353,8 +355,9 @@ def admission_cases(api):
         api.expect(403, "POST", at(group, plural, APP_NS),
                    resource(version, kind, "blocked", APP_NS, spec=spec), FLUX, workloads)
 
-    api.expect(201, "POST", at(CORE, "serviceaccounts", "unrelated"),
-               resource("v1", "ServiceAccount", "default", "unrelated"), FLUX)
+    for namespace in ("network", "unrelated"):
+        api.expect(201, "POST", at(CORE, "serviceaccounts", namespace),
+                   resource("v1", "ServiceAccount", "default", namespace), FLUX)
     other_pods = at(CORE, "pods", "unrelated")
     external = resource("v1", "Pod", "unrelated", "unrelated",
                         spec={"containers": [{"name": "probe", "image": "example.invalid/proof"}]})
@@ -424,26 +427,67 @@ def admission_cases(api):
                WORKBENCH, flux_boundary)
     api.expect(200, "PATCH", source_path, {"spec": {"suspend": True}}, FLUX)
 
-    api.expect(201, "POST", at(CORE, "serviceaccounts", "network"),
-               named(render("route"), "ServiceAccount", "dev-env-approvals-origin"), FLUX)
-    api.expect(201, "POST", at(CORE, "serviceaccounts", "network"),
-               named(render("route"), "ServiceAccount", "dev-env-approvals-edge"), FLUX)
-    api.expect(201, "POST", at(APPS, "deployments", "network"),
-               named(render("route"), "Deployment", "dev-env-approvals-edge"), FLUX)
-    edge_workload = resource("v1", "Pod", "other-name", "network", spec={
-        "serviceAccountName": "dev-env-approvals-origin",
-        "containers": [{"name": "probe", "image": "example.invalid/proof"}],
-    })
-    api.expect(403, "POST", at(CORE, "pods", "network"), edge_workload, WORKBENCH, boundary)
-    for target in ("dev-env-approvals-origin:443", "https:dev-env-approvals-origin:443",
-                   "dev-env-approvals-traefik:443"):
-        api.expect(403, "GET", at(CORE, "services", "network", f"{target}/proxy/"),
-                   actor=WORKBENCH, policy=boundary)
-    for target in ("cloudflare-tunnel-probe:8080", "http:traefik-external-probe:8445",
-                   "https:dev-env-approvals-edge-probe:8445"):
-        api.expect(403, "GET", at(CORE, "pods", "network", f"{target}/proxy/"),
-                   actor=WORKBENCH, policy=boundary)
+    network_cases(api)
     print(f"Admission: {api.count - initial_count} passed cases", flush=True)
+
+
+def network_cases(api):
+    policy = "dev-env-approvals-network-boundary"
+    network_pods = at(CORE, "pods", "network")
+    networks = at(APPS, "deployments", "network")
+    pod_spec = {"containers": [{"name": "probe", "image": "example.invalid/proof"}]}
+    connects = (("exec", "?command=true&stdout=true"), ("attach", "?stdout=true"),
+                ("portforward", "?ports=8443"), ("proxy", ""))
+    for name in ("traefik-external", "cloudflare-tunnel", "cloudflare-tunnel-sigoalumni"):
+        labels = {"app.kubernetes.io/name": name}
+        secured_pod_spec = {**pod_spec, "serviceAccountName": name}
+        api.expect(201, "POST", at(CORE, "serviceaccounts", "network"),
+                   resource("v1", "ServiceAccount", name, "network"), FLUX)
+        deployment = resource("apps/v1", "Deployment", name, "network", spec={
+            "selector": {"matchLabels": labels}, "template": {
+                "metadata": {"labels": labels}, "spec": secured_pod_spec,
+            },
+        })
+        api.expect(201, "POST", networks, deployment, FLUX)
+        pod_name = f"{name}-abc-probe"
+        pod = resource("v1", "Pod", pod_name, "network", spec=secured_pod_spec)
+        api.expect(201, "POST", network_pods, pod, FLUX)
+        for actor in (WORKBENCH, SESSION):
+            for subresource, query in connects:
+                for method in ("GET", "POST"):
+                    api.expect(403, method, f"{network_pods}/{pod_name}/{subresource}{query}",
+                               actor=actor, policy=policy)
+            for address in (f"{pod_name}:8443", f"https:{pod_name}:https"):
+                api.expect(403, "GET", f"{network_pods}/{address}/proxy/",
+                           actor=actor, policy=policy)
+        api.expect(200, "PATCH", f"{networks}/{name}", {"spec": {"template": {"metadata": {
+            "annotations": {"kubectl.kubernetes.io/restartedAt": "2026-12-30T00:00:00Z"},
+        }}}}, WORKBENCH)
+        api.expect(200, "DELETE", f"{network_pods}/{pod_name}", actor=WORKBENCH)
+
+    for namespace, pod_name in (("network", "other"), ("unrelated", "traefik-external-probe")):
+        pods = at(CORE, "pods", namespace)
+        for actor in (WORKBENCH, SESSION):
+            api.expect(201, "POST", pods, resource("v1", "Pod", pod_name, namespace, spec=pod_spec),
+                       FLUX)
+            # A pod without a node reaches the ordinary connect handler and returns 400.
+            api.expect(400, "POST", f"{pods}/{pod_name}/exec?command=true&stdout=true", actor=actor)
+            api.expect(200, "DELETE", f"{pods}/{pod_name}", actor=actor)
+
+    for item in render("route"):
+        name = item["metadata"]["name"]
+        plural = {"IngressRoute": "ingressroutes", "Middleware": "middlewares"}[item["kind"]]
+        target = at(ROUTING, plural, "network")
+        api.expect(201, "POST", target, item, FLUX)
+        for actor in (WORKBENCH, SESSION):
+            api.expect(403, "POST", target, item, actor, policy)
+            api.expect(403, "PATCH", f"{target}/{name}", {"metadata": {"labels": {"test": "yes"}}},
+                       actor, policy)
+            api.expect(403, "DELETE", f"{target}/{name}", actor=actor, policy=policy)
+        other_name = f"{name}-unrelated"
+        item["metadata"]["name"] = other_name
+        api.expect(201, "POST", target, item, WORKBENCH)
+        api.expect(200, "DELETE", f"{target}/{other_name}", actor=WORKBENCH)
 
 
 class Echo(BaseHTTPRequestHandler):
@@ -457,7 +501,9 @@ class Echo(BaseHTTPRequestHandler):
         pass
 
     def respond(self):
-        body = f"{self.command} {self.path}".encode()
+        # Echo the raw target before the Python handler's own path cleanup.
+        target = self.requestline.split(" ", 2)[1]
+        body = f"{self.command} {target}".encode()
         self.send_response(200)
         self.send_header("X-Approval-Echo", "reached")
         self.send_header("Content-Length", str(len(body)))
@@ -491,36 +537,30 @@ def echo_server(cert, key):
             thread.join(timeout=5)
 
 
-class Ingress:
-    def __init__(self, port, cert, verify=True):
-        context = ssl.create_default_context(cafile=str(cert))
-        if not verify:
-            context.check_hostname = False
-            context.verify_mode = ssl.CERT_NONE
-        self.connection = HTTPSConnection("127.0.0.1", port, context=context, timeout=4)
+class Ingress(HTTPSConnection):
+    def __init__(self, port, cert):
+        super().__init__(HOST, port, context=ssl.create_default_context(cafile=str(cert)), timeout=4)
+
+    def connect(self):
+        connection = socket.create_connection(("127.0.0.1", self.port), self.timeout)
+        self.sock = self._context.wrap_socket(connection, server_hostname=self.host)
 
     def call(self, method, path, ip="192.0.2.25", host=HOST):
         headers = {"Host": host}
         if ip is not None:
             headers["Cf-Connecting-Ip"] = ip
         try:
-            self.connection.request(method, path, headers=headers)
-            response = self.connection.getresponse()
+            self.request(method, path, headers=headers)
+            response = self.getresponse()
             return response.status, response.getheader("X-Approval-Echo"), response.read()
         except OSError:
-            self.connection.close()
+            self.close()
             raise
 
-    def close(self):
-        self.connection.close()
-
-
-def install_route(api, args, cert, key):
-    for path in sorted(args.traefik_crds.glob("traefik.io_*.yaml")):
-        api.install_crd(yaml.safe_load(path.read_text()))
+def install_backend(api, cert, key):
     secret_fields = {name: b64encode(path.read_bytes()).decode() for name, path in
                      (("tls.crt", cert), ("tls.key", key), ("ca.crt", cert))}
-    for namespace, name in ((APP_NS, "dev-env-approvals-tls"), ("network", "dev-env-approvals-edge-tls")):
+    for namespace, name in ((APP_NS, "dev-env-approvals-tls"), ("network", "certificate-haynesnetwork")):
         doc = resource("v1", "Secret", name, namespace, data=secret_fields,
                        type="kubernetes.io/tls")
         api.expect(201, "POST", at(CORE, "secrets", namespace), doc, FLUX)
@@ -532,54 +572,30 @@ def install_route(api, args, cert, key):
     }}, FLUX)
     transport = named(render("app"), "ServersTransport")
     api.expect(201, "POST", at(ROUTING, "serverstransports", APP_NS), transport, FLUX)
-    api.expect(201, "POST", at(ROUTING, "ingressroutes", "network"),
-               named(render("route"), "IngressRoute"), FLUX)
 
 
 def route_cases(stack, api, args, directory, cert, key):
     stack.enter_context(echo_server(cert, key))
-    install_route(api, args, cert, key)
-    shared_port, approval_port = free_port(), free_port()
-    root = directory / "traefik.yaml"
-    root.write_text(yaml.safe_dump({
-        "entryPoints": {
-            "websecure": {"address": f"127.0.0.1:{shared_port}", "asDefault": True, "http": {"tls": {}}},
-            "approval": {"address": f"127.0.0.1:{approval_port}", "http": {
-                "sanitizePath": False, "aliasHeadersStrategy": "reject",
-                "encodedCharacters": {"allowEncoded" + suffix: False for suffix in (
-                    "Slash", "BackSlash", "NullCharacter", "Semicolon", "Percent", "QuestionMark", "Hash"
-                )},
-            }},
-        },
+    install_backend(api, cert, key)
+    port = free_port()
+    config = directory / "traefik.yaml"
+    external = ROOT.parents[1] / "network/traefik/traefik-external/app/helmrelease.yaml"
+    access_log = yaml.safe_load(external.read_text())["spec"]["values"]["accessLog"]
+    assert access_log.pop("enabled") is True
+    access_log["filePath"] = str(directory / "access.log")
+    config.write_text(yaml.safe_dump({
+        "entryPoints": {"websecure": {"address": f"127.0.0.1:{port}", "http": {"tls": {}}}},
         "providers": {"kubernetesCRD": {
             "endpoint": api.endpoint, "token": api.token, "certAuthFilePath": str(cert),
             "ingressClass": "traefik-external", "allowCrossNamespace": True,
             "allowExternalNameServices": True,
         }},
-        "log": {"level": "INFO"},
+        "accessLog": access_log,
+        "log": {"level": "DEBUG"},
     }))
-    traefik = stack.enter_context(process(
-        [args.traefik, "--configFile", root], directory, "traefik.log"
-    ))
-    edge_port = free_port()
-    configmap = named(render("route"), "ConfigMap")
-    gate_config = directory / "nginx.conf"
-    config = configmap["data"]["nginx.conf"]
-    for old, new in (
-        ("/tmp/", f"{directory}/"),
-        ("listen 8445", f"listen 127.0.0.1:{edge_port}"),
-        ("dev-env-approvals-traefik.network.svc.cluster.local:443", f"127.0.0.1:{approval_port}"),
-        ("/etc/dev-env-approvals-edge-tls/tls.crt", str(cert)),
-        ("/etc/dev-env-approvals-edge-tls/tls.key", str(key)),
-        ("/etc/ssl/certs/ca-certificates.crt", str(cert)),
-    ):
-        config = config.replace(old, new)
-    gate_config.write_text(config)
-    stack.enter_context(process(
-        [args.nginx, "-e", "stderr", "-g", "daemon off;", "-p", directory, "-c", gate_config], directory, "nginx.log"
-    ))
-    edge = Ingress(edge_port, cert)
-    stack.callback(edge.close)
+    traefik = stack.enter_context(process([args.traefik, "--configFile", config], directory, "traefik.log"))
+    ingress = Ingress(port, cert)
+    stack.callback(ingress.close)
     expected = {
         "GET": ("/auth/bootstrap", "/auth/callback", "/phone/setup", "/phone/this",
                 "/phone/app.js", "/phone/app.webmanifest", "/phone/icon-192.png",
@@ -588,96 +604,110 @@ def route_cases(stack, api, args, directory, cert, key):
                  "/phone/open/begin", "/phone/open/finish", "/phone/remove",
                  f"{ASKS}/ask-0123456789abcdef/answer", f"{ASKS}/ask-0123456789abcdef/challenge"),
     }
-    def gate_ready():
-        status, _, _ = edge.call("GET", "/auth/bootstrap")
-        return status == 200
-
-    wait_for(gate_ready, "Traefik route")
+    wait_for(lambda: ingress.call("GET", "/auth/bootstrap")[0] == 200, "Traefik route")
     count = 0
     for method, paths in expected.items():
         for path in paths:
             count += 1
-            result = edge.call(method, path, f"192.0.2.{40 + count}")
+            result = ingress.call(method, path, f"192.0.2.{40 + count}")
             assert result == (200, "reached", f"{method} {path}".encode()), (path, result)
 
     wrong_paths = (
         "/", "/healthz", "/readyz", "/phone", "/phone/setup/", "/phone/setup/extra",
         "/phone/setup.json", "/auth", "/auth/bootstrap/", "/portal",
         f"{ASKS}/", f"{ASKS}/not-an-ask", f"{ASKS}/ask-0123456789abcdeF",
-        f"{ASKS}/ask-0123456789abcdef/nope", "/auth//bootstrap", "//auth/bootstrap",
-        "/auth/./bootstrap", "/other/../auth/bootstrap", "/auth%2Fbootstrap",
-        "/auth%2fbootstrap", "/auth%252Fbootstrap", "/auth%5Cbootstrap", "/phone/setup%3F",
-        "/%61uth/bootstrap", "/auth/bootstr%61p", f"{ASKS}/ask-0123456789abcde%66",
+        f"{ASKS}/ask-0123456789abcdef/nope",
     )
     methods = ("GET", "POST", "HEAD", "OPTIONS", "PUT", "PATCH", "DELETE", "TRACE", "BREW")
     rejected = [("GET", path) for path in wrong_paths]
     rejected += [(method, path) for valid, paths in expected.items() for path in paths
                  for method in methods if method != valid]
     for index, (method, path) in enumerate(rejected, 1):
-        result = edge.call(method, path, f"2001:db8:1::{index:x}")
-        assert result[0] in (400, 404, 405) and result[1] is None, (method, path, result)
+        result = ingress.call(method, path, f"2001:db8:1::{index:x}")
+        refusals = (418,) if path == "/auth/callback" else (400, 404, 405)
+        assert result[0] in refusals and result[1] is None, (method, path, result)
     for ip in (None, "", "not-a-client-address"):
-        result = edge.call("GET", "/auth/bootstrap", ip)
+        result = ingress.call("GET", "/auth/bootstrap", ip)
         assert result[0] == 404 and result[1] is None, (ip, result)
 
-    # The shared listener may serve a generated certificate because the
-    # approvals TLS router is absent there. Check routing with disposable TLS.
-    shared = Ingress(shared_port, cert, verify=False)
-    stack.callback(shared.close)
-    assert shared.call("GET", "/auth/bootstrap")[:2] == (404, None)
-    assert edge.call("GET", "/auth/bootstrap", host="unrelated.invalid")[:2] == (404, None)
+    assert ingress.call("GET", "/auth/bootstrap", host="unrelated.invalid")[:2] == (404, None)
 
-    callback = "/auth/callback?code=synthetic-code&state=opaque%2Fvalue"
-    assert edge.call("GET", callback, "192.0.2.200") == (200, "reached", f"GET {callback}".encode())
-    assert edge.call("GET", f"{ASKS}?cursor=opaque%2Fvalue", "192.0.2.200")[0] == 200
+    aliases = (
+        "/auth//bootstrap", "//auth/bootstrap", "/auth/./bootstrap", "/other/../auth/bootstrap",
+        "/other/%2e%2e/auth/bootstrap", "/%61uth/bootstrap", "/auth/bootstr%61p",
+        f"{ASKS}/ask-0123456789abcde%66", "/auth%2Fbootstrap", "/auth%2fbootstrap",
+        "/auth%252Fbootstrap", "/auth%5Cbootstrap", "/phone/setup%3F",
+        "/other/../healthz", "/other//readyz", "/%68ealthz",
+    )
+    normalized_cases = [("GET", path) for path in aliases] + [
+        ("POST", "/phone//open/begin"), ("POST", "/other/../auth/login"),
+        ("POST", "/%61uth/bootstrap"), ("GET", "/other/../auth/login"),
+    ]
+    for index, (method, path) in enumerate(normalized_cases, 1):
+        status, reached, body = ingress.call(method, path, f"2001:db8:2::{index:x}")
+        if reached is None:
+            assert status in (400, 404), (path, status, body)
+            print(f"{method} {path} -> refused ({status})")
+        else:
+            assert status == 200 and body in {
+                f"{method} {allowed}".encode() for allowed in expected[method]
+            }, (path, status, body)
+            print(f"{method} {path} -> {body.decode()}")
+
+    callback = "/auth/callback?code=synthetic-code&state=accepted-state%2Fvalue"
+    assert ingress.call("GET", callback, "192.0.2.200") == (200, "reached", f"GET {callback}".encode())
+    assert ingress.call("GET", f"{ASKS}?cursor=opaque%2Fvalue", "192.0.2.200")[0] == 200
+    for method, ip in (("GET", None), ("GET", "not-an-address"), ("POST", "192.0.2.200")):
+        denied = ingress.call(method, "/auth/callback?code=synthetic-refused&state=refused-state", ip)
+        assert denied[:2] == (418, None), denied
 
     noisy_ip = "192.0.2.201"
-    # Warm the second connection independently before measuring the burst.
-    second_connection = Ingress(edge_port, cert)
+    second_connection = Ingress(port, cert)
     stack.callback(second_connection.close)
     assert second_connection.call("GET", "/auth/bootstrap", "2001:db8::2")[:2] == (200, "reached")
 
     burst_start = monotonic()
-    burst = [edge.call("GET", "/auth/bootstrap", noisy_ip)[0] for _ in range(16)]
+    burst = [ingress.call("GET", "/auth/bootstrap", noisy_ip)[0] for _ in range(16)]
     assert burst == [200] * 16, burst
-    limited = second_connection.call("POST", "/auth/login", noisy_ip)
+    limited = second_connection.call("GET", "/auth/callback?code=synthetic-limited&state=limited-state", noisy_ip)
     assert limited[:2] == (429, None), (limited[:2], monotonic() - burst_start)
+    assert second_connection.call("POST", "/auth/login", noisy_ip)[:2] == (429, None)
     assert second_connection.call("GET", "/auth/bootstrap", "2001:db8::2")[:2] == (200, "reached")
-    sleep(2.2)
-    recovered = [second_connection.call("GET", "/auth/bootstrap", noisy_ip)[0] for _ in range(16)]
-    # A limiter with Traefik 3.8.3's two-second expiry would restore all
-    # sixteen here. At four per second this visitor should recover about nine.
-    assert 7 <= recovered.count(200) <= 11 and recovered.count(429) >= 5, recovered
+    sleep(0.35)
+    assert second_connection.call("POST", "/auth/login", noisy_ip)[:2] == (200, "reached")
     sleep(4.1)
-    assert [edge.call("GET", "/auth/bootstrap", noisy_ip)[0] for _ in range(16)] == [200] * 16
+    assert [ingress.call("GET", "/auth/bootstrap", noisy_ip)[0] for _ in range(16)] == [200] * 16
 
     traefik.terminate()
     traefik.wait(timeout=5)
-    failed_upstream = edge.call("GET", "/auth/bootstrap", "192.0.2.202")
-    assert failed_upstream[0] == 502 and failed_upstream[1] is None, failed_upstream
-    print(f"Ingress: {count} allowed routes, {len(rejected) + 5} method/path/host/header refusals, "
-          "query preservation, one visitor bucket across connections, partial then full refill, "
-          "independent visitors and fail-closed upstream", flush=True)
+    access_entries = (directory / "access.log").read_text()
+    debug_entries = (directory / "traefik.log").read_text()
+    assert "/healthz" in access_entries, "expected a control entry from the shared listener"
+    for marker in ("synthetic-code", "synthetic-refused", "synthetic-limited",
+                   "accepted-state", "refused-state", "limited-state"):
+        assert marker not in access_entries and marker not in debug_entries, f"callback query logged: {marker}"
+
+    print(f"Ingress: {count} allowed routes, {len(rejected) + 7} method/path/host/header refusals, "
+          f"{len(normalized_cases)} normalization cases, query preserved, "
+          "accepted and refused callbacks absent from access and debug logs, "
+          "visitor isolated and burst shared across methods and connections", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--envtest", required=True, type=Path)
     parser.add_argument("--flux", required=True, type=Path)
-    parser.add_argument("--traefik", type=Path)
-    parser.add_argument("--traefik-crds", type=Path)
-    parser.add_argument("--nginx", type=Path)
+    parser.add_argument("--traefik", required=True, type=lambda path: Path(path).resolve())
+    parser.add_argument("--traefik-crds", required=True, type=Path)
     args = parser.parse_args()
-    if args.traefik and not (args.traefik_crds and args.nginx):
-        parser.error("--traefik requires --traefik-crds and --nginx")
+    args.envtest = args.envtest.resolve()
     with tempfile.TemporaryDirectory(prefix="op219-") as temp, ExitStack() as stack:
         directory = Path(temp)
         api, cert, key = make_local_api(stack, args, directory)
         stack.callback(api.session.close)
         install_fixtures(api, args)
         admission_cases(api)
-        if args.traefik:
-            route_cases(stack, api, args, directory, cert, key)
+        route_cases(stack, api, args, directory, cert, key)
 
 
 if __name__ == "__main__":
