@@ -59,7 +59,5 @@ data:
   pages-alertmanager.json: '{"source_url":"http://alertmanager-operated.observability.svc.cluster.local:9093/api/v2/alerts"}'
   session-actions.json: '{"send":{"targets":[{"name":"dev-env-1028-031951","uid":"5da21936-7781-4760-82ce-2a0689b891f7"}]},"history":{"targets":[{"name":"dev-env-1028-031951","uid":"5da21936-7781-4760-82ce-2a0689b891f7"}]}}'
   asks.json: '{"enabled":true}'
-  # The Home Screen app and open-request list. Enrollment has a separate configuration (OP219).
-  approval-app.json: '{"enabled":true}'
   claims.json: '{"enabled":true,"project":"dev-env"}'
   question-audit: dev-env
