@@ -8,16 +8,18 @@ display name format for Claude Duet.
 ## Run it
 
 1. In the 1Password vault **HaynesKube**, create the `claude-duet` item with
-   one generated password of at least 32 characters in its regular password
-   field. External Secrets derives the API token as `opapi-` followed by the
+   one generated password of at least 32 random characters, not memorable
+   words, in its regular password field. External Secrets derives the API token as `opapi-` followed by the
    password's SHA-256 digest in lowercase hex. Keep the password in 1Password.
 2. Before each run, check that the OpenProject HelmRelease is Ready and no
    upgrade is running. Run
    `agent-run declare-activity start "Provision the OpenProject Duet user" --scope frontend,openproject`.
    Keep the activity ID.
 3. In a reviewed dry-run PR, add `./openproject-duet-user/ks.yaml` to
-   `frontend/kustomization.yaml`. Run
-   `kubectl -n frontend logs job/openproject-duet-user-dry-run`.
+   `frontend/kustomization.yaml`. First check that
+   `kubectl -n frontend get externalsecret` shows this one as synced. A missing
+   item or a short password shows only there, and the Job then ends without a
+   log. Run `kubectl -n frontend logs job/openproject-duet-user-dry-run`.
    Expect one line beginning with `dry run rolled back.` and containing
    `roles=N [names]`. Check the role names against those approved for
    `openproject-agent`. Stop if the Job reports `Refused:` or `Failed:`.
@@ -37,6 +39,13 @@ display name format for Claude Duet.
    Flux pruned the Job, ConfigMap and ExternalSecret and that External Secrets
    removed the Job's Secret. Verify the front door still signs in. Run
    `agent-run declare-activity end <id>` for each activity you started.
+
+## Change the password
+
+The front door reads a new password within an hour, but the account keeps the
+old token until the real Job runs again. Until then the front door cannot reach
+the board. Turn Claude Duet off, change the password, bring this directory back
+from Git and repeat steps 2 to 5. The Job refuses while the user is locked.
 
 ## Revoke access
 
