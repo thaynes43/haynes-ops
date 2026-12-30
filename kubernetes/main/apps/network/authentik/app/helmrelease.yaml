@@ -113,9 +113,26 @@ spec:
         - name: init-db
           image: ghcr.io/home-operations/postgres-init:18.6
           imagePullPolicy: IfNotPresent
-          envFrom:
-            - secretRef:
-                name: authentik-db-init-secret
+          env:
+            - name: INIT_POSTGRES_HOST
+              value: postgres16-rw.database.svc.cluster.local
+            - name: INIT_POSTGRES_DBNAME
+              value: authentik
+            - name: INIT_POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: authentik-runtime-secret
+                  key: AUTHENTIK_POSTGRESQL__USER
+            - name: INIT_POSTGRES_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: authentik-runtime-secret
+                  key: AUTHENTIK_POSTGRESQL__PASSWORD
+            - name: INIT_POSTGRES_SUPER_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: authentik-db-init-secret
+                  key: INIT_POSTGRES_SUPER_PASS
         # PLAN-042 step 1/2: copy the image's own web dist into the emptyDir.
         # The chart tpl-renders server.initContainers with root context `$`
         # (`tpl (toYaml .) $`). Server and worker append global.image.digest

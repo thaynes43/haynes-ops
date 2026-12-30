@@ -59,7 +59,7 @@ spec:
             # No Secret at all (haynes-quest ADR-006 D-01): the ephemeral fixture
             # keeps everything in memory, mints its own per-process session secret
             # and refuses to start if it is handed a DATABASE_URL. It must never
-            # mount haynes-quest-secret, whose DATABASE_URL and BETTER_AUTH_SECRET
+            # mount haynes-quest-runtime-secret, whose DATABASE_URL and BETTER_AUTH_SECRET
             # belong to the family release, nor any Immich or database-init Secret.
             probes:
               liveness:

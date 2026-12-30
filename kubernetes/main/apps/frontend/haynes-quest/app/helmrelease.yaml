@@ -70,7 +70,7 @@ spec:
               # only server-side for the children's private memory photos.
               # The database-init Secret is never mounted here.
               - secretRef:
-                  name: haynes-quest-secret
+                  name: haynes-quest-runtime-secret
               - secretRef:
                   name: haynes-quest-immich-secret
             probes:

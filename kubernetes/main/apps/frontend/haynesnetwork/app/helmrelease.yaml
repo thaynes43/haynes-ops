@@ -63,9 +63,24 @@ spec:
               repository: ghcr.io/home-operations/postgres-init
               tag: "18.6"
               pullPolicy: IfNotPresent
-            envFrom:
-              - secretRef:
-                  name: haynesnetwork-db-init-secret
+            env:
+              INIT_POSTGRES_HOST: postgres16-rw.database.svc.cluster.local
+              INIT_POSTGRES_DBNAME: haynesnetwork
+              INIT_POSTGRES_USER:
+                valueFrom:
+                  secretKeyRef:
+                    name: haynesnetwork-runtime-secret
+                    key: INIT_POSTGRES_USER
+              INIT_POSTGRES_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: haynesnetwork-runtime-secret
+                    key: INIT_POSTGRES_PASS
+              INIT_POSTGRES_SUPER_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: haynesnetwork-db-init-secret
+                    key: INIT_POSTGRES_SUPER_PASS
           # 2. Apply Drizzle migrations (+ idempotent app_catalog seed) from
           #    the flattened migrator subtree baked into the app image.
           migrate:

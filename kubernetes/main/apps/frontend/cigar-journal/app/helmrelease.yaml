@@ -35,9 +35,24 @@ spec:
               repository: ghcr.io/home-operations/postgres-init
               tag: "18.6"
               pullPolicy: IfNotPresent
-            envFrom:
-              - secretRef:
-                  name: cigar-journal-db-init-secret
+            env:
+              INIT_POSTGRES_HOST: postgres16-rw.database.svc.cluster.local
+              INIT_POSTGRES_DBNAME: cigar_journal
+              INIT_POSTGRES_USER:
+                valueFrom:
+                  secretKeyRef:
+                    name: cigar-journal-runtime-secret
+                    key: INIT_POSTGRES_USER
+              INIT_POSTGRES_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: cigar-journal-runtime-secret
+                    key: INIT_POSTGRES_PASS
+              INIT_POSTGRES_SUPER_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: cigar-journal-db-init-secret
+                    key: INIT_POSTGRES_SUPER_PASS
           migrate:
             image: &mainImage
               repository: ghcr.io/thaynes43/cigar-journal
