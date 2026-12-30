@@ -27,7 +27,8 @@ run_phase() {
     --cpus 1 --memory 1g --tmpfs /var/lib/postgresql/data:rw,nosuid,nodev,size=512m \
     -e POSTGRES_PASSWORD=op1613-disposable-admin "$postgres_image" \
     -c logging_collector=on -c log_destination=stderr,csvlog -c log_directory=log \
-    -c log_min_error_statement=error -c log_error_verbosity=default -c log_statement=none)
+    -c log_min_messages=warning -c log_min_error_statement=error \
+    -c log_error_verbosity=default -c log_statement=none)
   trap 'docker stop "$pg" >/dev/null' RETURN
   for attempt in {1..60}; do
     if docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres -d postgres >/dev/null 2>&1; then
@@ -36,8 +37,8 @@ run_phase() {
     sleep 1
   done
   if [[ "$phase" == candidate ]]; then
-    role_settings="ALTER ROLE authentik IN DATABASE authentik SET log_min_error_statement = 'panic';
-ALTER ROLE authentik IN DATABASE authentik SET log_error_verbosity = 'terse';"
+    role_settings="ALTER ROLE authentik IN DATABASE authentik SET log_min_messages = 'fatal';
+ALTER ROLE authentik IN DATABASE authentik SET log_min_error_statement = 'panic';"
   fi
   docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 \
     >"$scratch/$phase-role" 2>&1 <<SQL
@@ -63,6 +64,29 @@ SQL
     sed -nE '/^OP1613 proof failed in [A-Za-z0-9 -]+: [A-Za-z0-9 _-]+$/p' "$scratch/$phase-app"
     echo "OP1613 $phase fixture failed (exit $status)"
     return 1
+  fi
+  status=0
+  docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 \
+    >"$scratch/$phase-control" 2>&1 <<'SQL' || status=$?
+DO $$ BEGIN RAISE EXCEPTION 'op1613_non_authentik_error'; END $$;
+SQL
+  test "$status" -eq 3
+  if [[ "$phase" == baseline ]]; then
+    # PostgreSQL 16 still writes row details to CSV with TERSE. Use a second
+    # synthetic row to demonstrate that suppressing STATEMENT is insufficient.
+    docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 \
+      >"$scratch/$phase-terse-settings" 2>&1 <<'SQL'
+ALTER ROLE authentik IN DATABASE authentik SET log_min_error_statement = 'panic';
+ALTER ROLE authentik IN DATABASE authentik SET log_error_verbosity = 'terse';
+SQL
+    status=0
+    docker exec -i -e PGPASSWORD=op1613-disposable-application "$pg" \
+      psql -h 127.0.0.1 -U authentik -d authentik -X -v ON_ERROR_STOP=1 \
+      >"$scratch/$phase-terse-control" 2>&1 <<'SQL' || status=$?
+CREATE TEMP TABLE op1613_terse_probe (value text CONSTRAINT op1613_terse_detail_control CHECK (false));
+INSERT INTO op1613_terse_probe VALUES ('op1613-disposable-csv-row-marker');
+SQL
+    test "$status" -eq 3
   fi
   docker logs "$pg" >"$scratch/$phase-pg-stderr" 2>&1
   docker exec "$pg" sh -c 'cat "$PGDATA"/log/*.log' >>"$scratch/$phase-pg-stderr" 2>&1

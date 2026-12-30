@@ -1,5 +1,6 @@
 """Scrub Python log records at the shared formatter boundary."""
 
+import json
 import re
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
@@ -16,24 +17,27 @@ CREDENTIAL_FIELDS = {
     "assertion", "authorization", "cookie", "cookies", "credentials", "dpop", "dpop_proof",
     "itoken", "invitation", "jwt", "key_data", "nonce", "otp", "passphrase", "pin",
     "proxy_authorization", "saml_response", "set_cookie", "signature", "sessionid",
-    "password_confirmation", "session_key", "code_verifier", "code_challenge",
+    "password_confirmation", "password_hash", "session_key", "code_verifier", "code_challenge",
 }
 SAFE_CODES = {"status_code", "error_code", "reason_code", "sqlstate_code"}
-CREDENTIAL_SUFFIXES = {"code", "key", "password", "secret", "token", "passphrase"}
-TRACE_FIELDS = {"exc_value", "locals", "syntax_error", "stack", "traceback"}
+CREDENTIAL_SUFFIXES = {
+    "code", "codes", "key", "keys", "password", "passwords", "secret", "secrets", "token",
+    "tokens", "passphrase",
+}
+TRACE_FIELDS = {"exc_info", "exc_value", "locals", "syntax_error", "stack", "stack_info", "traceback"}
 
 # Include signed and encrypted compact JWTs. Mask PEM through its end marker or
 # the end of the field if the logged PEM was truncated.
 JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]*\.(?:[A-Za-z0-9_-]*\.){1,3}[A-Za-z0-9_-]*(?![\w-])")
 PEM = re.compile(r"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|\Z)")
-AUTH = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
-ASSIGNMENT = re.compile(
-    r"""(?P<name>[A-Za-z_][\w.-]*)(?P<separator>["']?\s*[:=]\s*)"""
-    r"""(?P<value>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;&}\]]+)"""
+AUTH = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE)
+ASSIGNMENT = re.compile(r"""(?P<name>[A-Za-z_][\w.-]*)["']?\s*[:=]\s*""")
+ASSIGNED_VALUE = re.compile(
+    r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:(?i:Basic|Bearer)\s+)?[^\s,;&}\]]+"""
 )
-URL = re.compile(r"""(?:https?://|(?<![\w:/])/(?!/))[^\s<>"'`]*""", re.IGNORECASE)
+URL = re.compile(r"""(?:(?:https?:)?//|(?<![\w:/])/(?!/))[^\s<>"'`]*""", re.IGNORECASE)
 URL_CREDENTIAL_PATH = re.compile(r"(/recovery/use-token/)[^/]+", re.IGNORECASE)
-USERINFO = re.compile(r"^(https?://)[^/]*@", re.IGNORECASE)
+USERINFO = re.compile(r"^((?:https?:)?//)[^/]*@", re.IGNORECASE)
 
 
 def field_name(name):
@@ -59,10 +63,18 @@ def scrub_url(match):
     return address
 
 
-def scrub_assignment(match):
-    if is_credential(match["name"]):
-        return match["name"] + match["separator"] + REDACTED
-    return match[0]
+def scrub_assignments(text):
+    parts = []
+    start = 0
+    for assignment in ASSIGNMENT.finditer(text):
+        if assignment.start() < start or not is_credential(assignment["name"]):
+            continue
+        value = ASSIGNED_VALUE.match(text, assignment.end())
+        if value:
+            parts.extend((text[start:assignment.end()], REDACTED))
+            start = value.end()
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 def scrub_text(value):
@@ -75,7 +87,7 @@ def scrub_text(value):
     value = JWT.sub(REDACTED, value)
     value = AUTH.sub(r"\1 " + REDACTED, value)
     value = URL.sub(scrub_url, value)
-    return ASSIGNMENT.sub(scrub_assignment, value)
+    return scrub_assignments(value)
 
 
 def scrub_value(value, depth):
@@ -109,15 +121,27 @@ def scrub_value(value, depth):
 
 def redact_log(_logger, _method, event_dict):
     """Return a fresh record immediately before the console or JSON renderer."""
-    cleaned = scrub_value(event_dict, depth=32)
-    # An exception may also have been interpolated into a stdlib message.
-    # Use the original rendered exception text only to remove it from that message.
-    event = cleaned.get("event")
+    try:
+        cleaned = scrub_value(event_dict, depth=32)
+        # Use rendered exception text only to remove any copy from the event message.
+        event = cleaned.get("event")
+        exception = event_dict.get("exception")
+        if isinstance(event, str) and isinstance(exception, list):
+            for entry in exception:
+                message = entry.get("exc_value") if isinstance(entry, Mapping) else None
+                if isinstance(message, str) and message:
+                    event = event.replace(scrub_text(message), REDACTED)
+            cleaned["event"] = event
+        return cleaned
+    except Exception:
+        # logging's handleError can dump the original record if a processor raises.
+        return {"event": "Log record could not be sanitized", "level": "error"}
+
+
+def format_console_exception(_logger, _method, event_dict):
+    """ConsoleRenderer expects a string, unlike JSONRenderer."""
+    event_dict.pop("exc_info", None)
     exception = event_dict.get("exception")
-    if isinstance(event, str) and isinstance(exception, list):
-        for entry in exception:
-            message = entry.get("exc_value") if isinstance(entry, Mapping) else None
-            if isinstance(message, str) and message:
-                event = event.replace(scrub_text(message), REDACTED)
-        cleaned["event"] = event
-    return cleaned
+    if exception is not None and not isinstance(exception, str):
+        event_dict["exception"] = json.dumps(exception, sort_keys=True)
+    return event_dict

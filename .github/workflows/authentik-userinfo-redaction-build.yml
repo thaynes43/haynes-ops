@@ -214,13 +214,13 @@ jobs:
           run_one "$base" info "${RUNNER_TEMP}/base-info.json"
           run_one "$image" debug "${RUNNER_TEMP}/patched-debug.json"
           run_one "$image" info "${RUNNER_TEMP}/patched-info.json"
+          bash scripts/tests/portal178-m5c/authentik/run_log_secrets.sh "$base" "$image"
           python3 -B scripts/authentik-userinfo-redaction/compare_canary.py \
             --base-debug "${RUNNER_TEMP}/base-debug.json" \
             --base-info "${RUNNER_TEMP}/base-info.json" \
             --patched-debug "${RUNNER_TEMP}/patched-debug.json" \
             --patched-info "${RUNNER_TEMP}/patched-info.json" \
             --report "${RUNNER_TEMP}/candidate-digests.json"
-          bash scripts/tests/portal178-m5c/authentik/run_log_secrets.sh "$base" "$image"
           if [[ "$verify_status" -ne 0 ]]; then
             echo "candidate proofs passed; reviewed digest pin does not match this unaccepted build"
             exit "$verify_status"

@@ -8,8 +8,8 @@ from pathlib import Path
 LOGGING = "authentik/lib/logging.py"
 REDACTOR = "authentik/lib/log_redaction.py"
 SOURCE_SHA = "1446435a728e92913fbb409910f65890aad6967a9874363c9aece3a37096eb20"
-PATCHED_SHA = "abd55eddcfc0c8cb8f08d38a7ac3c2941e33a4885cf6a2b51206040f6cd4c1b9"
-REDACTOR_SHA = "dc2db5786ef7e6e01072931c72c16b02fbd30f14eace97c3c95b3dde029bb615"
+PATCHED_SHA = "3b1828c22b7c4f8c21a480204b5fb308afc9f35d077731140315e4501d47beb0"
+REDACTOR_SHA = "3a2da4b21fc5e3f65b421bbe04664d853ddcef32a13379ce38d9d9112f730b30"
 
 
 def replace_once(source, old, new):
@@ -25,7 +25,7 @@ def patch_logging(source):
         source.decode(),
         "from authentik.lib.config import CONFIG\n",
         "from authentik.lib.config import CONFIG\n"
-        "from authentik.lib.log_redaction import redact_log\n",
+        "from authentik.lib.log_redaction import format_console_exception, redact_log\n",
     )
     code = replace_once(
         code,
@@ -59,7 +59,10 @@ def patch_logging(source):
         code,
         """                "processor": structlog.dev.ConsoleRenderer(colors=debug),
                 "foreign_pre_chain": LOG_PRE_CHAIN,""",
-        """                "processors": before_render + [structlog.dev.ConsoleRenderer(colors=debug)],
+        """                "processors": before_render + [
+                    format_console_exception,
+                    structlog.dev.ConsoleRenderer(colors=debug),
+                ],
                 "foreign_pre_chain": foreign_chain,""",
     )
     code = replace_once(code, 'show_locals=CONFIG.get_bool("debug")', "show_locals=False")

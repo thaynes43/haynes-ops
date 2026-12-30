@@ -2,7 +2,9 @@
 """Exercise the installed Authentik Python code against disposable PostgreSQL."""
 
 from base64 import b64encode
+from contextlib import redirect_stderr
 from datetime import timedelta
+from io import StringIO
 import logging
 import logging.config
 import sys
@@ -19,10 +21,13 @@ JWT = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJPUDE2MTMifQ.throwaway"
 INVITATION = "c536a129-5fc8-4245-89d5-a78812ff7065"
 ENCODED_INVITATION = "".join(f"%{ord(char):02X}" for char in INVITATION)
 REQUEST_ID = "op1613-ordinary-request"
-CLIENT_SECRETS = ("synthetic-issuer-client-secret", "synthetic-other-client-secret")
+CLIENT_SECRETS = ("op1613-synthetic-issuer-client-secret-mark", "op1613-synthetic-other-client-secret-mark")
 REDIRECT = "https://callback.example.invalid/auth"
 CONSTRAINT = "op1613_disposable_no_key"
 CERT_FAILURE = "Disposable certificate discovery failed"
+PG_CONTROL = "op1613_non_authentik_error"
+TERSE_CONSTRAINT = "op1613_terse_detail_control"
+TERSE_MARKER = "op1613-disposable-csv-row-marker"
 
 
 class ProofError(Exception):
@@ -173,6 +178,32 @@ def exercise_certificate_and_exceptions():
     )
 
 
+def exercise_console(phase):
+    from structlog import get_logger
+
+    from authentik.lib.logging import get_logger_config
+
+    capture = StringIO()
+    with redirect_stderr(capture):
+        config = get_logger_config()
+        config["handlers"]["console"]["formatter"] = "console"
+        logging.config.dictConfig(config)
+        try:
+            raise ValueError(STD_EXCEPTION)
+        except ValueError as exc:
+            logging.getLogger("op1613.console").exception("Disposable console exception: %s", exc)
+            if phase == "candidate":
+                get_logger("op1613.console").exception("Disposable console structured exception")
+    output = capture.getvalue()
+    require("Disposable console exception" in output and "ValueError" in output, "console exception retained")
+    require((STD_EXCEPTION in output) == (phase == "baseline"), "console exception credential visibility")
+    if phase == "candidate":
+        require("Disposable console structured exception" in output, "structured console exception retained")
+        require("--- Logging error ---" not in output, "console formatter succeeded")
+    print("OP1613 console exception control passed")
+    logging.config.dictConfig(get_logger_config())
+
+
 def main():
     phase = "bootstrap"
     try:
@@ -190,23 +221,26 @@ def main():
 
         phase = "role-settings"
         with connection.cursor() as cursor:
-            cursor.execute("SELECT current_user, current_database(), "
-                           "current_setting('log_min_error_statement'), "
-                           "current_setting('log_error_verbosity')")
-            expected = ("panic", "terse") if sys.argv[1] == "candidate" else ("error", "default")
+            cursor.execute(
+                "SELECT current_user, current_database(), current_setting('log_min_messages'), "
+                "current_setting('log_min_error_statement'), current_setting('log_error_verbosity')"
+            )
+            expected = ("fatal", "panic", "default") if sys.argv[1] == "candidate" else ("warning", "error", "default")
             require(cursor.fetchone() == ("authentik", "authentik", *expected), phase)
 
         phase = "http"
         exercise_http()
         phase = "certificate-and-exceptions"
         exercise_certificate_and_exceptions()
+        phase = "console"
+        exercise_console(sys.argv[1])
     except Exception as exc:
         # CI captures the two potential log sinks separately. Diagnostics here
         # cannot include a repr, a traceback, a response body, or a log line.
         label = str(exc) if isinstance(exc, ProofError) else type(exc).__name__
         print(f"OP1613 proof failed in {phase}: {label}", file=sys.stderr, flush=True)
         return 1
-    print("OP1613 proof exercised 10 HTTP and worker cases", flush=True)
+    print("OP1613 proof exercised 12 HTTP and worker cases", flush=True)
     return 0
 
 

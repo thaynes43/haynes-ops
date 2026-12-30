@@ -9,7 +9,8 @@ import sys
 
 from test_log_secrets import (
     CERT_FAILURE, CLIENT_SECRETS, CODE, CONSTRAINT, ENCODED_INVITATION, EXCEPTION,
-    INVITATION, JWT, MISSING_CODE, NESTED, RECOVERY, REFRESH, REQUEST_ID, STD_EXCEPTION,
+    INVITATION, JWT, MISSING_CODE, NESTED, PG_CONTROL, RECOVERY, REFRESH, REQUEST_ID,
+    STD_EXCEPTION, TERSE_CONSTRAINT, TERSE_MARKER,
     ProofError, require,
 )
 
@@ -42,11 +43,11 @@ def compare(phase, app, pg_stderr, pg_csv, key):
     records = list(records_from(app_logs))
     key_lines = [line[:24] for line in key.read_text().splitlines()[1:-1]]
     require(bool(key_lines), "throwaway key fixture")
-    primary = [
-        row for row in csv.reader(csv_logs.splitlines(keepends=True))
-        if len(row) >= 20 and row[12] == "23514" and CONSTRAINT in row[13]
-    ]
-    require(bool(primary), "PostgreSQL retained the certificate constraint error and SQLSTATE")
+    rows = [row for row in csv.reader(csv_logs.splitlines(keepends=True)) if len(row) >= 20]
+    primary = [row for row in rows if row[12] == "23514" and CONSTRAINT in row[13]]
+    other_role_errors = sum(row[1] == "postgres" and PG_CONTROL == row[13] for row in rows)
+    require(other_role_errors > 0 and PG_CONTROL in pg_logs, "other role retained database error logs")
+    require(bool(primary) != candidate, "unexpected certificate error visibility in PostgreSQL CSV")
 
     markers = {
         "code_miss": [MISSING_CODE],
@@ -70,7 +71,12 @@ def compare(phase, app, pg_stderr, pg_csv, key):
         "error_statement": sum(any(part in row[19] for part in key_lines) for row in primary),
         "error_detail": sum(any(part in row[14] for part in key_lines) for row in primary),
     }
-    print(json.dumps({"phase": phase, "python": app_counts, "postgresql": pg_counts}, sort_keys=True))
+    zero_credential_lines = not any(app_counts.values()) and not any(pg_counts.values())
+    print(json.dumps({
+        "phase": phase, "python": app_counts, "postgresql": pg_counts,
+        "certificate_database_errors": len(primary), "other_role_database_errors": other_role_errors,
+        "zero_credential_lines": zero_credential_lines,
+    }, sort_keys=True))
 
     code_miss = by_event(records, "Code does not exist")
     refresh_miss = by_event(records, "Refresh token does not exist")
@@ -80,6 +86,7 @@ def compare(phase, app, pg_stderr, pg_csv, key):
     require(any(row.get("reason") == "check_violation" for row in by_event(records, CERT_FAILURE)), "discovery exception event")
     require(app_counts["code_wrong_app"] == 0, "wrong app code stayed out of logs")
     require(app_counts["client_auth"] == 0, "client authentication stayed out of logs")
+    require(zero_credential_lines == candidate, "unexpected zero-credential verdict")
 
     fields = {"event", "level", "method", "status", "runtime", "request_id"}
     ordinary = [
@@ -92,9 +99,7 @@ def compare(phase, app, pg_stderr, pg_csv, key):
     print(json.dumps({"phase": phase, "ordinary_request_fields": sorted(fields)}))
 
     if candidate:
-        require(not any(app_counts.values()), "candidate credential in Python logs")
-        require(not any(pg_counts.values()), "candidate private key in PostgreSQL logs")
-        require(all(not row[14] and not row[19] for row in primary), "candidate retained row detail or statement")
+        require(CONSTRAINT not in pg_logs, "candidate certificate error in PostgreSQL stderr")
         require(bool(by_event(records, "/if/flow/op1613-fixture/")), "invitation path shape preserved")
         require(bool(by_event(records, "/recovery/use-token/[redacted]/")), "recovery path shape preserved")
         structured = by_event(records, "Disposable structured exception")
@@ -107,6 +112,11 @@ def compare(phase, app, pg_stderr, pg_csv, key):
                           "exception_text", "nested_values"}
         require(all(app_counts[kind] > 0 for kind in expected_leaks), "baseline did not expose each expected kind")
         require(all(pg_counts.values()), "baseline did not expose key in statement, detail and both sinks")
+        terse_details = sum(
+            TERSE_CONSTRAINT in row[13] and TERSE_MARKER in row[14] and not row[19] for row in rows
+        )
+        require(terse_details > 0 and TERSE_MARKER not in pg_logs, "terse CSV detail control")
+        print(json.dumps({"phase": phase, "terse_csv_detail_records": terse_details}))
 
 
 if __name__ == "__main__":
