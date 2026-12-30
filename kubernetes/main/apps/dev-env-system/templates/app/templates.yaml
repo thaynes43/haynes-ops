@@ -259,17 +259,37 @@
 # 2.119.0 history exporter does not know them and refuses to archive that volume; its HOME is kept
 # until roll-forward.
 # ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
-image: ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
+# Both references are byte-equal. New sessions and resumes use 2.123.0 (OP1583, dev-env release 56fc6cf5;
+# publish-agent run 52654152761 built, smoke-tested, signed and verified this digest on
+# refs/tags/v2.123.0), and running pods stay until their own suspend and resume.
+# What a session gains after its next start or resume from 2.119.1:
+# - An interactive Claude session on the keeper's login also holds a new prompt and a new subagent
+#   while the login changes (dev-env#1389, DESIGN-077 section 9). Before, they were refused.
+# - agentd records Claude subagents that a login change cut off (dev-env#1367).
+# - Default titles for new Codex threads stay OFF (dev-env#1423). OP1502 turns them on later with the env
+#   AGENTD_ENABLE_CODEX_DEFAULT_TITLES. Do not set it here before that approval.
+# - Login state and session memory in the heartbeat (dev-env#1370, #1388). The operator of today
+#   (sha-e0dfaa2) does not show them; that needs its own pin with the CRD copy (OP1547).
+# - Tools: Go 1.27.5, gh 2.108.0, kubectl 1.36.8 (down from 1.37.2, within one minor of the cluster),
+#   helm 4.3.3, flux 2.10.2, restic 0.20.0, age 1.4.0, task 3.55.0, pnpm 12.31.0.
+# No new env, mount or template field, and the same Claude Code and Codex versions.
+# Rollback image (2.119.1, OP1487), both references together. A pod already on 2.123.0 keeps it until
+# its own suspend and resume; never delete or reap one for a rollback. 2.123.0 can leave
+# claude-subagents.json, its lock and codex-thread-title.lock in ~/.agentd. The 2.119.1 history exporter
+# refuses them, but no export runs: ADR-020 retired it and the operator refuses its flag. Clean-up and
+# archive save Git work by rescue, which these files do not affect.
+# ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
+image: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
-# operator marks no session Draining: new sessions and resumes use the 2.119.1 revision and
+# operator marks no session Draining: new sessions and resumes use the 2.123.0 revision and
 # running sessions keep their pods until their own suspend and resume. It is not part of the
 # revision. It MUST equal `image` exactly: the Renovate rule bumps only the `image:` line, so
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
