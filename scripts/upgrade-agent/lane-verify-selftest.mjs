@@ -31,7 +31,9 @@
 //      the last run before the merge succeeded; long or overlapping runs stay unknown;
 //  12. story 1600, on the real objects of 2026-12-30 (fixtures/verify-20261230.json): a failure
 //      older than the merge, a version a later merge on main replaced, and runner pods that
-//      exist only while a job runs are not charged to an update; each has its counter-tests.
+//      exist only while a job runs are not charged to an update; each has its counter-tests;
+//  13. story 1601: the Gatus names an app declares (night.verify.gatus_endpoints), replayed on
+//      every definition and series of 2026-12-30 (fixtures/gatus-20261230.json).
 //
 // Usage: node scripts/upgrade-agent/lane-verify-selftest.mjs
 // Requires: node 24. No network, no cluster access.
@@ -49,6 +51,7 @@ const N = await import(join(RES, 'run-night.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261113.json'), 'utf8'));
 const fz = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261230.json'), 'utf8'));
+const fg = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/gatus-20261230.json'), 'utf8'));
 const controllers755 = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/controllers-755.json'), 'utf8'));
 const REPO = 'thaynes43/haynes-ops';
 
@@ -128,8 +131,9 @@ const gjOf = w => async url => {
     if (w.gatusUnreadable) return null;
     if (w.gatusAnswer) return w.gatusAnswer;
     const before = at < T1;
-    const names = [...new Set(w.ks.items.flatMap(k => V.inventoryOf(k) || []).filter(e => e.kind === 'ConfigMap' && e.name.endsWith('-gatus-ep')).map(e => e.name.slice(0, -'-gatus-ep'.length)))];
-    const rows = names.map(name => ({ metric: { group: 'internal', name: w.gatusWrongName || name, key: `internal_${name}` }, values: [[(at - (w.gatusAgeMs ?? 100)) / 1000, (before ? w.gatusBeforeFailed : w.gatusFailed) ? '0' : '1']] }));
+    const hit = (x, name) => (Array.isArray(x) ? x.includes(name) : x); // a list: only these endpoints
+    const names = w.gatusNames || [...new Set(w.ks.items.flatMap(k => V.inventoryOf(k) || []).filter(e => e.kind === 'ConfigMap' && e.name.endsWith('-gatus-ep')).map(e => e.name.slice(0, -'-gatus-ep'.length)))];
+    const rows = names.map(name => ({ metric: { group: 'internal', name: w.gatusWrongName || name, key: `internal_${name}` }, values: [[(at - (w.gatusAgeMs ?? 100)) / 1000, hit(before ? w.gatusBeforeFailed : w.gatusFailed, name) ? '0' : '1']] }));
     if (w.gatusDual) rows.push(...rows.map(row => ({ metric: { ...row.metric, group: 'external', key: `external_${row.metric.name}` }, values: [[(at - (before ? 100 : w.gatusExternalAgeMs ?? 100)) / 1000, (before ? w.gatusExternalBeforeFailed : w.gatusExternalFailed) ? '0' : '1']] })));
     if (w.gatusDuplicate) rows.push(...structuredClone(rows));
     return { status: 'success', data: { resultType: 'matrix', result: w.gatusEmpty ? [] : rows } };
@@ -321,6 +325,13 @@ const withOlder = (w, dir, edit = () => {}) => {
   const down = await tick(failed, { ...options, now: T2, prev: first.memory });
   ok(down.events.some(e => e.type === 'verification-failed') && down.rec(pr)?.attribution === 'own-regression',
     'a fresh failed pilot check after a passing baseline produces the existing durable rollback debt', down.rec(pr)?.why);
+  // OP1601: the pilot does not read the map: neither other names nor "off" loosens or moves its one check
+  for (const [what, entry] of [['other names', { names: ['seerr', 'seerr-extra'] }], ['its check switched off', { names: ['seerr'], off: ['seerr'] }], ['an invalid map', 'no object']]) {
+    const mapped = { ...options, cfg: { ...cfg, gatus_endpoints: { 'media/seerr-gatus-ep': entry } } };
+    const good = await tick(w, { ...mapped, now: T2, prev: first.memory }), bad = await tick(failed, { ...mapped, now: T2, prev: first.memory });
+    ok(good.rec(pr)?.verdict === 'verified' && factOf(good.rec(pr), 'app-check').detail === factOf(pass.rec(pr), 'app-check').detail && bad.events.some(e => e.type === 'verification-failed'),
+      `1601: ${what} in the map changes nothing for the pilot`, good.rec(pr)?.why);
+  }
 }
 
 const real = await twice(world());
@@ -376,7 +387,7 @@ const real = await twice(world());
   const underscored = { metadata: { namespace: 'media', name: 'seerr' }, status: { inventory: { entries: [{ id: 'media_seerr_gatus_ep__ConfigMap' }] } } };
   const underscoredScope = { own: ['media/seerr'] }, underscoredKs = { items: [underscored] };
   const underscoredMapping = V.gatusEndpoints(underscoredScope, underscoredKs);
-  const underscoredCheck = await V.factAppCheck(underscoredScope, {}, { ks: underscoredKs }, null);
+  const underscoredCheck = await V.factAppCheck(underscoredScope, {}, { ks: underscoredKs, cfg: V.verifyConfig(rules) }, null);
   ok(JSON.stringify(V.inventoryOf(underscored)) === JSON.stringify([{ ns: 'media', name: 'seerr_gatus_ep', group: '', kind: 'ConfigMap' }])
     && underscoredMapping.names.length === 0 && underscoredMapping.unread.length === 0
     && underscoredCheck.result === 'not-applicable' && /no endpoint/.test(underscoredCheck.detail), '755 F4: single underscores in a readable name do not make an endpoint; no Gatus ConfigMap is not applicable');
@@ -386,7 +397,7 @@ const real = await twice(world());
   const kyverno = { metadata: { namespace: 'kyverno', name: 'kyverno' }, status: { inventory: { entries: [{ id: kyvernoId }] } } };
   ok(JSON.stringify(V.inventoryOf(kyverno)) === JSON.stringify([{ ns: '', name: 'kyverno:reports-controller:rbac-read', group: 'rbac.authorization.k8s.io', kind: 'ClusterRole' }]), '755 F4: the live kyverno inventory ID decodes both colons and its empty namespace');
   const kyvernoScope = { own: ['kyverno/kyverno'] }, kyvernoKs = { items: [kyverno] };
-  const kyvernoCheck = await V.factAppCheck(kyvernoScope, {}, { ks: kyvernoKs }, null);
+  const kyvernoCheck = await V.factAppCheck(kyvernoScope, {}, { ks: kyvernoKs, cfg: V.verifyConfig(rules) }, null);
   ok(kyvernoCheck.result === 'not-applicable' && /no endpoint/.test(kyvernoCheck.detail), '755 F4: kyverno with the colon-bearing role and no Gatus ConfigMap is not applicable');
   kyverno.status.inventory.entries.push({ id: 'kyverno_kyverno-gatus-ep__ConfigMap' });
   const kyvernoMapping = V.gatusEndpoints(kyvernoScope, kyvernoKs);
@@ -455,6 +466,81 @@ const real = await twice(world());
   const reuseWorld = world();
   const reused = await tick(reuseWorld, { prs: [4869], deps: { controllers: reuseWorld.controllers } });
   ok(reused.calls.every(c => !/^kubectl get (deployments|statefulsets|daemonsets)\.apps/.test(c)) && factOf(reused.rec(4869), 'rollout').result === 'pass', '755: a controller snapshot handed in by the tick is reused without another controller read');
+}
+
+// ── story 1601: the endpoint names an app declares ────────────────────────────────────
+{
+  const KEY = 'media/seerr-gatus-ep', pr = 4869, history = { write_history_events: true };
+  const judged = async (w, map, o = {}) => { const { b } = await twice(w, { prs: [pr], own: true, cfg: { ...history, gatus_endpoints: map }, ...o }); return { rec: b.rec(pr), app: factOf(b.rec(pr), 'app-check'), events: b.events.map(e => e.type) }; };
+  const series = (...names) => Object.assign(world(), { gatusNames: names });
+  const owns = (w, ...apps) => { ksOf(w, 'media/seerr').status.inventory.entries.push(...apps.map(a => ({ id: `media_${a}-gatus-ep__ConfigMap` }))); return w; };
+
+  // the names differ
+  const other = { [KEY]: { names: ['seerr-shell', 'seerr-upstream'] } };
+  let r = await judged(series('seerr-shell', 'seerr-upstream'), other);
+  ok(r.rec.verdict === 'verified' && r.app.result === 'pass' && /internal_seerr-shell passed.*internal_seerr-upstream passed/.test(r.app.detail), '1601: an app whose checks have other names is judged by every name it declares', r.rec.why);
+  r = await judged(series('seerr-shell', 'seerr-upstream'), {});
+  ok(r.rec.verdict === 'cannot-tell' && /Gatus seerr has no matching series/.test(r.app.detail), '1601: without an entry the name rule stands, and that app is cannot tell', r.rec.why);
+  r = await judged(series('seerr-shell'), other);
+  ok(r.rec.verdict === 'cannot-tell' && r.app.result === 'unreadable' && /seerr-upstream has no matching series/.test(r.app.detail) && !/seerr-shell/.test(r.app.detail), '1601: a declared, active name without a series is cannot tell, beside one that passes', r.rec.why);
+  r = await judged(Object.assign(series('seerr-shell', 'seerr-upstream'), { gatusFailed: ['seerr-upstream'] }), other);
+  ok(r.rec.verdict === 'failed' && r.rec.attribution === 'own-regression' && r.events.includes('verification-failed') && /internal_seerr-upstream failed/.test(r.app.detail), '1601: a declared name that fails after the update, and passed before it, fails the update', r.rec.why);
+  // one more endpoint beside its own
+  const extra = { [KEY]: { names: ['seerr', 'seerr-mcp'] } };
+  r = await judged(Object.assign(series('seerr', 'seerr-mcp'), { gatusFailed: ['seerr-mcp'] }), extra);
+  ok(r.rec.verdict === 'failed' && r.events.includes('verification-failed'), '1601: an extra endpoint counts', r.rec.why);
+  r = await judged(Object.assign(series('seerr', 'seerr-mcp'), { gatusFailed: ['seerr-mcp'], gatusBeforeFailed: ['seerr-mcp'] }), extra);
+  ok(r.rec.verdict === 'cannot-tell' && !r.events.includes('verification-failed') && /internal_seerr-mcp failed.*no unambiguous passing sample before/.test(r.app.detail), '1601: an extra endpoint that failed before the merge is cannot tell, never this update\'s fault', r.rec.why);
+
+  // switched off in git
+  const offMap = { [KEY]: { names: ['seerr'], off: ['seerr'] } };
+  r = await judged(series(), offMap);
+  ok(r.app.result === 'not-applicable' && r.app.detail === 'not checked: switched off in git (seerr)' && r.rec.verdict === 'verified', '1601: the only endpoint is switched off: said as not checked, never as passed; the other facts decide', JSON.stringify(r.app));
+  r = await judged(Object.assign(series(), { gatusUnreadable: true }), offMap);
+  ok(r.rec.verdict === 'cannot-tell' && r.app.result === 'unreadable', '1601: with Prometheus unreadable nobody knows whether a switched-off name has a series: cannot tell', r.rec.why);
+  r = await judged(series('seerr'), offMap);
+  ok(r.app.result === 'pass' && !/not checked/.test(r.app.detail), '1601: an "off" name with a live series is judged by it (passing)', JSON.stringify(r.app));
+  r = await judged(Object.assign(series('seerr'), { gatusFailed: true }), offMap);
+  ok(r.rec.verdict === 'failed' && r.events.includes('verification-failed'), '1601: an "off" name with a live series is judged by it (failing)', r.rec.why);
+  // a target of several apps
+  const mixedMap = { 'media/quiet-gatus-ep': { names: ['quiet'], off: ['quiet'] } };
+  r = await judged(owns(series('seerr'), 'quiet'), mixedMap);
+  ok(r.rec.verdict === 'verified' && r.app.result === 'pass' && /^not checked: switched off in git \(quiet\); Gatus internal_seerr passed/.test(r.app.detail), '1601: a mixed target is judged by its active checks, the unchecked app named first', JSON.stringify(r.app));
+  r = await judged(owns(series('seerr'), 'quiet', 'lost'), mixedMap);
+  ok(r.rec.verdict === 'cannot-tell' && /^not checked: switched off in git \(quiet\); cannot tell: Gatus lost has no matching series/.test(r.app.detail), '1601: a switched-off app does not excuse another one without a series', JSON.stringify(r.app));
+  r = await judged(Object.assign(owns(series('seerr'), 'quiet'), { gatusFailed: ['seerr'] }), mixedMap);
+  ok(r.rec.verdict === 'failed' && r.app.class === 'not-ready' && r.events.includes('verification-failed') && /^not checked: .*internal_seerr failed/.test(r.app.detail), '1601: a failing check in a mixed target still fails, with its class', JSON.stringify(r.app));
+
+  // the map's shape: anything else is cannot tell, for every app
+  ok(V.gatusMapWhy(rules.night.verify.gatus_endpoints) === null && V.gatusMapWhy({}) === null, '1601: git ships a valid map, and an empty one is valid', V.gatusMapWhy(rules.night.verify.gatus_endpoints));
+  const e = v => ({ [KEY]: v });
+  for (const map of [null, undefined, [], 'x', { seerr: { names: ['seerr'] } }, { 'media/seerr': { names: ['seerr'] } }, { 'a/b/seerr-gatus-ep': { names: ['seerr'] } }, e(null), e(['seerr']), e({}), e({ names: [] }), e({ names: 'seerr' }), e({ names: ['Seerr'] }), e({ names: [5] }), e({ names: ['seerr', 'seerr'] }),
+    e({ names: ['seerr'], off: 'seerr' }), e({ names: ['seerr'], off: null }), e({ names: ['seerr'], off: ['other'] }), e({ names: ['seerr'], disabled: ['seerr'] })]) {
+    ok(typeof V.gatusMapWhy(map) === 'string', `1601: map ${JSON.stringify(map)} is refused`);
+  }
+  const broken = (await twice(world(), { prs: [4869, 4870], cfg: { gatus_endpoints: e({ names: [] }) } })).b;
+  for (const n of [4869, 4870]) ok(broken.rec(n).verdict === 'cannot-tell' && /gatus_endpoints in upgrade-rules\.json is invalid: media\/seerr-gatus-ep has no list/.test(factOf(broken.rec(n), 'app-check').detail), `1601: an invalid map is cannot tell, never "no check" (#${n})`, broken.rec(n).why);
+
+  // the replay of 2026-12-30: every definition and series, with git's map and without an entry
+  const items = [...new Set(fg.definitions.map(d => d.ks))].map(id => { const [namespace, name] = id.split('/');
+    return { metadata: { namespace, name }, status: { inventory: { entries: fg.definitions.filter(d => d.ks === id).map(d => ({ id: `${d.configmap.replace('/', '_')}__ConfigMap` })) } } }; });
+  const change = { merged_at: iso(T1 - 60e3) };
+  const rows = (at, skip) => ({ status: 'success', data: { resultType: 'matrix', result: fg.series.filter(([, n]) => n !== skip).map(([group, name]) => ({ metric: { group, name, key: `${group}_${name}` }, values: [[(at - 100) / 1000, '1']] })) } });
+  const replay = (own, map, skip = null) => V.factAppCheck({ own }, change, { ks: { items }, now: T2, cfg: { ...V.verifyConfig(rules), gatus_endpoints: map }, gatus: async at => rows(at, skip) }, { at: iso(T1) });
+  const map = rules.night.verify.gatus_endpoints, changed = [], more = [];
+  for (const id of items.map(L.ksId)) {
+    const was = await replay([id], {}), is = await replay([id], map);
+    if (was.result !== is.result) changed.push(`${id}: ${was.result} -> ${is.result}`);
+    else if (was.detail !== is.detail) more.push(id);
+    const defs = fg.definitions.filter(d => d.ks === id), off = defs.flatMap(d => d.off || []);
+    ok(defs.flatMap(d => d.names).every(n => off.includes(n) ? is.detail.includes(`not checked: switched off in git (${n})`) : is.detail.includes(`_${n} passed`)), `1601 replay: ${id} names every declared endpoint, as passed or as not checked`, is.detail);
+    for (const n of defs.flatMap(d => d.names).filter(n => !off.includes(n))) ok((await replay([id], map, n)).result === 'unreadable', `1601 replay: ${id} without the series of ${n} is cannot tell`);
+  }
+  ok(fg.definitions.length === 61 && JSON.stringify(changed) === JSON.stringify(['ai/ollama-prime: unreadable -> not-applicable', 'home-automation/panel-gateway: unreadable -> pass', 'rook-ceph/rook-ceph-cluster: unreadable -> pass']), '1601 replay: of 61 definitions exactly three answers change', JSON.stringify(changed));
+  ok(JSON.stringify(more) === JSON.stringify(['frontend/cigar-journal', 'frontend/haynesnetwork', 'frontend/panel-trial', 'frontend/wowforever']), '1601 replay: four apps keep their pass and read their extra endpoints too', JSON.stringify(more));
+  const wide = [...new Set(fg.definitions.filter(d => d.app_template).map(d => d.ks))], was = await replay(wide, {}), is = await replay(wide, map);
+  ok(was.result === 'unreadable' && /ollama-prime has no matching.*panel-gateway has no matching/.test(was.detail), '1601 replay: app-template was cannot tell for two apps', was.detail);
+  ok(is.result === 'pass' && is.detail.startsWith('not checked: switched off in git (ollama-prime); ') && is.detail.length === 900, '1601 replay: app-template passes on the other apps, and names the unchecked one before the cut at 900 characters', is.detail.slice(0, 200));
 }
 
 // ── 3. the failure modes (practice: failed; the lane's own merge: a revert decision) ───────

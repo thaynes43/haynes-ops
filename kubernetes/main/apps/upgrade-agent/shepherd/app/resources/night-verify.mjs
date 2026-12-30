@@ -746,8 +746,27 @@ export function factRollout(wl, ctx) {
 // Story 755: the shared Gatus component renders <APP>-gatus-ep in its own
 // Kustomization inventory. Take APP from that exact resource, never a workload or HR
 // name. No app-namespace ConfigMap read (the lane has no such permission).
-export function gatusEndpoints(sc, ks, { unique = false } = {}) {
-  const names = new Set(), unread = [], mine = new Set(sc.own || []);
+//
+// OP1601: a definition that declares other names than <APP>, or an endpoint that is switched
+// off, has an entry in night.verify.gatus_endpoints (gatus-map-selftest.mjs compares the map
+// with every definition in git): { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..] } }.
+// Returns why the map is invalid (a missing one too), or null.
+const GATUS_NAME = /^[a-z0-9][a-z0-9-]*$/;
+export function gatusMapWhy(map) {
+  const plain = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+  const list = l => Array.isArray(l) && new Set(l).size === l.length && l.every(n => typeof n === 'string' && GATUS_NAME.test(n));
+  if (!plain(map)) return 'it is not an object';
+  for (const [key, v] of Object.entries(map)) {
+    if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-gatus-ep$/.test(key)) return `the key ${key} is not <namespace>/<APP>-gatus-ep`;
+    if (!plain(v) || Object.keys(v).some(k => !['names', 'off'].includes(k)) || !list(v.names) || !v.names.length) return `${key} has no list of distinct endpoint names`;
+    if (v.off !== undefined && (!list(v.off) || !v.off.every(n => v.names.includes(n)))) return `${key}: off is not a list of its own names`;
+  }
+  return null;
+}
+
+// declared: that map, or null for the name rule alone (the pilot, and "is there any check").
+export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {}) {
+  const names = new Set(), off = new Set(), unread = [], mine = new Set(sc.own || []);
   for (const id of mine) {
     const k = ks?.items?.find(k => L.ksId(k) === id), inv = inventoryOf(k);
     // inventoryOf intentionally keeps readable entries for its other callers. Absence
@@ -756,14 +775,15 @@ export function gatusEndpoints(sc, ks, { unique = false } = {}) {
     if (!inv || inv.length !== entries.length) { unread.push(`the inventory of Kustomization ${id} (missing or unparseable entries)`); continue; }
     for (const e of inv.filter(e => e.kind === 'ConfigMap' && e.group === '' && e.name.endsWith('-gatus-ep'))) {
       const name = e.name.slice(0, -'-gatus-ep'.length);
-      if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) { unread.push(`Gatus endpoint name in ${e.ns}/${e.name}`); continue; }
+      if (!GATUS_NAME.test(name)) { unread.push(`Gatus endpoint name in ${e.ns}/${e.name}`); continue; }
       const resources = (ks?.items || []).flatMap(k => inventoryOf(k) || []).filter(x => x.kind === 'ConfigMap' && x.group === '' && x.name === e.name);
       if (unique && resources.length > 1) unread.push(`Gatus name ${name} belongs to more than one inventory entry`);
       else if (new Set(resources.map(x => `${x.ns}/${x.name}`)).size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
-      names.add(name);
+      const entry = declared && Object.hasOwn(declared, `${e.ns}/${e.name}`) ? declared[`${e.ns}/${e.name}`] : { names: [name] };
+      for (const n of entry.names) (entry.off?.includes(n) ? off : names).add(n);
     }
   }
-  return { names: [...names].sort(), unread };
+  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), unread };
 }
 
 // A raw range selector returned by an INSTANT query is a matrix of stored samples.
@@ -857,20 +877,28 @@ export function pilotImageFact(w, pods, image, expected, after = null) {
 }
 
 export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
-  const mapping = gatusEndpoints(sc, ctx.ks, { unique: !!pilot });
+  // The pilot keeps the name rule its pre-merge witness used: the map is not read for it.
+  const declared = pilot ? null : ctx.cfg?.gatus_endpoints, invalid = pilot ? null : gatusMapWhy(declared);
+  if (invalid) return fact('app-check', 'unreadable', `cannot tell: night.verify.gatus_endpoints in upgrade-rules.json is invalid: ${invalid}`);
+  const mapping = gatusEndpoints(sc, ctx.ks, { unique: !!pilot, declared });
   if (mapping.unread.length) return fact('app-check', 'unreadable', `cannot tell: ${mapping.unread.join('; ')}`);
   if (pilot && (mapping.names.length !== 1 || mapping.names[0] !== pilot.app.name)) {
     return fact('app-check', 'unreadable', 'the pilot has no unique mapping to its pre-merge Gatus endpoint');
   }
-  if (!mapping.names.length) return NA('app-check', 'not applicable: the target has no endpoint from the shared Gatus component in its inventories');
+  if (!mapping.names.length && !mapping.off.length) return NA('app-check', 'not applicable: the target has no endpoint from the shared Gatus component in its inventories');
   if (!memory) return fact('app-check', 'waiting', 'read once the image and rollout pass');
   if (!Number.isFinite(Date.parse(memory.at)) || Date.parse(memory.at) < Date.parse(change.merged_at) || Date.parse(memory.at) > ctx.now) return fact('app-check', 'unreadable', 'cannot tell: rollout completion observation has no valid timestamp after the update');
   const maxAge = ctx.cfg.gatus_sample_max_age_seconds;
   const current = gatusSamples(await ctx.gatus(ctx.now), ctx.now, maxAge);
   if (!current) return fact('app-check', 'unreadable', 'cannot tell: Prometheus Gatus samples unreadable (expected raw matrix samples)');
+  // Switched off in git: named, never passed. One that has a series all the same is judged by it.
+  const live = n => current.some(r => r.name === n), off = mapping.off.filter(n => !live(n));
+  const unchecked = off.length ? `not checked: switched off in git (${off.join(', ')})` : null;
+  const names = [...mapping.names, ...mapping.off.filter(live)];
+  if (!names.length) return NA('app-check', unchecked);
   const parts = [];
   let before;
-  for (const name of mapping.names) {
+  for (const name of names) {
     const rows = endpointRows(current, name);
     if (pilot && (rows.length !== 1 || rows[0].key !== pilot.app.key)) {
       return fact('app-check', 'unreadable', 'the pilot has no unique matching series for its pre-merge Gatus check');
@@ -891,8 +919,9 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
     }
   }
   // Every matching check must be readable before the app as a whole can be judged.
-  if (parts.some(p => p.r === 'unreadable')) return fold('app-check', parts.filter(p => p.r === 'unreadable'));
-  return fold('app-check', parts, parts.map(p => p.d).join('; '));
+  const f = fold('app-check', parts.some(p => p.r === 'unreadable') ? parts.filter(p => p.r === 'unreadable') : parts);
+  // first: a detail is cut at 900 characters, and one line per series of a wide update is longer
+  return unchecked ? { ...f, detail: `${unchecked}; ${f.detail}`.slice(0, 900) } : f;
 }
 
 // Two ticks at least min_stable_seconds apart, on the tick's own clock (M2). prior (the record):
