@@ -42,7 +42,7 @@ PRODUCTION_FILES = {
        for key in ("origin", "issuer", "authorization-url", "token-url", "userinfo-url", "jwks-url",
                    "openproject-base-url", "operator-api-url", "auth-style", "login-ttl", "idle-ttl",
                    "absolute-ttl", "fresh-for", "clock-skew", "pages-alertmanager.json",
-                   "session-actions.json", "asks.json", "claims.json", "question-audit")},
+                   "session-actions.json", "asks.json", "approval-app.json", "claims.json", "question-audit")},
     "config/provider-allowances.json": ("Secret", "dev-env-v2-portal-allowance-trust", "provider-allowances.json"),
     "secrets/OIDC_CLIENT_ID": ("Secret", "dev-env-v2-portal-oidc", "OIDC_CLIENT_ID"),
     "secrets/OIDC_CLIENT_SECRET": ("Secret", "dev-env-v2-portal-oidc", "OIDC_CLIENT_SECRET"),
@@ -68,7 +68,7 @@ PRODUCTION_CONFIG_FILES = {
     "origin", "issuer", "authorization-url", "token-url", "userinfo-url", "jwks-url",
     "openproject-base-url", "operator-api-url", "auth-style", "login-ttl", "idle-ttl",
     "absolute-ttl", "fresh-for", "clock-skew", "pages-alertmanager.json", "session-actions.json",
-    "asks.json", "claims.json", "question-audit",
+    "asks.json", "approval-app.json", "claims.json", "question-audit",
 }
 PAGES_CONFIG = '{"source_url":"http://alertmanager-operated.observability.svc.cluster.local:9093/api/v2/alerts"}'
 # 2026-10-29 (OpenProject #244, Tom): send and history for the group that admits portal login,
@@ -724,6 +724,27 @@ def route_violations(doc):
     return violations
 
 
+def approval_app_config_valid(raw, portal_issuer):
+    try:
+        config = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+        return False
+    if set(config) == {"enabled"}:
+        return True
+    if set(config) != {"enabled", "issuer", "subjectSha256", "vapidPublicKey"}:
+        return False
+    if config["enabled"] is not True or config["issuer"] != portal_issuer:
+        return False
+    digest, vapid = config["subjectSha256"], config["vapidPublicKey"]
+    # The held enrollment draft carries these two explicit placeholders.
+    if (digest, vapid) == ("OWNER-DIGEST-PENDING", "VAPID-PUBLIC-KEY-PENDING"):
+        return True
+    return (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+            and isinstance(vapid, str) and re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid) is not None)
+
+
 def registered_input_violations(docs):
     """What S4, S6, S8 and S9 may register, and what stays out."""
     violations = []
@@ -763,6 +784,8 @@ def registered_input_violations(docs):
                 violations.append("pages-config")
             if data.get("session-actions.json") != ACTIONS_CONFIG:
                 violations.append("actions-config")
+            if not approval_app_config_valid(data.get("approval-app.json"), data.get("issuer")):
+                violations.append("approval-app-config")
             if data.get("claims.json") != CLAIMS_CONFIG:
                 violations.append("claims-config")
             if data.get("question-audit") != QUESTION_AUDIT_PROJECT:
@@ -1767,6 +1790,7 @@ class RegisteredInputsTest(unittest.TestCase):
                     {"name": "cert-manager", "namespace": "cert-manager"},
                     {"name": "external-secrets-stores", "namespace": "external-secrets"},
                     {"name": "dev-env-allowance-private-config", "namespace": "flux-system"},
+                    {"name": "dev-env-operator", "namespace": "dev-env-system"},
                 ],
                 "path": "./kubernetes/main/apps/dev-env-system/portal/app",
                 "prune": True,
@@ -1936,7 +1960,9 @@ class RegisteredInputsTest(unittest.TestCase):
         expected["asks.json"] = ASKS_CONFIG
         expected["claims.json"] = CLAIMS_CONFIG
         expected["question-audit"] = QUESTION_AUDIT_PROJECT
-        self.assertEqual(config["data"], expected)
+        actual = dict(config["data"])
+        self.assertTrue(approval_app_config_valid(actual.pop("approval-app.json"), expected["issuer"]))
+        self.assertEqual(actual, expected)
         self.assertEqual(set(config["data"]), PRODUCTION_CONFIG_FILES)
         self.assertTrue(dropped.isdisjoint(config["data"]))
         self.assertNotIn("subject", config["data"])

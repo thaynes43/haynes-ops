@@ -19,8 +19,6 @@ metadata:
   namespace: dev-env-system
 spec:
   dependsOn:
-    - name: dev-env-operator
-      namespace: dev-env-system
     - name: dev-env-v2-portal-policy
       namespace: dev-env-system
     - name: cert-manager
@@ -29,6 +27,8 @@ spec:
       namespace: external-secrets
     - name: dev-env-allowance-private-config
       namespace: flux-system
+    - name: dev-env-operator
+      namespace: dev-env-system
   path: ./kubernetes/main/apps/dev-env-system/portal/app
   prune: true
   sourceRef:
