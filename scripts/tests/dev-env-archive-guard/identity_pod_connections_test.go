@@ -10,15 +10,21 @@ func TestIdentityPodConnections(t *testing.T) {
 		refusal                  string
 	}{
 		{"authentik-server", "network", "default", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}, "protected pod selector Authentik server/worker (OP1599)"},
-		{"authentik-worker", "network", "authentik", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik", "app.kubernetes.io/component": "worker"}, "protected pod selector Authentik server/worker (OP1599)"},
+		{"authentik-worker", "network", "authentik", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik", "app.kubernetes.io/component": "worker"}, "privileged ServiceAccount network/authentik ("},
+		{"authentik-worker-labels-removed", "network", "authentik", nil, "privileged ServiceAccount network/authentik ("},
 		{"authentik-outpost", "network", "default", obj{"app.kubernetes.io/managed-by": "goauthentik.io"}, "protected pod selector Authentik outpost (OP1599)"},
-		{"postgres16", "database", "postgres16", obj{"cnpg.io/cluster": "postgres16"}, "protected pod selector postgres16 (OP1599)"},
+		{"postgres16", "database", "postgres16", obj{"cnpg.io/cluster": "postgres16"}, "privileged ServiceAccount database/postgres16 ("},
+		{"postgres16-labels-removed", "database", "postgres16", nil, "privileged ServiceAccount database/postgres16 ("},
+		{"postgres16-label-only", "database", "default", obj{"cnpg.io/cluster": "postgres16"}, "protected pod selector postgres16 (OP1599)"},
 		{"external-dns-cloudflare", "network", "external-dns-cloudflare", nil, "privileged ServiceAccount network/external-dns-cloudflare ("},
 		{"ordinary-network-pod", "network", "default", obj{"app": "fixture"}, ""},
 		{"no-labels", "network", "default", nil, ""},
 		{"authentik-elsewhere", "frontend", "default", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}, ""},
 		{"authentik-name-only", "network", "default", obj{"app.kubernetes.io/name": "authentik"}, ""},
 		{"authentik-instance-only", "network", "default", obj{"app.kubernetes.io/instance": "authentik"}, ""},
+		{"authentik-wrong-name", "network", "default", obj{"app.kubernetes.io/name": "other", "app.kubernetes.io/instance": "authentik"}, ""},
+		{"authentik-wrong-instance", "network", "default", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "other"}, ""},
+		{"outpost-wrong-manager", "network", "default", obj{"app.kubernetes.io/managed-by": "other"}, ""},
 		{"postgres16-pgvecto", "database", "postgres16-pgvecto", obj{"cnpg.io/cluster": "postgres16-pgvecto"}, ""},
 	} {
 		pod := workload("Pod", "fixture", "")

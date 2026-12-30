@@ -1,6 +1,7 @@
 package archiveguard
 
 import (
+	"cmp"
 	"slices"
 	"testing"
 	"time"
@@ -24,16 +25,22 @@ func TestPodExecGrantAdmission(t *testing.T) {
 	const uid = "11111111-1111-1111-1111-111111111111"
 	for _, tc := range []struct {
 		name               string
-		tunnelAccount      string
-		authentikServer    bool
+		targetNamespace    string
+		targetAccount      string
+		targetLabels       obj
 		edit               func(*fixture, obj, obj)
 		allow, lookupError bool
 		lookups            []string
 	}{
 		{name: "exact guarded target", allow: true, lookups: []string{"grant", "pod"}},
-		{name: "exact Cloudflare tunnel target", tunnelAccount: "cloudflare-tunnel", allow: true, lookups: []string{"grant", "pod"}},
-		{name: "exact SigoAlumni tunnel target", tunnelAccount: "cloudflare-tunnel-sigoalumni", allow: true, lookups: []string{"grant", "pod"}},
-		{name: "exact Authentik server target", authentikServer: true, allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Cloudflare tunnel target", targetNamespace: "network", targetAccount: "cloudflare-tunnel", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact SigoAlumni tunnel target", targetNamespace: "network", targetAccount: "cloudflare-tunnel-sigoalumni", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Authentik server target", targetNamespace: "network",
+			targetLabels: obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}, allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Authentik outpost target", targetNamespace: "network",
+			targetLabels: obj{"app.kubernetes.io/managed-by": "goauthentik.io"}, allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact postgres16 target", targetNamespace: "database", targetAccount: "postgres16",
+			targetLabels: obj{"cnpg.io/cluster": "postgres16"}, allow: true, lookups: []string{"grant", "pod"}},
 		{name: "other pod", edit: func(f *fixture, _, _ obj) { f.name = "other" }, lookups: []string{"grant"}},
 		{name: "other namespace", edit: func(f *fixture, _, _ obj) { f.namespace = "other" }, lookups: []string{"grant"}},
 		{name: "other container", edit: func(f *fixture, _, _ obj) { f.new["container"] = "sidecar" }, lookups: []string{"grant"}},
@@ -64,13 +71,7 @@ func TestPodExecGrantAdmission(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			namespace, account := "fixture", "default"
-			if tc.tunnelAccount != "" {
-				namespace, account = "network", tc.tunnelAccount
-			}
-			if tc.authentikServer {
-				namespace = "network"
-			}
+			namespace := cmp.Or(tc.targetNamespace, "fixture")
 			g := obj{
 				"apiVersion": podExecGrantAPI, "kind": "AccessGrant",
 				"metadata": obj{"namespace": ns, "name": podExecGrantName},
@@ -80,11 +81,11 @@ func TestPodExecGrantAdmission(t *testing.T) {
 			}
 			pod := workload("Pod", "target", "")
 			pod["metadata"].(obj)["namespace"], pod["metadata"].(obj)["uid"] = namespace, uid
-			if tc.authentikServer {
-				pod["metadata"].(obj)["labels"] = obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}
+			if tc.targetLabels != nil {
+				pod["metadata"].(obj)["labels"] = tc.targetLabels
 			}
-			pod["spec"].(obj)["hostPID"] = tc.tunnelAccount == "" && !tc.authentikServer
-			pod["spec"].(obj)["serviceAccountName"] = account
+			pod["spec"].(obj)["hostPID"] = tc.targetNamespace == ""
+			pod["spec"].(obj)["serviceAccountName"] = cmp.Or(tc.targetAccount, "default")
 			pod["spec"].(obj)["containers"] = []any{obj{"name": "app", "image": "fixture"}, obj{"name": "sidecar", "image": "fixture"}}
 			f := podExecRequest(namespace, "target", "app", podExecActor)
 			f.parents = []obj{g, pod}
