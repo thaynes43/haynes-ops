@@ -1,5 +1,9 @@
 # frozen_string_literal: true
 
+require "json"
+
+worker = JSON.parse(File.read("/work-model.json")).fetch("worker")
+
 Setting.api_tokens_enabled = "1"
 Setting.user_format = "firstname_lastname"
 
@@ -11,10 +15,8 @@ Project.create!(name: "Hidden fixture", identifier: "hidden-fixture",
                 enabled_module_names: %w[work_package_tracking])
 ProjectType.create!(project:, type: Type.order(:position).first!)
 
-role = ProjectRole.create!(name: "Board writer", permissions: %i[
-  view_project view_work_packages add_work_packages add_work_package_comments
-])
-source = User.create!(login: "openproject-agent", firstname: "Board", lastname: "Agent",
+role = ProjectRole.create!(name: "Board writer", permissions: worker.fetch("permissions"))
+source = User.create!(login: worker.fetch("login"), firstname: "Board", lastname: "Agent",
                       mail: "openproject-agent@example.invalid", status: :active, admin: false)
 membership = source.members.build(project:)
 membership.member_roles.build(role:)

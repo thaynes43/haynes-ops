@@ -50,6 +50,7 @@ jobs:
             kubernetes/main/apps/frontend/openproject-duet-user/**
             kubernetes/main/apps/frontend/openproject/app/helmrelease.yaml
             scripts/tests/openproject-duet-user/**
+            scripts/openproject/work-model.json
             .github/workflows/flux-local.yaml
       - name: Get dev-env Template Pin Guard Files
         id: dev-env-template-pins-files

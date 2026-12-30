@@ -174,10 +174,15 @@ def fixture_and_proof(render):
 
     app_run(["/app/docker/prod/seeder"], label="seed OpenProject", extra_options=("--rm",))
     fixture = Path(__file__).with_name("fixture.rb").resolve()
+    work_model = fixture.parents[2] / "openproject" / "work-model.json"
     app_run(
         ["-ec", "bundle exec rails runner /fixture.rb"],
         label="create private projects and reference account",
-        extra_options=("--rm", "--volume", f"{fixture}:/fixture.rb:ro"),
+        extra_options=(
+            "--rm",
+            "--volume", f"{fixture}:/fixture.rb:ro",
+            "--volume", f"{work_model}:/work-model.json:ro",
+        ),
         extra_env={"FIXTURE_AGENT_TOKEN": AGENT_TOKEN},
     )
     project_id = sql("SELECT id FROM projects WHERE identifier = 'haynes-engineering';")
