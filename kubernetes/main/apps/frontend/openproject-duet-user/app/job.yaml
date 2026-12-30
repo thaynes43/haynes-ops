@@ -11,6 +11,6 @@ spec:
             - name: DRY_RUN
               value: 'false'
             - name: EXPECTED_ROLE_NAMES
-              # Copy the JSON array from the dry-run verdict before switching Jobs.
+              # From the dry run of 2026-12-30.
               value: >-
-                []
+                ["Haynes agent writer","Haynes agent bounded work package move"]
