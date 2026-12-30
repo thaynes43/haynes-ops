@@ -25,6 +25,7 @@ func TestPodExecGrantAdmission(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		tunnelAccount      string
+		authentikServer    bool
 		edit               func(*fixture, obj, obj)
 		allow, lookupError bool
 		lookups            []string
@@ -32,6 +33,7 @@ func TestPodExecGrantAdmission(t *testing.T) {
 		{name: "exact guarded target", allow: true, lookups: []string{"grant", "pod"}},
 		{name: "exact Cloudflare tunnel target", tunnelAccount: "cloudflare-tunnel", allow: true, lookups: []string{"grant", "pod"}},
 		{name: "exact SigoAlumni tunnel target", tunnelAccount: "cloudflare-tunnel-sigoalumni", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Authentik server target", authentikServer: true, allow: true, lookups: []string{"grant", "pod"}},
 		{name: "other pod", edit: func(f *fixture, _, _ obj) { f.name = "other" }, lookups: []string{"grant"}},
 		{name: "other namespace", edit: func(f *fixture, _, _ obj) { f.namespace = "other" }, lookups: []string{"grant"}},
 		{name: "other container", edit: func(f *fixture, _, _ obj) { f.new["container"] = "sidecar" }, lookups: []string{"grant"}},
@@ -66,6 +68,9 @@ func TestPodExecGrantAdmission(t *testing.T) {
 			if tc.tunnelAccount != "" {
 				namespace, account = "network", tc.tunnelAccount
 			}
+			if tc.authentikServer {
+				namespace = "network"
+			}
 			g := obj{
 				"apiVersion": podExecGrantAPI, "kind": "AccessGrant",
 				"metadata": obj{"namespace": ns, "name": podExecGrantName},
@@ -75,7 +80,10 @@ func TestPodExecGrantAdmission(t *testing.T) {
 			}
 			pod := workload("Pod", "target", "")
 			pod["metadata"].(obj)["namespace"], pod["metadata"].(obj)["uid"] = namespace, uid
-			pod["spec"].(obj)["hostPID"] = tc.tunnelAccount == ""
+			if tc.authentikServer {
+				pod["metadata"].(obj)["labels"] = obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}
+			}
+			pod["spec"].(obj)["hostPID"] = tc.tunnelAccount == "" && !tc.authentikServer
 			pod["spec"].(obj)["serviceAccountName"] = account
 			pod["spec"].(obj)["containers"] = []any{obj{"name": "app", "image": "fixture"}, obj{"name": "sidecar", "image": "fixture"}}
 			f := podExecRequest(namespace, "target", "app", podExecActor)
