@@ -194,7 +194,12 @@ def patched_utils():
 
 def overlay_files():
     payloads = wheel_map(NEW_WHEEL)
-    files = {verify_candidate.UTILS: patched_utils()}
+    overlay = verify_candidate.install_log_redaction
+    files = {
+        verify_candidate.UTILS: patched_utils(),
+        overlay.LOGGING: overlay.patch_logging((FIXTURES / "logging-2026.8.5.py").read_bytes()),
+        overlay.REDACTOR: (REDACTION / "log_redaction.py").read_bytes(),
+    }
     for rel in install_certifi.OVERLAY_RELS:
         files[verify_candidate.SITE + "/" + rel] = payloads[rel]
     return files

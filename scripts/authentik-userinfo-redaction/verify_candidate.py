@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove the candidate image is the redaction plus the pinned certifi overlay.
+"""Prove the candidate contains the expected Python and certifi overlays.
 
 Docker inspect input contains image environment values. This prints match
 booleans, digests, and layer paths only. The four reviewed digest keys stay
@@ -14,6 +14,7 @@ import tarfile
 from pathlib import Path
 
 import install_certifi
+import install_log_redaction
 
 SOURCE_SHA = "131cfcb81374f9beccb7cad6830fbcc9917f030ea5d3e4cfb26b470db6d6ebcb"
 PATCHED_SHA = "ae1494c6c145d094fd1ad473517f4c0e5fbb8fdfc7b145c651235f29f1871b97"
@@ -28,7 +29,11 @@ EXPECT_KEYS = (
     "candidateImageId",
     "buildxManifestDigest",
 )
-ALLOWED_FILES = {UTILS: PATCHED_SHA}
+ALLOWED_FILES = {
+    UTILS: PATCHED_SHA,
+    install_log_redaction.LOGGING: install_log_redaction.PATCHED_SHA,
+    install_log_redaction.REDACTOR: install_log_redaction.REDACTOR_SHA,
+}
 for _rel in install_certifi.OVERLAY_RELS:
     ALLOWED_FILES[SITE + "/" + _rel] = install_certifi.WHEEL_FILES[_rel]
 WHITEOUTS = frozenset((

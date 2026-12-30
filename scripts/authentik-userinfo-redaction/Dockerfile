@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 # Authentik server 2026.8.5, pinned by the published multi-arch index digest.
-# One new layer contains two reviewed changes: the three access_token argument
-# removals in authentik/providers/oauth2/utils.py, and the pinned certifi
-# 2026.10.23 wheel overlay. The wheel is a read-only build mount checked by
+# One layer contains the three UserInfo access_token argument removals, the
+# Python log formatter overlay, and the pinned certifi 2026.10.23 wheel.
+# The wheel and formatter sources are read-only build mounts checked by
 # sha256. This RUN has no network and does not leave the wheel or installer in
 # the image. No runtime USER, entrypoint, env, or cmd change.
 # SOURCE_DATE_EPOCH is the base image config created time, used so a rebuild
@@ -13,6 +13,8 @@ USER root
 RUN --network=none \
     --mount=type=bind,source=certifi-2026.10.23-py3-none-any.whl,target=/wheel/certifi-2026.10.23-py3-none-any.whl,readonly \
     --mount=type=bind,source=install_certifi.py,target=/wheel/install_certifi.py,readonly \
+    --mount=type=bind,source=install_log_redaction.py,target=/wheel/install_log_redaction.py,readonly \
+    --mount=type=bind,source=log_redaction.py,target=/wheel/log_redaction.py,readonly \
     /ak-root/.venv/bin/python -I -B <<'PY'
 import hashlib
 import os
@@ -56,6 +58,7 @@ os.chmod(path, stat.S_IMODE(mode.st_mode))
 os.chown(path, mode.st_uid, mode.st_gid)
 written = path.stat().st_mtime
 runpy.run_path("/wheel/install_certifi.py", run_name="__main__")
+runpy.run_path("/wheel/install_log_redaction.py", run_name="__main__")
 if hashlib.sha256(path.read_bytes()).hexdigest() != patched_sha:
     raise SystemExit("utils changed during certifi overlay")
 for item in path.parent.glob("__pycache__/utils*.pyc"):

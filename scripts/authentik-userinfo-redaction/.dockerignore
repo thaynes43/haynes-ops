@@ -1,4 +1,6 @@
 *
 !Dockerfile
 !install_certifi.py
+!install_log_redaction.py
+!log_redaction.py
 !certifi-2026.10.23-py3-none-any.whl

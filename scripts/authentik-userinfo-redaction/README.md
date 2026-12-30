@@ -1,7 +1,6 @@
 # Authentik UserInfo candidate
 
-Held draft of Authentik server `2026.8.5`. One image layer contains two
-reviewed changes:
+Held draft of Authentik server `2026.8.5`. One image layer contains:
 
 - remove `access_token=access_token` from the missing and expired DEBUG calls
   and the revoked WARNING call in `authentik/providers/oauth2/utils.py`
@@ -9,6 +8,10 @@ reviewed changes:
   `ae1494c6c145d094fd1ad473517f4c0e5fbb8fdfc7b145c651235f29f1871b97`)
 - replace certifi `2026.10.19` with the pinned wheel `2026.10.23`
   (`e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1`)
+- the [OP1613 Python log scrubber](../../.agents/reports/op1613-authentik-log-secrets/design.md).
+  The installer verifies the upstream `authentik/lib/logging.py` bytes and
+  both output hashes. The layer checker requires those two files and their
+  exact hashes alongside the existing files and whiteouts.
 
 Messages, severity, denial responses, and the sanitized suspicious-request
 Event stay. The base image, user, entrypoint, command, environment, labels,
@@ -56,8 +59,9 @@ The linux/amd64 manifest is `sha256:6b924afb97053a27ca3f42f006c920464fb77763558c
 and its compressed layers are 377,501,332 bytes. `SOURCE_DATE_EPOCH` stays
 `1792582296`. The disposable canary uses the same 2 CPU and 2 GiB envelope.
 
-`reviewed-digests.json` is the acceptance gate for this held draft. Its four
-keys are the archive, config, image id, and buildx manifest reviewed from
+`reviewed-digests.json` is the acceptance gate. The four values currently in
+it describe the previous image, before OP1613. They are the archive, config,
+image id, and buildx manifest reviewed from
 repair run 40122430827, job 120956687802, built from source
 `cb7cd7a36d7f48f6eb07556f9010213fded726e8`. Native Sol approved those values
 for held-draft CI expectations only. The archive is
@@ -67,11 +71,20 @@ and image id are
 The buildx manifest is
 `sha256:749b5a2378c8e2bba220958f15de3ba0b3f38e1947d5ebb89cd1f9b68d5eb11a`.
 Two independently downloaded archives reproduced those four values. That run
-passed structural proof and the 32-case synthetic canary. The fresh CI of the
-commit that records these expectations is still pending, so this source is not
-fully green yet. `qualified` becomes true only when that run reports structural
-proof, the canary, and an exact match to these four keys. There is no registry
-digest and no signature for this candidate.
+passed structural proof and the 32-case synthetic canary. Its review does
+not approve the OP1613 image.
+
+To qualify a new image, use the held draft run's unaccepted archive and digest
+artifact at the exact source revision. Independently verify the four values
+from the archive and build metadata and check the structural proof and both
+disposable test results. The OP1613 test checks the original image with
+default PostgreSQL settings and the candidate with scoped role defaults.
+Its report contains credential-kind counts and required field names.
+After independent review, record the four new values in
+`reviewed-digests.json` and record the reviewed source revision and CI run
+in the PR. Require the rerun on the exact new head to match every value and
+pass both tests. Until then the old expectations deliberately fail any
+different archive. The gate never publishes an unaccepted image.
 
 `accepted-legacy-digests.json` keeps the historical accepted utils-only build
 and the registry digest
