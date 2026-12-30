@@ -37,7 +37,7 @@ spec:
               pullPolicy: IfNotPresent
             envFrom:
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-db-init-secret
           migrate:
             image: &mainImage
               repository: ghcr.io/thaynes43/cigar-journal
@@ -55,7 +55,7 @@ spec:
               - src/scripts/migrate.ts
             envFrom:
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-runtime-secret
         containers:
           app:
             image: *mainImage
@@ -89,7 +89,7 @@ spec:
                     key: AWS_SECRET_ACCESS_KEY
             envFrom:
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-runtime-secret
               # Optional so the pod starts before the 1Password fields exist;
               # absent credentials simply mean SSO is off (ADR-010 fail-closed).
               - secretRef:
@@ -178,7 +178,7 @@ spec:
                     key: AWS_SECRET_ACCESS_KEY
             envFrom:
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-runtime-secret
             probes:
               liveness:
                 enabled: true
@@ -345,7 +345,7 @@ spec:
               - src/scripts/migrate.ts
             envFrom:
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-runtime-secret
         containers:
           crawl:
             image: *mainImage
@@ -382,7 +382,7 @@ spec:
                     key: AWS_SECRET_ACCESS_KEY
             envFrom: &crawlEnvFrom
               - secretRef:
-                  name: cigar-journal-secret
+                  name: cigar-journal-runtime-secret
             resources: &crawlResources
               requests:
                 cpu: 50m

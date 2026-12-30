@@ -30,7 +30,7 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
-      containers:
+      initContainers:
         - name: init-db
           image: ghcr.io/home-operations/postgres-init:18.6.0@sha256:87627baaddb0cabed4ebe033e75038e5c7b6b081c18e86514c99067179a90719
           imagePullPolicy: IfNotPresent
@@ -38,6 +38,23 @@ spec:
             - secretRef:
                 # Provisioning-only: no application container mounts this.
                 name: haynes-quest-db-init-secret
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        # A Job needs a regular container. It exits after the bootstrap succeeds.
+        - name: complete
+          image: ghcr.io/home-operations/postgres-init:18.6.0@sha256:87627baaddb0cabed4ebe033e75038e5c7b6b081c18e86514c99067179a90719
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/true"]
           resources:
             requests:
               cpu: 25m

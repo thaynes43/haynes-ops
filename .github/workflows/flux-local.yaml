@@ -35,6 +35,7 @@ jobs:
       portal-files: ${{ steps.portal-files.outputs.changed_files }}
       studio-files: ${{ steps.studio-files.outputs.changed_files }}
       studio-matte-policy-files: ${{ steps.studio-matte-policy-files.outputs.changed_files }}
+      postgres-superuser-files: ${{ steps.postgres-superuser-files.outputs.changed_files }}
     steps:
       - name: Get Changed Files
         id: changed-files
@@ -101,6 +102,17 @@ jobs:
             scripts/tests/studio-release/check.py
             scripts/tests/studio-release/install-flux.sh
             scripts/tests/studio-release/test_matte_policy.py
+            .github/workflows/flux-local.yaml
+
+      - name: Get PostgreSQL Superuser Guard Files
+        id: postgres-superuser-files
+        uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
+        with:
+          include_deleted_files: true
+          patterns: |
+            kubernetes/**/*
+            scripts/tests/postgres-superuser/**
+            scripts/tests/portal178-m5a/kustomize.sha256
             .github/workflows/flux-local.yaml
 
   # The `cluster` matrix carries a single entry since the edge cluster was retired
@@ -562,6 +574,39 @@ jobs:
         if: ${{ steps.render.outputs.ready == 'true' }}
         run: nice -n 19 python3 -I -B scripts/tests/openproject-duet-user/prove.py "$RUNNER_TEMP/openproject-duet"
 
+  postgres-superuser-guard:
+    if: ${{ needs.filter.outputs.postgres-superuser-files != '[]' }}
+    needs: filter
+    name: Flux Local - PostgreSQL superuser guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install isolated guard dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/postgres-guard-venv"
+          "$RUNNER_TEMP/postgres-guard-venv/bin/python" -I -m pip install \
+            --only-binary=:all: --require-hashes --disable-pip-version-check \
+            -r scripts/tests/postgres-superuser/requirements.lock
+          mkdir "$RUNNER_TEMP/postgres-guard-kustomize"
+          cd "$RUNNER_TEMP/postgres-guard-kustomize"
+          curl --fail --silent --show-error --location \
+            https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz \
+            --output kustomize_v5.8.3_linux_amd64.tar.gz
+          sha256sum --check "$GITHUB_WORKSPACE/scripts/tests/portal178-m5a/kustomize.sha256"
+          tar -xzf kustomize_v5.8.3_linux_amd64.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - name: Reject superuser env in source and rendered containers
+        run: |
+          guard=scripts/tests/postgres-superuser
+          python="$RUNNER_TEMP/postgres-guard-venv/bin/python"
+          nice -n 19 "$python" -B -m unittest discover -s "$guard"
+          nice -n 19 "$python" -B "$guard/check.py"
+          nice -n 19 "$python" -B "$guard/render.py" "$RUNNER_TEMP" > "$RUNNER_TEMP/postgres-rendered.yaml"
+          nice -n 19 "$python" -B "$guard/check.py" --rendered "$RUNNER_TEMP/postgres-rendered.yaml"
+
   success:
     if: ${{ always() && github.event_name == 'pull_request' }}
     needs:
@@ -576,6 +621,7 @@ jobs:
       - studio-matte-policy-guard
       - codex-stop-installer
       - codex-stop-installer-evidence
+      - postgres-superuser-guard
     name: Flux Local - Success
     runs-on: ubuntu-latest
     steps:
