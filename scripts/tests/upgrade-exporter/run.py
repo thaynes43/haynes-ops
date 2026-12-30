@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 APPS = HERE.parents[2] / "kubernetes/main/apps/observability"
 RULES = APPS / "upgrade-exporter/app/prometheusrule.yaml"
 DASHBOARD = APPS / "grafana/app/dashboards/updates.json"
+UNIFI_JOB = APPS.parent / "upgrade-agent/unifi/app/cronjob.yaml"
 PROMTOOL = os.environ.get("PROMTOOL") or shutil.which("promtool") or str(Path.home() / ".local/bin/promtool")
 
 DAY = 86400
@@ -37,8 +38,18 @@ AT = 13 * 3600  # the queries run 13 hours after the lane's last run
 AREAS = ("haynes-ops: apps and charts", "UniFi firmware", "Certificates", "Logins, keys and domains",
          "Home Assistant and its devices", "Talos and Kubernetes", "Proxmox hosts", "Other repositories")
 OTHERS = {
-    "unifi": {'unpoller_device_upgradable{name="Attic AP",type="uap"}': 1, 'unpoller_device_upgradable{name="Desk switch",type="usw"}': 1,
+    # A sample is 5 minutes. The attic had an offer, took it at 2:00 and has the next one since
+    # 4:00. The garage went offline at 2:00.
+    "unifi": {'unpoller_device_upgradable{name="Attic AP",type="uap"}': "1x23 0x23 1x152", 'unpoller_device_upgradable{name="Desk switch",type="usw"}': 1,
+              'unpoller_device_upgradable{name="Garage AP",type="uap"}': 0,
               'unpoller_device_upgradable{name="Gateway",type="udm"}': 0, 'unpoller_device_upgradable{name="Rack switch",type="usw"}': 0,
+              'unpoller_device_info{name="Attic AP",type="uap",version="8.8.14"}': 1, 'unpoller_device_info{name="Desk switch",type="usw",version="2.1.8"}': 1,
+              'unpoller_device_info{name="Garage AP",type="uap",version="8.6.11"}': 1, 'unpoller_device_info{name="Gateway",type="udm",version="6.1.13.7"}': 1,
+              'unpoller_device_uptime_seconds{name="Attic AP",type="uap"}': 900, 'unpoller_device_uptime_seconds{name="Desk switch",type="usw"}': 900,
+              'unpoller_device_uptime_seconds{name="Garage AP",type="uap"}': "900x23 0x176",
+              'unpoller_controller_info{hostname="Gateway-host",console_version="6.1.13"}': 1,
+              'unpoller_console_info{name="Gateway",version="6.1.13"}': 1, 'unpoller_console_info{name="Gateway-host",version="6.1.13"}': 1,
+              'unpoller_console_info{name="Gateway-host",version="6.0.19"}': 1, 'unpoller_console_info{name="Recorder",version="6.1.7"}': 1,
               'unpoller_prometheus_cache_age_seconds{}': 20},
     "certificates": {'certmanager_certificate_expiration_timestamp_seconds{namespace="a",name="web"}': AT + 40 * DAY,
                      'certmanager_certificate_expiration_timestamp_seconds{namespace="b",name="old"}': AT + 5 * DAY,
@@ -53,7 +64,11 @@ def areas(*watched):
     return {name: int(name in watched) for name in AREAS}
 
 
-# What each query gives: a number, {label value: number}, or None for nothing at all.
+def gateway(which, version, offered="None"):
+    return f'{{gateway="{which}",version="{version}",available_version="{offered}"}}'
+
+
+# What each query gives: a number, {label value or all labels: number}, or None for nothing at all.
 # "Unknown" for haynes-ops in number 5 is a NaN on purpose.
 EXPECTED = {
     "Merged automatically, last 30 days": [8 / 11, 11],
@@ -62,7 +77,7 @@ EXPECTED = {
     "2. Done in the last 7 days": [7, 6],
     "3. Failed in the last 30 days": [2],
     "4. Success rate (practice), 30 days": [0.8, 10, 1],
-    "5. Out of date": [0.5, NAN],
+    "5. Out of date": [0.4, 13 / 24, NAN],
     "6. Areas watched": [4],
     "What they wait for": [2, 1, 2, 1, 1, 1, 0],
     "How long they have waited": [4, 3, 1],
@@ -72,9 +87,12 @@ EXPECTED = {
     "Waiting, day by day": [8, 4],
     "Who merged": [6, 2, 0, 3, 0, 0],
     "What the check after the merge said": [8, 2, 1, 0, 0],
-    "UniFi devices with newer firmware": [2, 4],
+    "UniFi devices with newer firmware": [1, 1],
+    "UniFi gateways": [{gateway("Active", "6.1.13"): 0, gateway("Standby", "6.0.19"): 1}],
     "Home Assistant updates waiting": [None],
-    "UniFi firmware to install": [{"Attic AP": 1, "Desk switch": 1}],
+    # From the last full hour without this offer: 3:00. The desk switch had it in the whole record.
+    "UniFi firmware to install": [{'{name="Attic AP",version="8.8.14"}': 10 / 24, '{name="Desk switch",version="2.1.8"}': 13 / 24}],
+    "UniFi devices that are offline": [{'{name="Garage AP",version="8.6.11"}': 12 / 24}],
     "Failed or running out": [1, 2, 1],
     "What runs out next": [{"old": 5, "login": 19, "web": 40}],
     "Is anyone watching?": [areas(*AREAS[:4])],
@@ -105,8 +123,8 @@ def expectation(title, want):
         return []
     if not isinstance(want, dict):
         return [{"labels": "{}", "value": want}]
-    if title == "UniFi firmware to install":
-        return [{"labels": f'{{name="{name}"}}', "value": value} for name, value in want.items()]
+    if all(name.startswith("{") for name in want):
+        return [{"labels": name, "value": value} for name, value in want.items()]
     if title == "Is anyone watching?":
         return [{"labels": f'{{area="{name}"}}', "value": value} for name, value in want.items()]
     return [{"labels": {"old": '{what="old",name="old",namespace="b"}', "web": '{what="web",name="web",namespace="a"}',
@@ -128,8 +146,9 @@ def dashboard_tests(panels):
         "all sources there": (everything, expected),
         "the exporter is gone": (without("upgrade_"), {**expected, **{title: nothing[title] for title in LANE},
                                                        "6. Areas watched": [3], "Is anyone watching?": [areas(*AREAS[1:4])]}),
-        "UniFi is gone": (without("unpoller_"), {**expected, "5. Out of date": [None, NAN], "6. Areas watched": [3],
+        "UniFi is gone": (without("unpoller_"), {**expected, "5. Out of date": [None, None, NAN], "6. Areas watched": [3],
                                                  "UniFi devices with newer firmware": [None, None], "UniFi firmware to install": [None],
+                                                 "UniFi gateways": [None], "UniFi devices that are offline": [None],
                                                  "Is anyone watching?": [areas(AREAS[0], *AREAS[2:4])]}),
         "certificates and logins are gone": (without("certmanager_", "credential_"), {
             **expected, "Failed or running out": [None] * 3, "What runs out next": [None],
@@ -157,6 +176,18 @@ def dashboard_tests(panels):
             {**expected, "Not opened by Renovate yet": [4, 7, shown]})
     cases["the UniFi data is 2 hours old"] = ({**everything, "unpoller_prometheus_cache_age_seconds{}": 7200}, {
         **expected, "6. Areas watched": [3], "Is anyone watching?": [areas(AREAS[0], *AREAS[2:4])]})
+    cases["no UniFi device has an offer"] = (
+        {series: 0 if series.startswith("unpoller_device_upgradable") else value for series, value in everything.items()},
+        {**expected, "5. Out of date": [0, 0, NAN], "UniFi devices with newer firmware": [0, 0], "UniFi firmware to install": [None]})
+    cases["an access point was offline in the whole record"] = (
+        {**everything, 'unpoller_device_uptime_seconds{name="Garage AP",type="uap"}': 0},
+        {**expected, "UniFi devices that are offline": [{'{name="Garage AP",version="8.6.11"}': 13 / 24}]})
+    cases["both gateways run the same version"] = (without('unpoller_console_info{name="Gateway-host",version="6.0.19"}'), {
+        **expected, "UniFi gateways": [{gateway("Active", "6.1.13"): 0, gateway("Standby", "Same or unknown"): 0}]})
+    cases["the active gateway has an offer"] = (
+        {**without('unpoller_console_info{name="Gateway",', 'unpoller_console_info{name="Gateway-host",version="6.1.13"}'),
+         'unpoller_console_info{name="Gateway",version="6.0.19",available_version="6.1.13"}': 1},
+        {**expected, "UniFi gateways": [{gateway("Active", "6.0.19", "6.1.13"): 0, gateway("Standby", "Same or unknown"): 0}]})
     for name, (series, wanted) in cases.items():
         yield {"name": name, "interval": "5m",
                "input_series": [{"series": key, "values": value if isinstance(value, str) else f"{value}x200"} for key, value in series.items()],
@@ -175,6 +206,11 @@ def check_dashboard():
         about = panel["description"]
         assert "Covers" in about and "Not covered: " in about, f"{panel['title']}: say what it covers and what not"
         assert panel["gridPos"]["w"] in (8, 12, 24)
+    # The page cannot read the mode of the UniFi job, so it says it in words. They must stay true.
+    [job] = read_yaml(UNIFI_JOB)
+    [mode] = [env["value"] for env in job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["env"] if env["name"] == "UNIFI_LIVE_MODE"]
+    [note] = [panel["options"]["content"] for panel in board["panels"] if panel["type"] == "text" and "nightly job" in panel["options"]["content"]]
+    assert ("practice mode" in note) == (mode == "false"), f"UNIFI_LIVE_MODE is {mode}: correct the text above the UniFi numbers"
     return panels
 
 
