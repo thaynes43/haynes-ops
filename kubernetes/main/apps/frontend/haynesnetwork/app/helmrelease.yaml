@@ -709,6 +709,53 @@ spec:
                 memory: 128Mi
               limits:
                 memory: 512Mi
+      # One-press Fix, every 2 minutes (haynesnetwork ADR-130 / DESIGN-055 D-16; runbook:
+      # https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts):
+      # advances every open Fix run by one pass. While the audited episode_fix_engine setting is off,
+      # which is the default, it reads the database, ends or takes back what was already started, and
+      # starts nothing. The job ends in seconds when no run is open. TO STOP THE FEATURE TURN THAT SETTING
+      # OFF; do not suspend this CronJob: an open run would keep its download, and an alert comes.
+      # Forbid: one job at a time (a run also has a lease of its own, so a job started by hand beside
+      # this one does no harm). While a pass is slow, one job goes on for up to 3.5 hours: 1 hour in
+      # which it takes runs up, half an hour for the last pass, and 2 hours in which a pass may not leave
+      # an exchange that is half done. activeDeadlineSeconds is above that, for a job that hangs.
+      # backoffLimit 0: a retry would find the run's lease (5 minutes) still taken; the next slot is
+      # the retry. startingDeadlineSeconds: the chart's 30 would skip the slot a long job ran over.
+      # memory 1Gi, not the others' 512Mi: it holds up to four shows with their histories at once, not
+      # measured yet, and running out of memory would kill it in the middle of an exchange.
+      # After a killed job the next one goes on once the lease is over; Sonarr itself keeps the old file
+      # meanwhile (D-16 decisions 6 and 14 say what is left open). ./lokirule.yaml has the alerts for a run
+      # that needs a person, ./prometheusrule.yaml those for a job that does not run or never succeeds.
+      # Needs SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY, SABNZBD_API_KEY, SEERR_API_KEY and DATABASE_URL
+      # from haynesnetwork-secret (URLs default in-cluster).
+      sync-episode-fix:
+        type: cronjob
+        pod:
+          restartPolicy: Never
+        cronjob:
+          schedule: "*/2 * * * *"
+          backoffLimit: 0
+          concurrencyPolicy: Forbid
+          startingDeadlineSeconds: 300
+          activeDeadlineSeconds: 14400
+          failedJobsHistory: 2
+          successfulJobsHistory: 1
+        containers:
+          main:
+            image: *mainImage
+            command:
+              - tsx
+              - /sync/src/scripts/sync.ts
+              - --mode=episode-fix
+            envFrom:
+              - secretRef:
+                  name: haynesnetwork-secret
+            resources:
+              requests:
+                cpu: 25m
+                memory: 128Mi
+              limits:
+                memory: 1Gi
       # Seerr issue mirror: reads every Seerr issue (read-only) into the app's mirror, which the title
       # page reports, the /r/seerr/<id> link and /admin/seerr read. Sonarr is read only for an episode id.
       # Every 10 minutes. Needs SEERR_API_KEY (+ SONARR_API_KEY, DATABASE_URL) from haynesnetwork-secret.

@@ -1,0 +1,81 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+# Tells when the one-press Fix's worker (the sync-episode-fix CronJob, every 2
+# minutes) does not run or never succeeds. ./lokirule.yaml has the alerts for a run that
+# needs a person, but the worker itself writes those lines, so a dead one is silent.
+# These read kube-state-metrics and need nothing of the worker. They cannot know
+# whether a Fix run is open (only the app's database does), so they also fire while
+# none is. The Keep Mark holds the old file of an open run meanwhile, so both wait
+# for the day: Alertmanager's `pushover-daytime` route names them (9 to 21 o'clock
+# New York time; observability/kube-prometheus-stack/app/externalsecret.yaml).
+# KubeJobFailed and CronJobNotSucceeding are warnings without a route, and the
+# latter needs days.
+#
+# Runbook: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+# Cases: scripts/episode-fix-alert-tests/tests.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: haynesnetwork-episode-fix
+spec:
+  groups:
+    - name: haynesnetwork-episode-fix.rules
+      rules:
+        - alert: EpisodeFixScheduleDead
+          # No successful job for an hour: suspended, never scheduled, an image that
+          # cannot start, a job that fails every time (it also fails when a run
+          # breaks off on an error of the app). Or the CronJob is not there at all.
+          # A new CronJob counts from its creation.
+          #
+          # Not while one job has been at work for long, which is normal when a pass
+          # is slow: a pod that is Running, 50 minutes old or more, and not being
+          # deleted. A pod on a lost node stays "Running" and has a deletion time
+          # after 5 minutes, so it is no excuse. EpisodeFixJobStuck bounds the excuse.
+          expr: |
+            (
+              max by (namespace, cronjob) (
+                time() - (
+                  kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix"}
+                  or
+                  kube_cronjob_created{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix"}
+                )
+              ) > 3600
+              unless on (namespace)
+              (
+                time() - kube_pod_start_time{namespace="frontend",pod=~"haynesnetwork-sync-episode-fix-.*"} > 3000
+                and on (namespace, pod)
+                kube_pod_status_phase{namespace="frontend",pod=~"haynesnetwork-sync-episode-fix-.*",phase="Running"} == 1
+                unless on (namespace, pod)
+                kube_pod_deletion_timestamp{namespace="frontend",pod=~"haynesnetwork-sync-episode-fix-.*"}
+              )
+            )
+            or
+            absent(kube_cronjob_info{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix"})
+          for: 15m
+          annotations:
+            summary: >-
+              The one-press Fix's worker has had no successful job for over an hour, or its CronJob is gone. An open
+              run stands still, and nothing else can say so. Is one open? Run fix-open, then OPS-020 section 9.
+            runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+          labels:
+            severity: warning
+        - alert: EpisodeFixJobStuck
+          # A job ends within 3.5 hours by itself and is killed after 4
+          # (activeDeadlineSeconds). No success for 4 hours and a quarter is more than
+          # any job explains, whatever its pod says.
+          expr: |
+            max by (namespace, cronjob) (
+              time() - (
+                kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix"}
+                or
+                kube_cronjob_created{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix"}
+              )
+            ) > 15300
+          for: 5m
+          annotations:
+            summary: >-
+              The one-press Fix's worker has had no successful job for over 4 hours, although no job may take that
+              long. One hangs, or its node is lost and holds the next one back. Run fix-open, then OPS-020 section 9.
+            runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+          labels:
+            severity: warning
