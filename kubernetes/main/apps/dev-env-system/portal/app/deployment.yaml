@@ -76,12 +76,21 @@ spec:
           type: RuntimeDefault
       containers:
         - name: portal
-          # Current pin: dev-env 2.117.0 b0bcebdd (dev-env#1340, OP1357); publish run 51115274126 signed and verified this exact digest.
+          # Current pin: dev-env main 2a6dd173 (dev-env#1388, OP1547, and dev-env#1394, OP219); publish run 52623228012 signed and verified this exact digest.
+          # The page of one open session gains a "Resources" part: requested, configured and actual CPU and memory, the /tmp cap and free HOME.
+          # It says Unknown where the operator has no reading. During a routine Claude login refresh Remote Control reads "login changing over", not "login required" (dev-env#1370).
+          # A slow or failed sign-in shows a page that leads back to the same request if the login can still be matched, and otherwise to the Asks list (dev-env#1394).
+          # A matched callback uses its login up, even an expired one. An expired or used login still signs nobody in; the button starts a new sign-in.
+          # /readyz does not ask the database: after a pin, sign in anew and open one session page before calling it proved.
+          # With operator sha-e0dfaa2 it works too: Resources says Unknown, and a refresh still reads "Login required".
+          # Also since b0bcebdd: shared session types, pgx 5.14.1 and Go 1.27.5.
+          # Rollback target: sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325.
+          # Was dev-env 2.117.0 b0bcebdd (dev-env#1340, OP1357); publish run 51115274126 signed and verified that digest.
           # The launch form offers claude-opus-5-5 (default, first), claude-sonnet-5-5, claude-opus-5-6 and claude-sonnet-5-6.
           # Since ce5a6eb the portal binary also gains the shared session-status types the 2.116.1 operator already serves and dependency bumps; web/portal itself changed only in tests.
-          # Rollback target: sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367.
+          # Its rollback target was sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367.
           # Was source dev-env#1266 ce5a6eb9 (OP945), which returns users to the selected Ask after sign-in; publish run 45639703227.
-          image: ghcr.io/thaynes43/dev-env-portal:sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325
+          image: ghcr.io/thaynes43/dev-env-portal:sha-2a6dd17@sha256:7a24f64f149a82bfe2df376ddb8839f099e71c6f3a32701609c80f23d331da05
           imagePullPolicy: IfNotPresent
           ports:
             - name: https
