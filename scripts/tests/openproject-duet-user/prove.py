@@ -66,7 +66,7 @@ def sql(statement):
 
 
 def snapshot():
-    tables = ("users", "members", "member_roles", "tokens", "notifications", "good_jobs")
+    tables = ("users", "members", "member_roles", "tokens", "notifications", "good_jobs", "settings", "auth_providers")
     values = [
         f"'{table}', (SELECT json_agg(t ORDER BY id) FROM {table} t)"
         for table in tables
@@ -101,15 +101,25 @@ def api(token, method, path, *, statuses=(200,), body=None):
 
 def fixture_and_proof(render):
     job = json.loads((render / "job.json").read_text())
+    dry_job = json.loads((render / "dry-run-job.json").read_text())
     web = json.loads((render / "web.json").read_text())
     cache = json.loads((render / "cache.json").read_text())
     pod = job["spec"]["template"]["spec"]
     app = pod["containers"][0]
+    dry_app = dry_job["spec"]["template"]["spec"]["containers"][0]
     env = {entry["name"]: entry["value"] for entry in app["env"] if "value" in entry}
+    dry_env = {entry["name"]: entry["value"] for entry in dry_app["env"] if "value" in entry}
+    check(job["metadata"]["name"] == "openproject-duet-user" and
+          dry_job["metadata"]["name"] == "openproject-duet-user-dry-run", "Job names differ from the runbook")
+    check(env.pop("DRY_RUN") == "false" and dry_env.pop("DRY_RUN") == "true", "Job mode differs")
+    configured_roles = json.loads(env.pop("EXPECTED_ROLE_NAMES"))
+    check(isinstance(configured_roles, list) and all(isinstance(name, str) for name in configured_roles),
+          "real Job role names must be a JSON array of strings")
     image = app["image"]
+    check(dry_app["image"] == image and dry_app["command"] == app["command"],
+          "dry and real Job images or commands differ")
     check(image == f"{web['image']['repository']}:{web['image']['tag']}", "Job and web image differ")
-    check({key: value for key, value in env.items() if key != "DRY_RUN"} == web["env"],
-          "Job and web environment differ")
+    check(env == dry_env == web["env"], "Job and web environment differ")
     check(pod["automountServiceAccountToken"] is False, "Job mounts a service account token")
     check(app["securityContext"] == {**web["securityContext"], "readOnlyRootFilesystem": True},
           "Job and web container security differ")
@@ -143,12 +153,13 @@ def fixture_and_proof(render):
             env=settings, label=label, expected=expected,
         )
 
-    def provision(token, verdict, *, dry_run=None, extra_env=None, expected=0):
-        settings = {"OPENPROJECT_API_TOKEN": token, **(extra_env or {})}
-        if dry_run is not None:
-            settings["DRY_RUN"] = dry_run
+    def provision(token, verdict, *, dry_run=False, extra_env=None, expected=0):
+        container = dry_app if dry_run else app
+        settings = {entry["name"]: entry["value"] for entry in container["env"]
+                    if entry["name"] in {"DRY_RUN", "EXPECTED_ROLE_NAMES"}}
+        settings.update({"OPENPROJECT_API_TOKEN": token, **(extra_env or {})})
         result = app_run(
-            app["command"][1:], label=verdict, extra_env=settings, expected=None,
+            container["command"][1:], label=verdict, extra_env=settings, expected=None,
             extra_options=(
                 "--rm", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
                 # Docker otherwise makes the image-declared volume writable.
@@ -159,6 +170,7 @@ def fixture_and_proof(render):
         check(result.returncode == expected and result.stdout.startswith(verdict),
               f"{verdict} did not occur (exit {result.returncode}, expected {expected})")
         check(not result.stderr, "Job emitted unsanitized stderr")
+        return result.stdout
 
     docker("network", "create", "--internal", NETWORK, label="create isolated network")
     docker(
@@ -206,20 +218,54 @@ def fixture_and_proof(render):
         check(item["_links"]["author"]["href"] == author, "work package author differs")
         return item["id"]
 
+    before = snapshot()
+    dry_verdict = provision(DUET_TOKEN, "dry run rolled back", dry_run=True)
+    expected_roles = re.search(r"roles=1 (\[.*\]) api_tokens=1", dry_verdict)
+    check(expected_roles is not None and json.loads(expected_roles[1]) == ["Board writer"],
+          "dry run did not print the reference role names")
+    real_env = {"EXPECTED_ROLE_NAMES": expected_roles[1]}
+    check(snapshot() == before, "dry run changed database rows")
+    print(f"Dry run printed the reference roles and preserved all rows: {counts(before)}")
+
+    def refusal(token, verdict, *, extra_env=None):
+        before = snapshot()
+        provision(token, verdict, extra_env={**real_env, **(extra_env or {})}, expected=1)
+        check(snapshot() == before, "refused run changed database rows")
+
+    refusal(DUET_TOKEN, "Refused: reference role names differ", extra_env={"EXPECTED_ROLE_NAMES": "[]"})
+    refusal(DUET_TOKEN, "Refused: expected role names must be a JSON array of strings",
+            extra_env={"EXPECTED_ROLE_NAMES": "invalid JSON"})
+    sql("UPDATE roles SET name = 'Renamed board writer' WHERE name = 'Board writer';")
+    refusal(DUET_TOKEN, "Refused: reference role names differ")
+    sql("UPDATE roles SET name = 'Board writer' WHERE name = 'Renamed board writer';")
+
+    sql("CREATE TABLE fixture_pepper AS SELECT * FROM settings WHERE name = 'hashed_token_pepper';"
+        "DELETE FROM settings WHERE name = 'hashed_token_pepper';")
+    refusal(DUET_TOKEN, "Refused: expected exactly one hashed_token_pepper row")
+    copy_pepper = "INSERT INTO settings (name, value) SELECT name, value FROM fixture_pepper;"
+    sql(copy_pepper + copy_pepper)
+    refusal(DUET_TOKEN, "Refused: expected exactly one hashed_token_pepper row")
+    sql("DELETE FROM settings WHERE name = 'hashed_token_pepper';" + copy_pepper + "DROP TABLE fixture_pepper;")
+
+    for provider in ("PluginAuthProvider", "OpenIDConnect::Provider", "Saml::Provider"):
+        slug = "fixture-" + provider.replace("::", "-").lower()
+        sql(f"INSERT INTO auth_providers (type, display_name, slug, available, creator_id, created_at, updated_at) "
+            f"SELECT '{provider}', '{slug}', '{slug}', true, id, now(), now() "
+            "FROM users WHERE login = 'openproject-agent';")
+        refusal(DUET_TOKEN, "Refused: active OmniAuth, OIDC or SAML provider")
+        sql(f"UPDATE auth_providers SET available = false WHERE slug = '{slug}';")
+    print("Role drift, missing or duplicate pepper, and each active provider were refused without row changes.")
+
     agent = who(AGENT_TOKEN, "openproject-agent")
     example = create_item(AGENT_TOKEN, "Reference fixture", agent)
     before = snapshot()
-    dry_run = None if env["DRY_RUN"] == "true" else "true"
-    provision(DUET_TOKEN, "dry run rolled back", dry_run=dry_run)
-    check(snapshot() == before, "dry run changed database rows")
-    print(f"Dry run preserved users, memberships, roles, tokens and notification rows: {counts(before)}")
-
-    provision(DUET_TOKEN, "created API token", dry_run="false")
+    provision(DUET_TOKEN, "created API token", extra_env=real_env)
     after = snapshot()
     expected = counts(before)
     for table in ("users", "members", "member_roles", "tokens"):
         expected[table] += 1
     check(counts(after) == expected, "real run changed unexpected row counts")
+    check(after["settings"] == before["settings"], "real run changed site settings")
     account = next(user for user in after["users"] if user["login"] == "claude-duet")
     check(account["status"] == 1 and account["admin"] is False, "account is not active non-admin")
     check(sql(f"SELECT count(*) FROM user_passwords WHERE user_id = {int(account['id'])};") == "0",
@@ -248,19 +294,14 @@ def fixture_and_proof(render):
     print("HTTP confirmed Duet identity, work package read/create, comment authorship and three denials.")
 
     before = snapshot()
-    provision(DUET_TOKEN, "unchanged", dry_run="false")
+    provision(DUET_TOKEN, "unchanged", extra_env=real_env)
     check(snapshot() == before, "same-token run changed database rows")
-    provision(NEXT_TOKEN, "rotated API token", dry_run="false")
+    provision(NEXT_TOKEN, "rotated API token", extra_env=real_env)
     after = snapshot()
     check(counts(after) == counts(before), "rotation changed row counts")
     api(DUET_TOKEN, "GET", "/api/v3/users/me", statuses=(401,))
     check(who(NEXT_TOKEN, "claude-duet") == duet, "replacement token changed identity")
     print("Same-token run preserved all rows. Rotation retired the old token.")
-
-    def refusal(token, verdict, *, extra_env=None):
-        before = snapshot()
-        provision(token, verdict, dry_run="false", extra_env=extra_env, expected=1)
-        check(snapshot() == before, "refused run changed database rows")
 
     refusal(INVALID_TOKEN, "Refused: invalid API token format",
             extra_env={"DATABASE_URL": "postgres://unreachable.invalid/unused"})

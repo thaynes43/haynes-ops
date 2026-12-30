@@ -4,7 +4,14 @@ kind: Kustomization
 namespace: frontend
 resources:
   - externalsecret.yaml
-  - job.yaml
+  - job-base.yaml
+patches:
+  - path: job-dry-run.yaml
+    target:
+      kind: Job
+      name: openproject-duet-user
+    options:
+      allowNameChange: true
 configMapGenerator:
   - name: openproject-duet-user
     files:

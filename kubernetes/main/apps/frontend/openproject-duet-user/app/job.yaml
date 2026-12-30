@@ -1,132 +1,16 @@
----
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: openproject-duet-user
 spec:
-  backoffLimit: 0
-  activeDeadlineSeconds: 600
   template:
-    metadata:
-      labels:
-        # The OpenProject and database policies match this instance. The chart
-        # Services also require name=openproject and controller=web or cache.
-        app.kubernetes.io/instance: openproject
-        app.kubernetes.io/name: openproject-duet-user
     spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      dnsConfig:
-        options:
-          - name: ndots
-            value: '1'
-      securityContext:
-        fsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
       containers:
         - name: app
-          image: docker.io/openproject/openproject:18.0.3-slim@sha256:b7c5caeff6ef5f66799a79deaab1f8cbee6d61fa0709ff0c9a59b0582012b385
-          workingDir: /app
-          command:
-            - bash
-            - -ec
-            - |
-              if [[ ! ${OPENPROJECT_API_TOKEN:-} =~ ^opapi-[0123456789abcdef]{64}$ ]]; then
-                echo 'Refused: invalid API token format'
-                exit 1
-              fi
-              export DUET_VERDICT_FILE
-              DUET_VERDICT_FILE=$(mktemp /tmp/duet-verdict.XXXXXX)
-              status=0
-              bundle exec rails runner /provision/provision.rb >/dev/null 2>&1 || status=$?
-              if [[ -s "$DUET_VERDICT_FILE" ]]; then
-                cat "$DUET_VERDICT_FILE"
-              else
-                echo 'Failed: no provisioning verdict'
-                exit 1
-              fi
-              exit "$status"
-          envFrom:
-            - secretRef:
-                name: openproject-secret
           env:
-            # OpenProject web environment from openproject/app/helmrelease.yaml.
-            - name: RAILS_ENV
-              value: production
-            - name: BIND
-              value: 127.0.0.1
-            - name: PORT
-              value: '8080'
-            - name: OPENPROJECT_HOST__NAME
-              value: work.haynesnetwork.com
-            - name: OPENPROJECT_HTTPS
-              value: 'true'
-            - name: OPENPROJECT_HSTS
-              value: 'true'
-            - name: OPENPROJECT_LOG__LEVEL
-              value: warn
-            - name: OPENPROJECT_LOGIN__REQUIRED
-              value: 'true'
-            - name: OPENPROJECT_SELF__REGISTRATION
-              value: '0'
-            - name: OPENPROJECT_RAILS__CACHE__STORE
-              value: memcache
-            - name: OPENPROJECT_CACHE__MEMCACHE__SERVER
-              value: openproject-cache.frontend.svc.cluster.local:11211
-            - name: OPENPROJECT_WEB__WORKERS
-              value: '2'
-            - name: OPENPROJECT_WEB__MIN__THREADS
-              value: '2'
-            - name: OPENPROJECT_WEB__MAX__THREADS
-              value: '4'
-            - name: OPENPROJECT_AUTH__SOURCE__SSO_HEADER
-              value: X-Authenticated-User
-            - name: OPENPROJECT_AUTH__SOURCE__SSO_OPTIONAL
-              value: 'false'
-            - name: OPENPROJECT_AUTH__SOURCE__SSO_LOGOUT__URL
-              value: https://work.haynesnetwork.com/outpost.goauthentik.io/sign_out
-            - name: OPENPROJECT_SEED__ADMIN__USER__LOCKED
-              value: 'true'
-            - name: OPENPROJECT_SEED__ADMIN__USER__PASSWORD__RESET
-              value: 'false'
-            - name: OPENPROJECT_SEED__LOCALE
-              value: en
-            - name: OPENPROJECT_EMAIL__DELIVERY__METHOD
-              value: test
             - name: DRY_RUN
-              value: 'true'
-            - name: OPENPROJECT_API_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: openproject-duet-user
-                  key: OPENPROJECT_API_TOKEN
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
-          resources:
-            requests:
-              cpu: 250m
-              memory: 512Mi
-            limits:
-              cpu: '1'
-              memory: 2Gi
-          volumeMounts:
-            - name: provision
-              mountPath: /provision
-              readOnly: true
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: provision
-          configMap:
-            name: openproject-duet-user
-        - name: tmp
-          emptyDir:
-            sizeLimit: 64Mi
+              value: 'false'
+            - name: EXPECTED_ROLE_NAMES
+              # Copy the JSON array from the dry-run verdict before switching Jobs.
+              value: >-
+                []

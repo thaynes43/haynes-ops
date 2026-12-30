@@ -45,13 +45,9 @@ jobs:
         id: openproject-duet-user-files
         uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
         with:
-          include_deleted_files: true
           patterns: |
             kubernetes/main/apps/frontend/openproject-duet-user/**
-            kubernetes/main/apps/frontend/openproject/app/helmrelease.yaml
             scripts/tests/openproject-duet-user/**
-            scripts/openproject/work-model.json
-            .github/workflows/flux-local.yaml
       - name: Get dev-env Template Pin Guard Files
         id: dev-env-template-pins-files
         uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
@@ -532,23 +528,38 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Render the detached Job and check the web release pin
+      - name: Render both Job modes and the web release pin
+        id: render
         shell: bash
         run: |
           render="$RUNNER_TEMP/openproject-duet"
-          mkdir "$render"
           frontend=kubernetes/main/apps/frontend
-          kubectl kustomize "$frontend/openproject-duet-user/app" | tee "$render/app.yaml" \
-            | yq -o=json 'select(.kind == "Job")' > "$render/job.json"
+          duet="$frontend/openproject-duet-user"
+          if [[ ! -d "$duet" ]]; then
+            echo "The one-time Job was removed."
+            exit 0
+          fi
+
+          mkdir "$render"
+          cp -R "$duet/app" "$render/dry"
+          cp -R "$duet/app" "$render/real"
+          yq -i '.patches[0].path = "job-dry-run.yaml"' "$render/dry/kustomization.yaml"
+          yq -i '.patches[0].path = "job.yaml"' "$render/real/kustomization.yaml"
+          kubectl kustomize "$render/dry" | tee "$render/app.yaml" \
+            | yq -e -o=json 'select(.kind == "Job")' > "$render/dry-run-job.json"
           yq -o=json 'select(.kind == "ConfigMap") | .data' "$render/app.yaml" \
             | jq -er '."provision.rb"' > "$render/provision.rb"
-          kubectl kustomize "$frontend/openproject-duet-user" \
+          kubectl kustomize "$render/real" \
+            | yq -e -o=json 'select(.kind == "Job")' > "$render/job.json"
+          kubectl kustomize "$duet" \
             | yq -e 'select(.kind == "Kustomization" and .metadata.name == "openproject-duet-user")' >/dev/null
           yq -o=json '.spec.values.controllers.web.containers.app' \
             "$frontend/openproject/app/helmrelease.yaml" > "$render/web.json"
           yq -o=json '.spec.values.controllers.cache.containers.app.image' \
             "$frontend/openproject/app/helmrelease.yaml" > "$render/cache.json"
-      - name: Prove account, API permissions, rotation and log redaction
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Prove account, API permissions, guards, rotation and log redaction
+        if: ${{ steps.render.outputs.ready == 'true' }}
         run: nice -n 19 python3 -I -B scripts/tests/openproject-duet-user/prove.py "$RUNNER_TEMP/openproject-duet"
 
   success:

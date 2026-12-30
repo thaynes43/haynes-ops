@@ -21,6 +21,14 @@ module ProvisionDuetUser
       # Serialize two copies of this Job until the first commits or rolls back.
       User.connection.execute("SELECT pg_advisory_xact_lock(1582)")
 
+      unless Setting.where(name: "hashed_token_pepper").count == 1
+        raise Refused, "expected exactly one hashed_token_pepper row"
+      end
+
+      if AuthProvider.where(available: true).exists? || OpenProject::Plugins::AuthPlugin.providers.any?
+        raise Refused, "active OmniAuth, OIDC or SAML provider"
+      end
+
       project = Project.active.find_by(identifier: "haynes-engineering")
       raise Refused, "project missing or inactive" unless project
 
@@ -31,6 +39,9 @@ module ProvisionDuetUser
       if roles.empty? || roles.any? { |role| !role.is_a?(ProjectRole) || role.builtin? }
         raise Refused, "reference user lacks assignable project roles"
       end
+
+      names = roles.map(&:name)
+      verify_role_names!(names) if dry_run == "false"
 
       # Include deleted accounts and case variants so they cannot be silently adopted.
       duet = User.unscoped.lock.find_by("LOWER(login) = ?", LOGIN)
@@ -45,12 +56,21 @@ module ProvisionDuetUser
 
       action = set_token!(duet, token)
       # Role names are configured data. Keep them on one line and scrub token-shaped values.
-      names = roles.map { |role| role.name.gsub(/(?:opapi-)?[0-9a-f]{64}/i, "[redacted]") }
+      names = names.map { |name| name.gsub(/(?:opapi-)?[0-9a-f]{64}/i, "[redacted]") }
       result = dry_run == "true" ? "dry run rolled back" : action
       verdict = "#{result}. users=1 memberships=1 roles=#{roles.size} #{JSON.generate(names)} api_tokens=1"
       raise ActiveRecord::Rollback if dry_run == "true"
     end
     verdict
+  end
+
+  def self.verify_role_names!(names)
+    expected = JSON.parse(ENV.fetch("EXPECTED_ROLE_NAMES", "[]"))
+    unless expected.is_a?(Array) && expected.all?(String) && expected.sort == names.sort
+      raise Refused, "reference role names differ from the dry run"
+    end
+  rescue JSON::ParserError
+    raise Refused, "expected role names must be a JSON array of strings"
   end
 
   def self.verify_account!(duet, project, roles)
