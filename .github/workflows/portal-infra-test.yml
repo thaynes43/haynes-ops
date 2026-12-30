@@ -6,7 +6,6 @@ on:
       - .agents/reports/portal178-m5c/pending/**
       - .agents/reports/portal178-m5d/**
       - scripts/tests/portal178-m5d/**
-      - scripts/tests/dev-env-approval-push/**
       - scripts/tests/portal178-m5c/**
       - .github/workflows/portal-infra-test.yml
       - kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml
@@ -22,7 +21,6 @@ on:
       - .agents/reports/portal178-m5c/pending/**
       - .agents/reports/portal178-m5d/**
       - scripts/tests/portal178-m5d/**
-      - scripts/tests/dev-env-approval-push/**
       - scripts/tests/portal178-m5c/**
       - .github/workflows/portal-infra-test.yml
       - kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml
