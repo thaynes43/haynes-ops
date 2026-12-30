@@ -31,3 +31,29 @@ spec:
     substitute:
       APP: *app
       GATUS_DOMAIN: haynesnetwork.com
+---
+# On its own, so the household's sign-in never waits on it.
+# yaml-language-server: $schema=https://kubernetes-schemas.ok8.sh/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app authentik-duet-signing
+  namespace: network
+spec:
+  targetNamespace: network
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  dependsOn:
+    - name: cert-manager
+      namespace: cert-manager
+  path: ./kubernetes/main/apps/network/authentik/duet-signing
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: true
+  interval: 15m
+  retryInterval: 1m
+  timeout: 5m

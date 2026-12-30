@@ -187,7 +187,21 @@ spec:
              items:
                - key: OIDC_CLIENT_SECRET
                  path: client-secret
+         # OP1582. Optional for the same reason. Authentik imports the pair under the name of
+         # its directory.
+         - name: dev-env-duet-signing
+           secret:
+             secretName: dev-env-duet-signing
+             optional: true
+             items:
+               - key: tls.crt
+                 path: tls.crt
+               - key: tls.key
+                 path: tls.key
        volumeMounts:
+         - name: dev-env-duet-signing
+           mountPath: /certs/dev-env-duet-signing
+           readOnly: true
          - name: studio-oidc
            mountPath: /run/secrets/studio-oidc
            readOnly: true

@@ -1,0 +1,35 @@
+---
+# Claude Duet's own token-signing key (OP1582, dev-env DESIGN-081). The other OAuth apps
+# share jwt-signing-key-rsa-longterm. Duet does not: its front door is public and starts
+# agents, so another app's key must not open it.
+#
+# No person handles this key. cert-manager makes it, Authentik's worker mounts the Secret at
+# /certs/dev-env-duet-signing, and Authentik imports it under that name. The front door pins
+# the public half, so a new key needs a new pin there first.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dev-env-duet-signing
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-env-duet-signing
+spec:
+  secretName: dev-env-duet-signing
+  commonName: dev-env-duet-signing
+  duration: 87600h # 10y
+  renewBefore: 8760h # 1y
+  privateKey:
+    algorithm: RSA
+    size: 3072
+    encoding: PKCS8
+    # A renewal keeps the key, or the front door would refuse every token.
+    rotationPolicy: Never
+  usages:
+    - digital signature
+  issuerRef:
+    name: dev-env-duet-signing
+    kind: Issuer
