@@ -8,7 +8,8 @@ Verify all three image tags and digests from a signed main publish with successf
 
 The live Kyverno policy objects were not read. The review used repo policy sources and live native ValidatingAdmissionPolicies. After installation authorization, have Flux or an installer with the needed permissions dry-run the final rendered manifests in stage order. Also dry-run the Deployments from the pinned app-template chart, since a HelmRelease dry run does not reach workload policies. Use each workload's normal namespace and validate the exact signed pins. Handle any denial before proceeding.
 
-```sh
+```bash
+set -o pipefail
 base=kubernetes/main/apps/dev-env-system
 dry_run() {
   for path in "$@"; do
@@ -22,7 +23,7 @@ dry_run . operator/app portal/app                  # Stage 3
 kubectl --as=system:serviceaccount:flux-system:kustomize-controller apply --server-side --dry-run=server --field-manager=kustomize-controller -f "$base/approval-push/app/ledger.yaml"
 # For each HelmRelease, after preparing the matching app-template chart archive.
 # Set component to keeper or operator and chart to the pinned local chart archive.
-yq '.spec.values' "$base/$component/app/helmrelease.yaml" |
+yq 'explode(.) | .spec.values' "$base/$component/app/helmrelease.yaml" |
   helm template "dev-env-$component" "$chart" -n dev-env-system -f - |
   yq 'select(.kind == "Deployment")' |
   kubectl apply --server-side --dry-run=server -f -
