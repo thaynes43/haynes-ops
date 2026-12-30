@@ -10,7 +10,7 @@ ARG = re.compile(r"""^\s*-\s*['"]?(--approval-push-[^'"\s]+)""", re.M)
 
 
 def manifest_text(path):
-    return "\n".join(line for line in path.read_text().splitlines() if not line.lstrip().startswith("#"))
+    return "\n".join(line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if not line.lstrip().startswith("#"))
 
 
 errors = []
@@ -26,7 +26,7 @@ for component in ("keeper", "operator"):
 
 for component in ("operator", "portal"):
     for path in sorted((SYSTEM / component).rglob("*")):
-        if path.suffix in {".yaml", ".yml", ".json"} and "-PENDING" in manifest_text(path):
+        if path.is_file() and "-PENDING" in manifest_text(path):
             errors.append(f"Replace the pending value in {path.relative_to(SYSTEM)} before enabling sign-up.")
 
 if errors:
