@@ -147,6 +147,8 @@ spec:
             - --operator-ca-file=/etc/dev-env-model-gate/ca/operator-ca.crt
             - --operator-token-file=/var/run/secrets/dev-env/token
           env:
+            - name: GOMEMLIMIT
+              value: 1700MiB
             - name: WORKSPACE_ID
               valueFrom:
                 secretKeyRef:
@@ -164,14 +166,15 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
-          # At most 32 calls at once, each with a request of up to 4 MiB in memory.
+          # At most 32 calls at once, each with up to 4 MiB of request and 32 MiB of reply. A
+          # gate killed for memory loses the settlement of its open calls.
           resources:
             requests:
               cpu: 20m
-              memory: 64Mi
+              memory: 128Mi
             limits:
               cpu: "1"
-              memory: 512Mi
+              memory: 2Gi
           livenessProbe:
             tcpSocket:
               port: https
