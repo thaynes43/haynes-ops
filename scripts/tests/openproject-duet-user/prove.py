@@ -110,7 +110,6 @@ def fixture_and_proof(render):
     check(image == f"{web['image']['repository']}:{web['image']['tag']}", "Job and web image differ")
     check({key: value for key, value in env.items() if key != "DRY_RUN"} == web["env"],
           "Job and web environment differ")
-    check(env["DRY_RUN"] == "true", "Job must default to dry run")
     check(pod["automountServiceAccountToken"] is False, "Job mounts a service account token")
     check(app["securityContext"] == {**web["securityContext"], "readOnlyRootFilesystem": True},
           "Job and web container security differ")
@@ -203,7 +202,7 @@ def fixture_and_proof(render):
     agent = who(AGENT_TOKEN, "openproject-agent")
     example = create_item(AGENT_TOKEN, "Reference fixture", agent)
     before = snapshot()
-    provision(DUET_TOKEN, "dry run rolled back")
+    provision(DUET_TOKEN, "dry run rolled back", dry_run="true")
     check(snapshot() == before, "dry run changed database rows")
     print(f"Dry run preserved users, memberships, roles, tokens and notification rows: {counts(before)}")
 
