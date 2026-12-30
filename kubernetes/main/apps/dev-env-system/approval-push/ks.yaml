@@ -1,0 +1,27 @@
+---
+# The ledger, guard and seed must be ready before the keeper rolls. Keep their
+# health gate out of the shared RBAC and secrets Kustomizations.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approval-push
+  namespace: dev-env-system
+spec:
+  dependsOn:
+    - name: dev-env-rbac
+    - name: external-secrets
+      namespace: external-secrets
+  path: ./kubernetes/main/apps/dev-env-system/approval-push/app
+  prune: true
+  wait: true
+  healthCheckExprs:
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      current: status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m

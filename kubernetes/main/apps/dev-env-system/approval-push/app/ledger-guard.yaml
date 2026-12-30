@@ -1,0 +1,81 @@
+---
+# The named roles give API access. This policy bounds what those writers may
+# change even if a future role adds more verbs. Flux owns creation and explicit
+# deletion, and skips updates of the existing IfNotPresent ledger.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approval-push-ledger
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: dev-env-system
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps]
+        resourceNames: [dev-env-approval-push]
+  variables:
+    - name: flux
+      expression: request.userInfo.username == 'system:serviceaccount:flux-system:kustomize-controller'
+    - name: operator
+      expression: request.userInfo.username == 'system:serviceaccount:dev-env-system:dev-env-operator'
+    - name: keeper
+      expression: request.userInfo.username == 'system:serviceaccount:dev-env-system:dev-env-keeper'
+    - name: slots
+      expression: object.?data.orValue({})
+    - name: priorSlots
+      expression: oldObject.?data.orValue({})
+  validations:
+    - expression: "request.operation == 'UPDATE' ? variables.operator || variables.keeper : variables.flux"
+      message: only the operator and keeper may update the ledger, and only Flux may create or delete it
+      reason: Forbidden
+    - expression: >-
+        request.operation == 'DELETE' ||
+        (size(object.?binaryData.orValue({})) == 0 && !object.?immutable.orValue(false))
+      message: the ledger must be mutable and have empty binaryData
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'CREATE' ||
+        (size(variables.slots) == 0 &&
+         object.metadata.?annotations.orValue({})[?'kustomize.toolkit.fluxcd.io/ssa'].orValue('') == 'IfNotPresent' &&
+         object.metadata.?annotations.orValue({})[?'kustomize.toolkit.fluxcd.io/prune'].orValue('') == 'disabled' &&
+         size(object.metadata.?ownerReferences.orValue([])) == 0 &&
+         size(object.metadata.?finalizers.orValue([])) == 0)
+      message: Flux must create an empty ledger with apply and prune protection and without owners or finalizers
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (object.metadata.?labels == oldObject.metadata.?labels &&
+         object.metadata.?annotations == oldObject.metadata.?annotations &&
+         object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+         object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+         object.metadata.?generateName == oldObject.metadata.?generateName &&
+         object.metadata.?deletionTimestamp == oldObject.metadata.?deletionTimestamp &&
+         object.metadata.?deletionGracePeriodSeconds == oldObject.metadata.?deletionGracePeriodSeconds &&
+         object.?immutable == oldObject.?immutable)
+      message: the ledger writers may change only slot data
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' ||
+        (size(variables.slots) <= 3 && variables.slots.all(slot,
+          size(slot) == 25 && slot.matches('^v1-[A-Za-z0-9_-]{21}[AQgw]$') &&
+          size(variables.slots[slot]) > 0 && size(variables.slots[slot]) <= 8192))
+      message: the ledger accepts up to three canonical slot IDs with nonempty sealed values of at most 8192 characters
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' || !variables.keeper ||
+        variables.slots.all(slot, slot in variables.priorSlots && variables.slots[slot] == variables.priorSlots[slot])
+      message: the keeper may only remove existing slots
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approval-push-ledger
+spec:
+  policyName: dev-env-approval-push-ledger
+  validationActions: [Deny]

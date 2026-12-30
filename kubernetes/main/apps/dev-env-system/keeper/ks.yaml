@@ -18,6 +18,7 @@ spec:
     - name: dev-env-rbac
     - name: dev-env-secrets
     - name: dev-env-network
+    - name: dev-env-approval-push
   path: ./kubernetes/main/apps/dev-env-system/keeper/app
   prune: true
   sourceRef:
