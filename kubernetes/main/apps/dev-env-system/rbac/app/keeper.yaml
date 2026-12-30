@@ -41,11 +41,6 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
-  # The operator's publish token for Claude Duet's branches (dev-env DESIGN-081).
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [dev-env-session-publish-token]
-    verbs: [patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

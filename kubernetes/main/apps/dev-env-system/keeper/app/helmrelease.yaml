@@ -167,14 +167,6 @@ spec:
               # A token already minted stays valid until its expiry (at most an hour).
               - --enable-ops-gh-token=true
               - --ops-gh-token-repositories=haynes-ops,cigar-journal
-              # Claude Duet (dev-env DESIGN-081, OpenProject #1582): one more down-scoped token from
-              # the dev bot's App, for contents and pull requests, without the workflows permission.
-              # Only the operator mounts it, to publish duet/ branches. Duet's sessions hold no GitHub
-              # token. A repository joins the list only after its workflows are checked (dev-env
-              # docs/session-publish.md). Needs a keeper that knows these flags. Rollback: remove the
-              # two lines; a token lives at most an hour.
-              - --enable-session-publish-token=true
-              - --session-publish-repositories=thaynes43/dev-env
             # Other flags retain the defaults: plan 01's names (--secret-namespace dev-agents,
             # --gh-token-secret dev-env-gh-token, --github-app-dir
             # /etc/dev-env-keeper/github-dev-bot, the Lease in POD_NAMESPACE, v1's

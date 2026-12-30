@@ -17,8 +17,6 @@ resources:
   - ./operator-caller-policy.yaml
   - ./operator-standby.yaml
   - ./operator-codex-host-capacity.yaml
-  # The start ledger for Claude Duet (dev-env DESIGN-081, OpenProject #1582).
-  - ./operator-duet-starts.yaml
   - ./operator-keeper-login.yaml
   - ./operator-exec-guard.yaml
   - ./common-rules-operator.yaml

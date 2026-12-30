@@ -1,6 +1,7 @@
 # THE PUBLIC ROUTE. Merging this publishes the name: external-dns creates the record from
 # the annotation, and the tunnel already forwards *.haynesnetwork.com to traefik-external.
-# It must not merge before Tom approves DESIGN-081 section 9.
+# Tom approved the name on 2026-12-30 (DESIGN-081 section 9). It merges after the denial tests
+# that need no route, with the switch off.
 #
 # Two exact paths and nothing else. The metadata path is public by design (RFC 9728): it
 # names the sign-in server and holds no secret. /mcp needs a token from Authentik.

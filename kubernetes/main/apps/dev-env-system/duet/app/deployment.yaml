@@ -79,8 +79,9 @@ spec:
             - --api-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443
             - --ca-file=/etc/dev-env-duet/ca/operator-ca.crt
             - --project=haynes-engineering
+            - --authority-file=/etc/dev-env-duet/authority/authority.txt
             # Must match ./callerpolicy.yaml.
-            - --duet-models=claude-opus-5-6,claude-sonnet-5-6
+            - --duet-models=claude-opus-5-5,gpt-6-astra,claude-fable-5-2
           ports:
             - name: http
               containerPort: 8080
@@ -122,6 +123,9 @@ spec:
             - name: jwks
               mountPath: /etc/dev-env-duet/jwks
               readOnly: true
+            - name: authority
+              mountPath: /etc/dev-env-duet/authority
+              readOnly: true
             - name: tracker-token
               mountPath: /etc/dev-env-duet/tracker
               readOnly: true
@@ -144,6 +148,10 @@ spec:
         - name: jwks
           configMap:
             name: dev-env-duet-jwks
+            defaultMode: 0444
+        - name: authority
+          configMap:
+            name: dev-env-duet-authority
             defaultMode: 0444
         - name: tracker-token
           secret:

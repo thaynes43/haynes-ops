@@ -6,7 +6,6 @@ resources:
   - ./session-platform.yaml
   - ./session-web.yaml
   - ./session-ops.yaml
-  - ./session-duet.yaml
   - ./project-rule-canaries.yaml
   - ./project-bootstrap-check.yaml
   - ./tools-default-deny.yaml

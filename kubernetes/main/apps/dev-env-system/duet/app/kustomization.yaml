@@ -13,6 +13,11 @@ configMapGenerator:
   - name: dev-env-duet-jwks
     namespace: dev-env-system
     files: [jwks.json]
+  # Tom's standing instruction for Claude Duet (the standing_authority tool). Read on every
+  # call. Change it only by a pull request Tom approves. It holds no secret.
+  - name: dev-env-duet-authority
+    namespace: dev-env-system
+    files: [authority.txt]
 generatorOptions:
   disableNameSuffixHash: true
 resources:
@@ -23,4 +28,3 @@ resources:
   - ./service.yaml
   - ./ingressroute.yaml
   - ./networkpolicy.yaml
-  - ./model-gate.yaml

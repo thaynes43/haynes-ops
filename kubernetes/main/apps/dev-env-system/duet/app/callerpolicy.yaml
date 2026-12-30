@@ -1,4 +1,5 @@
-# DESIGN-081 section 6. The operator enforces every value here. Deleting this object
+# DESIGN-081 section 6: the same values as ../../frontdoor/app/callerpolicy.yaml, by Tom's
+# ruling of 2026-12-30 ("Full match"). Change both together. The operator enforces every value here. Deleting this object
 # refuses the caller at once: the operator reads it live on each call.
 apiVersion: dev-env.haynesops.com/v1alpha1
 kind: CallerPolicy
@@ -8,15 +9,8 @@ metadata:
 spec:
   serviceAccount: dev-env-system/dev-env-claude-duet
   mode: task
-  profile: duet
-  models: [claude-opus-5-6, claude-sonnet-5-6]
+  profile: dev
+  models: [claude-opus-5-5, gpt-6-astra, claude-fable-5-2]
   maxConcurrent: 2
-  maxTimeout: 3h
-  maxWorkers: 2
-  maxStartsPerDay: 6
-  maxWorkerStartsPerDay: 12
-  startWindow:
-    timezone: America/New_York
-    from: "07:00"
-    to: "23:00"
-  weeklyAllowanceCutoffPercent: 70
+  maxTimeout: 4h
+  maxWorkers: 4
