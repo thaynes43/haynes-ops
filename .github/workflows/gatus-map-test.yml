@@ -3,10 +3,24 @@
 # against every Gatus definition in git (OP1601). Its own workflow, so that a change to an app's
 # check does not start the long night lane job of upgrade-agent-selftests.yml. kustomization.yaml
 # and ks.yaml are in the list because a patch can switch a check off and APP names it.
-# Not a required check. Every path is in upgrade-rules.json too (lane-classify-selftest.mjs).
+# Not a required check, so it runs on main too: drift that was merged turns main's run red.
+# Every path is in upgrade-rules.json too (lane-classify-selftest.mjs).
 name: Gatus map test
 on:
   pull_request:
+    branches: [main]
+    paths:
+      - kubernetes/main/apps/**/*gatus*.yaml
+      - kubernetes/main/apps/**/kustomization.yaml
+      - kubernetes/main/apps/**/ks.yaml
+      - kubernetes/shared/components/gatus/**
+      - kubernetes/shared/components/common/gatus/**
+      - kubernetes/main/apps/upgrade-agent/shepherd/app/resources/upgrade-rules.json
+      - kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs
+      - scripts/upgrade-agent/gatus-map-selftest.mjs
+      - scripts/tests/studio-release/install-flux.sh
+      - .github/workflows/gatus-map-test.yml
+  push:
     branches: [main]
     paths:
       - kubernetes/main/apps/**/*gatus*.yaml
@@ -23,7 +37,7 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   drift:
     name: Gatus Map Matches Git

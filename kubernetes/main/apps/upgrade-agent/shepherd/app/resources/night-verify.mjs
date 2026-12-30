@@ -747,9 +747,10 @@ export function factRollout(wl, ctx) {
 // Kustomization inventory. Take APP from that exact resource, never a workload or HR
 // name. No app-namespace ConfigMap read (the lane has no such permission).
 //
-// OP1601: a definition that declares other names than <APP>, or an endpoint that is switched
-// off, has an entry in night.verify.gatus_endpoints (gatus-map-selftest.mjs compares the map
-// with every definition in git): { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..] } }.
+// OP1601: a definition that declares other names than <APP>, an endpoint that is switched off,
+// or one that proves nothing about the app (it asks only DNS, or for another system's state)
+// has an entry in night.verify.gatus_endpoints (gatus-map-selftest.mjs compares the map with
+// every definition in git): { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..], other: [..] } }.
 // Returns why the map is invalid (a missing one too), or null.
 const GATUS_NAME = /^[a-z0-9][a-z0-9-]*$/;
 export function gatusMapWhy(map) {
@@ -758,15 +759,15 @@ export function gatusMapWhy(map) {
   if (!plain(map)) return 'it is not an object';
   for (const [key, v] of Object.entries(map)) {
     if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-gatus-ep$/.test(key)) return `the key ${key} is not <namespace>/<APP>-gatus-ep`;
-    if (!plain(v) || Object.keys(v).some(k => !['names', 'off'].includes(k)) || !list(v.names) || !v.names.length) return `${key} has no list of distinct endpoint names`;
-    if (v.off !== undefined && (!list(v.off) || !v.off.every(n => v.names.includes(n)))) return `${key}: off is not a list of its own names`;
+    if (!plain(v) || Object.keys(v).some(k => !['names', 'off', 'other'].includes(k)) || !list(v.names) || !v.names.length) return `${key} has no list of distinct endpoint names`;
+    for (const k of ['off', 'other']) if (v[k] !== undefined && (!list(v[k]) || !v[k].every(n => v.names.includes(n)))) return `${key}: ${k} is not a list of its own names`;
   }
   return null;
 }
 
 // declared: that map, or null for the name rule alone (the pilot, and "is there any check").
 export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {}) {
-  const names = new Set(), off = new Set(), unread = [], mine = new Set(sc.own || []);
+  const names = new Set(), off = new Set(), other = new Set(), unread = [], mine = new Set(sc.own || []);
   for (const id of mine) {
     const k = ks?.items?.find(k => L.ksId(k) === id), inv = inventoryOf(k);
     // inventoryOf intentionally keeps readable entries for its other callers. Absence
@@ -781,9 +782,10 @@ export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {})
       else if (new Set(resources.map(x => `${x.ns}/${x.name}`)).size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
       const entry = declared && Object.hasOwn(declared, `${e.ns}/${e.name}`) ? declared[`${e.ns}/${e.name}`] : { names: [name] };
       for (const n of entry.names) (entry.off?.includes(n) ? off : names).add(n);
+      for (const n of entry.other || []) other.add(n);
     }
   }
-  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), unread };
+  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), other: [...other].sort(), unread };
 }
 
 // A raw range selector returned by an INSTANT query is a matrix of stored samples.
@@ -796,14 +798,16 @@ export function gatusSamples(answer, at, maxAgeSeconds) {
   for (const r of answer.data.result) {
     const m = r.metric;
     if (!m || !['group', 'name', 'key'].every(k => typeof m[k] === 'string' && m[k].length > 0) || !Array.isArray(r.values)) return null;
-    let latest = null;
+    let latest = null, steady = true; // steady: every sample in the window passed
     for (const v of r.values) {
       if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'number' || !Number.isFinite(v[0]) || !['0', '1'].includes(v[1])) return null;
       const t = v[0] * 1000;
       if (t > at) return null;
-      if (t > at - maxAgeSeconds * 1000 && (!latest || t > latest.at)) latest = { at: t, success: v[1] === '1' };
+      if (t <= at - maxAgeSeconds * 1000) continue;
+      steady &&= v[1] === '1';
+      if (!latest || t > latest.at) latest = { at: t, success: v[1] === '1' };
     }
-    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest });
+    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest && { ...latest, steady } });
   }
   return rows;
 }
@@ -876,7 +880,8 @@ export function pilotImageFact(w, pods, image, expected, after = null) {
   return fact('pilot-image', 'pass', `all ${active.length} leaf replicas run the exact pinned image`);
 }
 
-export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
+// seen, next: the memory of twice() (a failure counts on its second read; the pilot's at once).
+export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen = {}, next = {}) {
   // The pilot keeps the name rule its pre-merge witness used: the map is not read for it.
   const declared = pilot ? null : ctx.cfg?.gatus_endpoints, invalid = pilot ? null : gatusMapWhy(declared);
   if (invalid) return fact('app-check', 'unreadable', `cannot tell: night.verify.gatus_endpoints in upgrade-rules.json is invalid: ${invalid}`);
@@ -895,15 +900,19 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
   const live = n => current.some(r => r.name === n), off = mapping.off.filter(n => !live(n));
   const unchecked = off.length ? `not checked: switched off in git (${off.join(', ')})` : null;
   const names = [...mapping.names, ...mapping.off.filter(live)];
-  if (!names.length) return NA('app-check', unchecked);
-  const parts = [];
-  let before;
+  if (!names.length) return fact('app-check', 'not-applicable', unchecked, { not_checked: unchecked });
+  // A name in `other` proves nothing about the app: its parts are kept apart, and never fail.
+  const sure = [], weak = [], noProof = names.filter(n => mapping.other.includes(n));
+  const preAt = Date.parse(change.merged_at) - 1, readBefore = async () => gatusSamples(await ctx.gatus(preAt), preAt, maxAge);
+  let before = pilot ? undefined : await readBefore();
+  if (before === null) sure.push({ r: 'unreadable', d: 'cannot tell: Prometheus Gatus samples from before the update unreadable' });
   for (const name of names) {
-    const rows = endpointRows(current, name);
+    const rows = endpointRows(current, name), parts = noProof.includes(name) ? weak : sure;
     if (pilot && (rows.length !== 1 || rows[0].key !== pilot.app.key)) {
       return fact('app-check', 'unreadable', 'the pilot has no unique matching series for its pre-merge Gatus check');
     }
     if (!rows.length) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${name} has no matching series (group/name/key); endpoint missing` }); continue; }
+    if (!pilot) for (const { key } of endpointRows(before || [], name).filter(b => !rows.some(r => r.key === b.key))) parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} had a series before the update and has none now` });
     for (const row of rows) {
       const sample = row.sample, key = row.key;
       // Internal and external checks both count; two copies of the same identity
@@ -911,17 +920,25 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
       if (rows.filter(r => r.key === key).length !== 1) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} has duplicate matching series (group/name/key)` }); continue; }
       if (!sample || sample.at <= Date.parse(memory.at)) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} has no sample newer than rollout completion observed at ${memory.at}` }); continue; }
       if (sample.success) { parts.push({ r: 'pass', d: `Gatus ${key} passed at sample ${iso(sample.at)}, after rollout completion observed at ${memory.at}` }); continue; }
-      const preAt = Date.parse(change.merged_at) - 1;
-      if (before === undefined) before = gatusSamples(await ctx.gatus(preAt), preAt, maxAge);
-      const old = before?.filter(r => r.group === row.group && r.name === row.name && r.key === row.key);
-      if (old?.length === 1 && old[0].sample?.success) parts.push({ r: 'fail', class: 'not-ready', d: `Gatus ${key} failed at sample ${iso(sample.at)} after the rollout; it passed before the update at sample ${iso(old[0].sample.at)}` });
-      else parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} failed at sample ${iso(sample.at)}, but no unambiguous passing sample before the update (already failing, missing, stale or unreadable)` });
+      const failed = `Gatus ${key} failed at sample ${iso(sample.at)}`;
+      if (parts === weak) { parts.push({ r: 'unreadable', d: `cannot tell: ${failed}, which says nothing certain about this app` }); continue; }
+      if (before === undefined) before = await readBefore();
+      const old = before?.filter(r => r.group === row.group && r.name === row.name && r.key === row.key), was = old?.length === 1 ? old[0].sample : null;
+      const d = was?.success && `${failed} after the rollout; it passed before the update at sample ${iso(was.at)}`;
+      if (d && pilot) parts.push({ r: 'fail', class: 'not-ready', d });
+      else if (d && was.steady) parts.push({ key, ...twice(`gatus:${key}`, d, 'not-ready', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1000) });
+      else parts.push({ r: 'unreadable', d: `cannot tell: ${failed}, but ${d ? `not every sample in the ${maxAge} s before the update passed` : 'no unambiguous passing sample before the update (already failing, missing, stale or unreadable)'}` });
     }
   }
-  // Every matching check must be readable before the app as a whole can be judged.
-  const f = fold('app-check', parts.some(p => p.r === 'unreadable') ? parts.filter(p => p.r === 'unreadable') : parts);
+  // Every matching check must be readable before the app as a whole can be judged. One in
+  // `other` that failed or is missing leaves it open, but does not hide a failure of the app's own.
+  const open = l => l.filter(p => p.r === 'unreadable'), failing = sure.filter(p => p.key).map(p => p.key);
+  const unread = open(sure).length || !failing.length ? [...open(sure), ...open(weak)] : [];
+  if (!unread.length && !sure.length) unread.push({ r: 'unreadable', d: 'cannot tell: this app has no other check' });
+  const f = fold('app-check', unread.length ? unread : sure);
   // first: a detail is cut at 900 characters, and one line per series of a wide update is longer
-  return unchecked ? { ...f, detail: `${unchecked}; ${f.detail}`.slice(0, 900) } : f;
+  const notes = [unchecked, noProof.length && `no proof, only DNS or another system's state (${noProof.join(', ')})`, failing.length > (unread.length ? 0 : 1) && `failed after the update (${failing.join(', ')})`].filter(Boolean);
+  return { ...f, detail: [...notes, f.detail].join('; ').slice(0, 900), ...(unchecked && { not_checked: unchecked }) };
 }
 
 // Two ticks at least min_stable_seconds apart, on the tick's own clock (M2). prior (the record):
@@ -1293,7 +1310,9 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     (!pilot || (pinned?.result === 'pass' && !ro.noPodRan));
   const oldRollout = prior.mem?.app_rollout;
   if (gatusEndpoints(sc, ctx.ks).names.length) rec.mem.app_rollout = appReady ? (oldRollout?.signature === ro.signature && Number.isFinite(Date.parse(oldRollout.at)) && Date.parse(oldRollout.at) >= Date.parse(change.merged_at) && Date.parse(oldRollout.at) <= now ? oldRollout : { at: iso(now), signature: ro.signature }) : null;
-  rec.facts.push(await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot));
+  const app = await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot, seen.failing, rec.mem.failing);
+  rec.facts.push(app);
+  rec.not_checked = app.not_checked;
   const ex = im.result === 'pass' ? factExercised({ ...u, crons: cronsLeft(u.crons, im, versionKindOf(upd.type)) }, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
   if (ex) rec.facts.push(ex);
   const podsOk = rec.facts.find(f => f.fact === 'pods')?.result === 'pass';
@@ -1387,6 +1406,7 @@ function finish(rec, cand, ctx) {
   }
   Object.assign(rec, v);
   if (rec.no_pod_ran) rec.why += '; no pod ran (all target controllers are at zero replicas)';
+  if (rec.not_checked && !rec.why.includes(rec.not_checked)) rec.why += `; ${rec.not_checked}`;
   rec.verdict_at = iso(ctx.now);
   rec.verdict_since = prior.verdict === v.verdict && prior.verdict_since ? prior.verdict_since : rec.verdict_at;
   rec.ticks = (prior.ticks || 0) + 1;
@@ -1630,7 +1650,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
     if (!over()) break;
     const r = mem.items[id];
     mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
-      no_pod_ran: r.no_pod_ran, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
+      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
     counts.compacted++; text = JSON.stringify(mem);
   }
   for (const id of byAge(Object.keys(mem.done))) { if (!over()) break; delete mem.done[id]; counts.done_trimmed++; text = JSON.stringify(mem); }
@@ -1643,7 +1663,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
 export function tableOf(mem, now = Date.now()) {
   const lines = [];
   for (const r of Object.values(mem.items || {}).sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at)))) {
-    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''} at ${r.verdict_at}`);
+    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
     const sm = r.mem?.stable || {};
     const counts = [...Object.entries(sm.moves || {}).map(([k, n]) => `${k} moved ${n}x`), ...Object.entries(sm.replaced || {}).map(([k, n]) => `${k} replaced ${n}x`)].join(', ');
     if (!r.final || r.gave_up) lines.push(`  ${r.gave_up ? 'given up' : 'open'}: ${r.verdict} since ${r.verdict_since ?? r.first_at ?? '?'}; judged on ${r.ticks ?? 1} tick(s) over ${(r.nights || []).length} night(s) (${(r.nights || []).join(', ')})${counts ? `; pods ${counts}` : ''}${r.baseline?.at ? `; pods recorded at ${r.baseline.at} (${ago(now, r.baseline.at)} ago)` : ''}`);

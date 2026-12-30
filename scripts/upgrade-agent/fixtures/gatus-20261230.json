@@ -1,5 +1,5 @@
 {
-  "doc": "OP1601. Read-only from the live cluster on 2026-12-30, about 13:21Z: every ConfigMap with gatus.io/enabled=true (names and switched-off endpoints only; addresses left out), the Kustomization whose inventory holds it, whether app-template reaches that Kustomization, and the group and name of every gatus_results_endpoint_success series.",
+  "doc": "OP1601. Read-only from the live cluster on 2026-12-30, about 13:21Z: every ConfigMap with gatus.io/enabled=true (names, switched-off endpoints and whether it only asks DNS; addresses left out), the Kustomization whose inventory holds it, whether app-template reaches that Kustomization, and the group and name of every gatus_results_endpoint_success series.",
   "definitions": [
     {"configmap": "ai/comfyui-gatus-ep", "ks": "ai/comfyui", "app_template": true, "names": ["comfyui"]},
     {"configmap": "ai/ollama-assist02-gatus-ep", "ks": "ai/ollama-assist02", "app_template": true, "names": ["ollama-assist02"]},
@@ -48,20 +48,20 @@
     {"configmap": "media/tautulli-gatus-ep", "ks": "media/tautulli", "app_template": true, "names": ["tautulli"]},
     {"configmap": "media/tautulli-k8plex-gatus-ep", "ks": "media/tautulli-k8plex", "app_template": true, "names": ["tautulli-k8plex"]},
     {"configmap": "network/authentik-gatus-ep", "ks": "network/authentik", "app_template": false, "names": ["authentik"]},
-    {"configmap": "network/traefik-external-dashboard-gatus-ep", "ks": "network/traefik-ingress", "app_template": false, "names": ["traefik-external-dashboard"]},
-    {"configmap": "network/traefik-internal-dashboard-gatus-ep", "ks": "network/traefik-ingress", "app_template": false, "names": ["traefik-internal-dashboard"]},
+    {"configmap": "network/traefik-external-dashboard-gatus-ep", "dns": true, "ks": "network/traefik-ingress", "app_template": false, "names": ["traefik-external-dashboard"]},
+    {"configmap": "network/traefik-internal-dashboard-gatus-ep", "dns": true, "ks": "network/traefik-ingress", "app_template": false, "names": ["traefik-internal-dashboard"]},
     {"configmap": "observability/alertmanager-gatus-ep", "ks": "observability/kube-prometheus-stack", "app_template": false, "names": ["alertmanager"]},
     {"configmap": "observability/blackbox-exporter-gatus-ep", "ks": "observability/blackbox-exporter", "app_template": false, "names": ["blackbox-exporter"]},
     {"configmap": "observability/grafana-gatus-ep", "ks": "observability/grafana", "app_template": false, "names": ["grafana"]},
     {"configmap": "observability/kromgo-gatus-ep", "ks": "observability/kromgo", "app_template": true, "names": ["kromgo"]},
     {"configmap": "observability/mcp-grafana-gatus-ep", "ks": "observability/mcp-grafana", "app_template": true, "names": ["mcp-grafana"]},
     {"configmap": "observability/mcp-unifi-gatus-ep", "ks": "observability/mcp-unifi", "app_template": true, "names": ["mcp-unifi"]},
-    {"configmap": "observability/prometheus-gatus-ep", "ks": "observability/kube-prometheus-stack", "app_template": false, "names": ["prometheus"]},
+    {"configmap": "observability/prometheus-gatus-ep", "dns": true, "ks": "observability/kube-prometheus-stack", "app_template": false, "names": ["prometheus"]},
     {"configmap": "observability/unpoller-gatus-ep", "ks": "observability/unpoller", "app_template": true, "names": ["unpoller"]},
     {"configmap": "office/paperless-ngx-gatus-ep", "ks": "office/paperless-ngx", "app_template": true, "names": ["paperless-ngx"]},
     {"configmap": "photos/immich-server-gatus-ep", "ks": "photos/immich-server", "app_template": true, "names": ["immich-server"]},
-    {"configmap": "rook-ceph/rgw-gatus-ep", "ks": "rook-ceph/rook-ceph-cluster", "app_template": false, "names": ["rgw"]},
-    {"configmap": "rook-ceph/rook-dashboard-gatus-ep", "ks": "rook-ceph/rook-ceph-cluster", "app_template": false, "names": ["rook"]}
+    {"configmap": "rook-ceph/rgw-gatus-ep", "dns": true, "ks": "rook-ceph/rook-ceph-cluster", "app_template": false, "names": ["rgw"]},
+    {"configmap": "rook-ceph/rook-dashboard-gatus-ep", "dns": true, "ks": "rook-ceph/rook-ceph-cluster", "app_template": false, "names": ["rook"]}
   ],
   "series": [["external", "authentik"], ["external", "cigar-journal"], ["external", "cigar-journal-mcp"], ["external", "haynes-quest"], ["external", "haynesnetwork"], ["external", "haynesnetwork-mcp"], ["external", "haynesnetwork-oauth-metadata"], ["external", "immich-server"], ["external", "open-webui"], ["external", "paperless-ngx"], ["external", "plex"], ["external", "plexops"], ["external", "sigoalumni"], ["external", "wowforever"], ["external", "wowforever-mcp"], ["internal", "alertmanager"], ["internal", "appdaemon"], ["internal", "audiobookshelf"], ["internal", "bazarr"], ["internal", "blackbox-exporter"], ["internal", "cilium"], ["internal", "comfyui"], ["internal", "esphome"], ["internal", "flux-webhook"], ["internal", "go2rtc"], ["internal", "grafana"], ["internal", "ha-mcp"], ["internal", "headlamp"], ["internal", "home-assistant"], ["internal", "homepage"], ["internal", "kapowarr"], ["internal", "kavita"], ["internal", "kromgo"], ["internal", "lazylibrarian"], ["internal", "lidarr"], ["internal", "maintainerr"], ["internal", "mcp-grafana"], ["internal", "mcp-unifi"], ["internal", "music-assistant"], ["internal", "ollama-assist02"], ["internal", "outline"], ["internal", "panel-gateway-shell"], ["internal", "panel-gateway-unlisted"], ["internal", "panel-gateway-upstream"], ["internal", "panel-trial"], ["internal", "panel-trial-probe"], ["internal", "prometheus"], ["internal", "prowlarr"], ["internal", "qbittorrent"], ["internal", "radarr"], ["internal", "rgw"], ["internal", "rook"], ["internal", "sabnzbd"], ["internal", "sabnzbd-fast"], ["internal", "seerr"], ["internal", "sigoalumni"], ["internal", "slskd"], ["internal", "sonarr"], ["internal", "soularr"], ["internal", "status"], ["internal", "studio"], ["internal", "tautulli"], ["internal", "tautulli-k8plex"], ["internal", "traefik-external-dashboard"], ["internal", "traefik-internal-dashboard"], ["internal", "unpoller"], ["internal", "wan-video"], ["internal", "zigbee2mqtt"], ["internal", "zwave"]]
 }

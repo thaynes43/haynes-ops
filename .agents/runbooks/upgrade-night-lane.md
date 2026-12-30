@@ -1903,7 +1903,7 @@ on the tick's own clock; on the first read the fact waits and says since when.
 | `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart; else the HelmReleases of its GitHub runner sets ([below](#not-charged-to-an-update-op1600)) | `wrong-image`: another version with nothing rolling; a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; none of them when a later merge on main is proved to have put that version there (then `not-applicable`, below); `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
 | `exercised` | a CronJob whose template names the update: the newest finished Job from the new template made since the merge (a newer one still running does not hide it) | `job-failed`: that Job failed, the last finished old-template Job did not fail too, and the last kept run created before the merge is from the old template, completed by the merge, matches `status.lastSuccessfulTime`, and has no later scheduled run before the merge (schedule and time zone read with `nextCron`); `lastScheduleTime` must not name a later pre-merge run | Jobs unreadable; the CronJob suspended; the last old-template Job failed too; the last pre-merge run is missing, unfinished at the merge, or lacks the timestamp and schedule evidence. The detail names the last kept success and its completion time, plus `lastSuccessfulTime` (or their absence). None yet waits for the first run, with its schedule, last run and next run |
 | `rollout` | each inventoried Deployment, StatefulSet and DaemonSet: controller generation observed; desired replicas updated and Ready (available too for Deployments and DaemonSets; StatefulSet revisions match); that many pods by owner, of one template, none terminating, all Ready. Zero desired replicas are distinguishable from replicas not yet created | (waits for incomplete generation/counts or pods) | the controller list, controller object, generation, desired count or pods cannot be read |
-| `app-check` | every matching Gatus series for each endpoint, mapped by the target's inventoried `<APP>-gatus-ep` ConfigMap (and `night.verify.gatus_endpoints`, OP1601) and exact live `group`, `name`, `key` labels; raw `gatus_results_endpoint_success` samples from Prometheus after observed rollout completion | `not-ready`: a failing series after rollout and a passing sample for that same series before the update, with every series readable; the existing other-change rule still governs own-regression and the revert decision | unreadable or partly unparseable inventory, failed read, missing or duplicate series identity, no sample newer than observed rollout completion, stale sample, or a failure with no passing pre-update sample; only a completely parsed inventory with no `-gatus-ep` ConfigMap, or whose only endpoints are switched off in git, is `not-applicable` |
+| `app-check` | every matching Gatus series for each endpoint, mapped by the target's inventoried `<APP>-gatus-ep` ConfigMap (and `night.verify.gatus_endpoints`, OP1601) and exact live `group`, `name`, `key` labels; raw `gatus_results_endpoint_success` samples from Prometheus after observed rollout completion | `not-ready`: a series that fails after rollout on two reads, while every sample of that same series in the window before the update passed, with every series readable (the pilot: one read, against the last sample before the merge); the existing other-change rule still governs own-regression and the revert decision | unreadable or partly unparseable inventory, failed read, missing or duplicate series identity, no sample newer than observed rollout completion, stale sample, a series that existed before the update and is gone, a failure of a check that also failed before the update, or only checks that prove nothing (`other`, below); only a completely parsed inventory with no `-gatus-ep` ConfigMap, or whose only endpoints are switched off in git, is `not-applicable` |
 | `stable` | two reads (below) | `restart-growth` or `not-ready` of an update's container on a node that did not reboot; `churn` | pods or nodes unreadable; the same in another container; a pod on a node that is not Ready |
 | `pin` | own images only (below) | never: before the pin has merged nothing of the update runs, so the item stays awaiting | when a pin candidate was made cannot be read |
 
@@ -1967,9 +1967,17 @@ and strictly newer than the first tick that observed this rollout complete. The
 completion observation is kept with a hash of controller identity/generation/counts
 and pod identity/revision; a changed rollout resets it. The first observation usually
 has no newer sample and is `cannot-tell`; the next tick can supply it, without a sleep.
-The endpoint's pre-update sample is queried just before the merge (or digest pin),
-under the same age bound, only when its later sample fails. A check already failing,
-missing or unreadable before the update cannot blame that update or request its revert.
+The samples from before the update are queried just before the merge (or digest pin),
+under the same age bound: one more read for each update with a check. They answer two
+questions. A series that existed then and is gone now is `cannot-tell`, also when another
+check of the app passes. And a failure counts only when **every** sample of that window
+passed: a check already failing, flapping, missing or unreadable before the update cannot
+blame that update or request its revert.
+
+A failure must also be read on two ticks at least `min_stable_seconds` (600) apart. The first
+read is `not-yet`, and a pass in between starts the count again. The pilot keeps the older
+rule: one failed read, against the last sample before the merge.
+
 A failure with a passing baseline still needs no other change reaching the scope under
 the existing attribution rule. A passing sample can verify despite unrelated changes.
 
@@ -1992,21 +2000,33 @@ possible app test.
 
 An app that declares anything but one active endpoint named `<APP>` has an entry in
 `night.verify.gatus_endpoints` in `upgrade-rules.json` (OP1601): `names` is every endpoint
-its ConfigMap declares, `off` the ones with `enabled: false`. **When an app declares its
-check under another name, adds one or switches one off, change its entry in the same pull
-request.** The check `Gatus Map Matches Git` fails when the two differ, and prints the entry
-to write. How the verifier uses the map:
+its ConfigMap declares, `off` the ones with `enabled: false`, `other` the ones that prove
+nothing about the app. Two kinds belong in `other`: a check that only asks DNS for a name
+(`rook`, `rgw`, `prometheus`, the two Traefik dashboards), and one that asks for another
+system's state (`panel-gateway-upstream` asks whether Home Assistant is up). **When an app
+declares its check under another name, adds one or switches one off, change its entry in the
+same pull request.** The check `Gatus Map Matches Git` fails when the two differ, and prints
+the entry to write. It knows a DNS check by itself; that an HTTP check asks for another
+system's state, only a person can see. How the verifier uses the map:
 
 | Case | Result |
 | --- | --- |
 | Every name in `names` | must pass, extra endpoints too (`cigar-journal-mcp`); one that failed before the update already is `cannot-tell`, never the update's fault |
+| A name in `other` | its pass is no proof, and the detail says so; failing or missing it is `cannot-tell`, never `failed`. It does not hide a failure of the app's own checks |
+| Only names in `other` | `cannot-tell`: every update of Rook's cluster and of Traefik needs a person |
 | A name without a series | `cannot-tell` |
 | A name in `off` | said as “not checked: switched off in git”, never as passed; when it has a series all the same, that series decides |
 | Only switched-off names | `not-applicable`; the other facts decide |
 | Some switched off, some active | the active ones decide, and the detail names the unchecked ones first |
+| One check unreadable, another one failing | `cannot-tell`; the detail names the failing checks first |
 | The map is invalid or missing | `cannot-tell` for every app |
 
-The pilot does not read the map: it needs exactly one check, named by its ConfigMap.
+When an app was not checked, the verdict line and its reason say so too, for example
+“VERIFIED; not checked: switched off in git (ollama-prime)”.
+
+The pilot does not read the map. It looks at exactly one check, the one its ConfigMap's name
+gives; when that ConfigMap declares more checks (`panel-trial-probe`), the pilot does not read
+them.
 
 The gauge's sample time is Prometheus's stored scrape time;
 it does not expose the precise time Gatus evaluated the endpoint. Passing this
@@ -2260,9 +2280,11 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
   person; this is not a stateful hook. The endpoint names are git's, not read from the
   cluster (the lane may not read an app's ConfigMap). When the map is behind git, a renamed,
   removed or switched-off endpoint ends at `cannot-tell`; an added one is not read until the
-  map names it, and one switched on again counts once it has a series. An update that reaches only `ai/ollama-prime` can be verified with no app
-  check at all, because its endpoint is switched off. Internal and external series for one
-  name, as on `frontend/sigoalumni`, are both checked.
+  map names it, and one switched on again counts once it has a series. An update that reaches
+  only `ai/ollama-prime` can be verified with no app check at all, because its endpoint is
+  switched off. The checks of `headlamp` and `paperless-ngx` go through Authentik's login, so
+  a pass may be the login page and not the app; they count as the app's checks all the same.
+  Internal and external series for one name, as on `frontend/sigoalumni`, are both checked.
   Prometheus sample times establish scrape freshness, not the precise endpoint
   evaluation time (see App check above).
 - `NEEDS A PERSON` is a mark in `upgrade-lane-state`, not a history event and not a page.
@@ -3152,7 +3174,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)
@@ -3203,8 +3225,10 @@ the check map (`upgrade-agent-selftests`) is what keeps the drift test green.
 `gatus-map-selftest.mjs` has a workflow of its own, `Gatus map test`, because a change to an
 app's check should not start the long lane job. It runs on pull requests that touch a
 `*gatus*.yaml`, `kustomization.yaml` or `ks.yaml` of an app, the shared Gatus components, the
-rules or the verifier. It is not a required check either. Only the night lane itself waits for
-it, as for every check in the check map, on an update that touches one of those files.
+rules or the verifier, and on `main` for the same files. It is not a required check either, so
+drift can be merged; the run on `main` then turns red, and nobody is paged for it. Only the
+night lane itself waits for it, as for every check in the check map, on an update that touches
+one of those files.
 
 ```bash
 node scripts/pr-disposition-test.cjs                        # the labeler truth table, lane tokens included
