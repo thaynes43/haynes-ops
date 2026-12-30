@@ -15,4 +15,4 @@ configMapGenerator:
     files:
       - issuer-ca.crt
       - operator-ca.crt
-      - db-ca.crt
+      - db-ca.crt # Deliberately past expiry. The app and live portal trust its key via postgresRoots. Replace when the CA key changes.

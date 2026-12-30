@@ -1,51 +1,50 @@
 # Held install plan for the phone approval page (OP219)
 
-Tom's public-access decision is pending. All five Flux Kustomizations are suspended. Use separately approved Git changes and record the applied revision after each step. Verify signed operator, keeper and portal image digests for slices 6b, 6c and 6e before replacing any pin. Keep the current Codex login settings. Check the held diffs against the reviewed base with `git apply --check --unidiff-zero`.
+Tom's public-access decision is pending. All five Flux Kustomizations are suspended. Use separately approved Git changes and record each applied revision. Verify signed operator, keeper and portal digests for slices 6b, 6c and 6e. Check each patch with `git apply --check --unidiff-zero`. Apply the two Authentik patches in order.
 
 | Step | Change | Check | Undo |
 | --- | --- | --- | --- |
-| 1. Tunnel pod guard | Ship the Kyverno list diff below in its own change. It can ship earlier. | Helm renders both named accounts. Ordinary sessions are refused pod connections. Tunnel pod replacement and site traffic work. | Revert the two list entries and their broker counterparts together. |
-| 2. Base | Resume `dev-env-approvals-base`. The restricted app namespace gets a dedicated account, scoped networking and 1 GiB CephFS RWX storage for allowed phones. | Claim Bound, no backup or VolSync, app restricted and three eligible nodes for rollout. | Remove quota, account and policies after app cleanup. Retain the namespace and claim. |
-| 3. Guard | Resume `dev-env-approvals-guard` before giving the app rights. | Rerun `approvals/proof/verify.py` on Kubernetes 1.35 and Traefik 3.8.3. Check Deny bindings and the real Flux, controller and session identities. Confirm workbench can replace ingress pods and is refused pod connections. | Keep it until the lane is closed and empty, then remove bindings and policies. |
-| 4. Rights | Resume `dev-env-approvals-rights`. Operator gets app pods and lists CallerPolicies. App can call the operator on 8443. Operator and keeper write the named ledger. | Compare the exact Roles and verify the ledger survives reconciliation. | Turn off the feature flags and remove the Roles and network allow. Retain the ledger. |
-| 5. Identity and database | Install the scoped Authentik client, DB roles and migrations below. | Check the exact callback, signed `auth_time`, live account and Admins claims, S256, one-minute codes, five-minute access and 30-day refresh. Verify role-only TLS to this database and refusal of other databases, DDL and ungranted tables. | Deny the application and revoke its refresh grants. Set the managed role to NOLOGIN and revoke CONNECT. Retain the database. |
-| 6. Keeper then operator | Install their approved pins. Enable the keeper's new-phone notices, then the operator's approval flags. | Keeper leads and reads the ledger. The app gets three Ask calls and `POST /v1/portal/approvals/phone-added`. The home portal still works. | Turn off the operator flag pair first, then the keeper flag pair. Roll back pins if needed. |
-| 7. App | Replace the placeholder digest and resume `dev-env-approvals-app`. | Verify CA fingerprints, exact file set, projected operator token, distinct nodes, Cilium traffic, and removal across both nodes. Confirm Reloader rolls both copies when either the runtime Secret or serving certificate changes. | Prune the Deployment and Service first. Retain the claim. Remove its runtime and serving Secrets after the pods stop. |
-| 8. Public route | With Tom's approval, verify Cloudflare and resume `dev-env-approvals-route` with the Authentik app denied during the checks. | Check DNS, TLS, route refusals, cache and live logs from outside the LAN. Enable sign-in only after the checks pass. | Use the shutoff below. |
-| 9. Tom's phone | With Wi-Fi off, use a direct link to a harmless Ask, enroll, Approve, Deny another and remove the passkey. | Record the decisions, phone-added push, refusal after removal and Tom's acceptance. | Remove the phone, revoke its Authentik grant and close the route if needed. |
-| 10. Ask push link | After step 9 passes, install the reviewed slice 6e keeper and replace the old origin flag as shown at the end. | Send a harmless approval Ask and confirm its push opens that exact Ask. Check ordinary Ask pushes per the slice 6e contract. | Put the old flag back and roll back the keeper pin if needed. |
+| 1. Exec guard | Require the separately approved OP1599 change. | The approved exec guard change is installed and covers the tunnel, the sign-in service and its database, and the DNS controller. Without it the page is not opened. The page relies on these. Check the installed policy below. | Keep the gate in place while the page is open. |
+| 2. Guard | Resume `dev-env-approvals-guard`. | Check the Deny bindings and their readiness before resuming base. Rerun `approvals/proof/verify.py` on Kubernetes 1.35 and Traefik 3.8.3. A granted drain can evict a pod when its disruption budget allows. | Remove the guard last, after the lane is closed and empty. |
+| 3. Base | Resume `dev-env-approvals-base`. | Claim Bound, no backup or VolSync, restricted namespace and three eligible nodes for rollout. | Remove quota, account and network policies after app cleanup. Retain the namespace and claim. |
+| 4. Rights | Resume `dev-env-approvals-rights`. The operator gets app pod reads and CallerPolicy lists. The app can call the operator on 8443. Operator and keeper write the ledger. | Compare the exact Roles and verify the ledger survives reconciliation. | Disable the flags and prune the rights. Retain the ledger. |
+| 5. Identity and database | Sync the subject Secret first, then install the Authentik and DB changes below. This restarts the sign-in service pods one at a time. | Confirm the rollout and initial deny binding. Verify the exact callback, signed `auth_time`, live owner and Admins claims, S256, one-minute codes, five-minute access, 30-day refresh and DB grants. | Use the Authentik and DB shutoff steps. |
+| 6. Keeper then operator | Install their approved pins and flag pairs below. | Keeper leads and reads the ledger. The app gets three Ask calls and `POST /v1/portal/approvals/phone-added`. Verify the home portal. | Remove each flag pair as listed under Shutoff. Roll back pins if needed. |
+| 7. App | Pass the first namespace check below, replace the placeholder digest and resume `dev-env-approvals-app`. | Verify CA fingerprints, exact file set, projected token, separate nodes, Cilium traffic and removal across nodes. Confirm runtime Secret or serving certificate changes roll both pods. | Scale to zero and prune the app as listed under Shutoff. |
+| 8. Public route | With Tom's approval, repeat the namespace and exec-guard checks before resuming `dev-env-approvals-route`. Keep the Authentik deny binding enabled for the route and log checks. | Check DNS, TLS, refusals, cache and logs from outside the LAN. Once those pass, set the order-0 binding to `enabled: false` in the Authentik blueprint and verify the other bindings still apply. | Close the route and restore the Authentik deny binding. |
+| 9. Tom's phone | With Wi-Fi off, use a direct link to a harmless Ask, enroll, Approve, Deny another and remove the passkey. | Record the decisions, phone-added push, refusal after removal and Tom's acceptance. | Remove the phone, revoke its Authentik refresh grant and close the route if needed. |
+| 10. Ask push link | After step 9, install slice 6e and add `--ask-notify-approval-origin=https://approve.haynesnetwork.com` beside `--ask-notify-portal-origin=https://dev-env-v2.haynesops.com`. | A harmless approval or grant push opens the exact Ask. Plain questions keep the home link. | Remove the added flag. Roll back the keeper pin if needed. |
 
-## Tunnel pod guard
+## Checks before opening
 
-Each tunnel pod holds the credential of the public tunnel. Keep the account list in sync with dev-env's `internal/broker/pod_exec.go`.
-
-```diff
---- a/kubernetes/main/apps/kyverno/policies/app/dev-env-exec-guard.yaml
-+++ b/kubernetes/main/apps/kyverno/policies/app/dev-env-exec-guard.yaml
-@@ -106,2 +106,3 @@
-          'network/multus', 'network/traefik-external', 'network/traefik-internal',
-+         'network/cloudflare-tunnel', 'network/cloudflare-tunnel-sigoalumni',
-          'observability/grafana', 'observability/kube-prometheus-stack-operator',
+- Read `kubectl get validatingpolicy.policies.kyverno.io dev-env-exec-guard -o yaml`. Compare the installed policy identity, generation, Ready status and enforced account coverage to the approved OP1599 revision. Use the policy record only for this check.
+- Before step 7 and again before step 8, list every listable namespaced resource type and compare names with the built base and rights. Allow the namespace's default account and root CA ConfigMap. Before step 7 require zero pods. At step 8 require the built app objects, their controller-created children (ReplicaSets, pods, endpoints, EndpointSlices, CertificateRequests and Secrets) and expected events only. Verify every pod's controlling ReplicaSet UID and its Deployment UID, the app account, and the exact volumes. List every pod's PVCs and require that only these app pods mount `dev-env-approval-phones`. Treat unexpected objects, pods or a failed list as a stop.
+```sh
+set -o pipefail
+kubectl api-resources --namespaced=true --verbs=list -o name |
+  while IFS= read -r kind; do kubectl -n dev-env-approvals get "$kind" -o name || exit 1; done
+kubectl -n dev-env-approvals get pods -o custom-columns='POD:.metadata.name,ACCOUNT:.spec.serviceAccountName,OWNERS:.metadata.ownerReferences[*].uid,CLAIMS:.spec.volumes[*].persistentVolumeClaim.claimName'
 ```
-
-## Route, storage and trust checks
-
-- The route follows WowForever's tunnel and DNS pattern. Like Plex's external route, it lives in `network` and uses the `certificate-haynesnetwork` Secret already reflected there. Traefik verifies backend TLS with the app's own certificate.
-- Traefik requires `Cf-Connecting-Ip`. Each of three copies counts on its own, at four requests a second and a burst of 16. One visitor can use up to three times that limit. Someone on the home network can forge the header and avoid only this limit. Neither can approve anything. Approval requires passkey verification. A device passcode can verify the user and Apple can sync the passkey to other devices.
-- Before opening, verify Cloudflare keeps the Host and visitor IP, bypasses cache across the hostname, and preserves page bytes and security headers. Check Workers, rewrites, script injection, Access, challenges and Logpush. Require `no-store, no-transform`, no cache HIT or STALE, and no captured OAuth query. Access logs and tracing are off for both the allowed callback and its Traefik-only refusal. Before enabling sign-in, use made-up code and state values to check the live logs for callbacks that match the app router and callbacks Traefik refuses. Verify normalized paths are refused or arrive as listed paths, health paths are refused, and encoded callback queries survive.
-- For the storage check, reach each pod separately with the exact TLS hostname and a disposable phone. Remove it through A and require refusal on B's next check. Repeat after restarting B and restoring the sealed row in the disposable database. Preserve the current allow directory, outside backups. Record revisions and results privately.
-- Kyverno guards both Traefik accounts for ordinary sessions and exempts workbench. The new rule protects the two route objects and denies pod exec, attach, port-forward and proxy for all `dev-agents` accounts by pod name prefix. CONNECT admission sees the name and options. The target account and labels are unavailable. Pod deletion and rollout restart remain available.
-- Workbench can reconcile or resume shared Flux ancestors and request a source refresh. Reconcile leaves suspended objects suspended and resuming an ancestor reapplies the state in Git. The guard holds the five named Kustomizations and the shared source fields. Review RBAC for policy administration, installed bindings and active grants.
-- Trusted identities include cluster administrators, Headlamp, v1 `dev/dev-env`, both Traefik controllers with cluster-wide Secret reads, Flux, Kubernetes controllers, node agents, Cilium, CephFS and storage administrators, Secret and certificate controllers, Authentik, CNPG, 1Password and Cloudflare. Anyone who can merge to haynes-ops, including agents today, can change the route or page.
-- Option for Tom's review. Make `@thaynes43` the sole owner in `.github/CODEOWNERS` for the paths below. On `main`, require code-owner approval, dismiss stale approvals after a new push, restrict review dismissal, and remove agent and bot bypasses. [GitHub code owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)
-  - `/kubernetes/main/apps/dev-env-system/approvals/` and `/kubernetes/main/apps/dev-env-system/kustomization.yaml`
-  - `/kubernetes/main/apps/network/traefik/traefik-external/` and `/kubernetes/main/apps/network/traefik/config/ingress-routes/traefik-external/`
-  - `/kubernetes/main/apps/network/cloudflare-tunnel/` and `/kubernetes/main/apps/network/cloudflare-tunnel-sigoalumni/`
-  - `/kubernetes/main/apps/kyverno/policies/app/dev-env-exec-guard.yaml` and `/.github/CODEOWNERS`
+- The route follows WowForever's tunnel and DNS pattern. It uses the wildcard Secret already reflected into `network`, like Plex. Traefik verifies the app's own serving certificate.
+- Traefik requires `Cf-Connecting-Ip`. Each of three copies allows four requests a second, burst 16. A visitor can reach three times one copy's limit. IPv6 visitors can change addresses and LAN visitors can supply the header. This limits load. Approval requires passkey verification, which can use a device passcode. Apple can sync the passkey to other devices.
+- Verify Cloudflare preserves Host, visitor IP, page bytes and security headers. Check Workers, rewrites, script injection, Access and challenges. Require `no-store, no-transform` and no cache HIT or STALE. Check that normalized paths are refused or reach exact allowed paths, health paths are refused and encoded callback queries survive.
+- Before enabling sign-in, use made-up code and state markers on allowed and refused callback requests. Check the app and both Traefik log streams, Authentik's server and worker logs at debug level, and Cloudflare Security Events and all applicable Logpush destinations for the callback query, code and state. Rehearse a successful OAuth exchange on a disposable Authentik with the deployed image and debug settings. Search its logs for the rehearsal code and state before enabling live sign-in. Match Cloudflare records by Ray ID. Check configured fields and filters too, including full request URI and logged redirect headers. Keep sign-in off if any marker or callback query can be collected, or if sampling or missing records leave the check unresolved. Use synthetic data for the log evidence.
+- Reach each app pod separately with the exact TLS hostname and a disposable phone. Remove it through A and require refusal on B's next check. Repeat after restarting B and restoring the sealed row in the disposable database. Preserve the current allow directory outside backups. Record results privately.
+- Trusted identities include cluster administrators, Headlamp, Flux, Kubernetes controllers, node agents, both Traefik controllers, Cilium, CephFS and storage administrators, Secret and certificate controllers, Authentik, CNPG, 1Password and Cloudflare. The workbench session profile and v1 accounts `dev/dev-env` and `upgrade-agent/dev-env-ops` act as cluster administrators and can bypass every guard here, approvals included. Requests made as the workbench service account remain subject to the rules inside `dev-env-approvals`.
+- The guard covers the five named Flux Kustomizations and the shared source fields. Shared Flux ancestors can be reconciled, suspended or resumed. Reconcile leaves suspended children suspended. Resuming an ancestor reapplies Git. Review current bindings and active grants.
+- Anyone who can merge to haynes-ops can change the page. For Tom's review, make `@thaynes43` sole code owner for `approvals/` and its parent kustomization, external Traefik and its routes, both tunnel apps, the Kyverno exec guard and `.github/CODEOWNERS`. Require code-owner approval on `main`, dismiss stale approvals, restrict review dismissal and remove agent and bot bypasses.
 
 ## Shutoff
 
-Removing the route or denying the Authentik app is the fastest stop. Use one GitOps revert to prune the route and rate middleware, restore the old Ask flag, disable the approval and notice flags, deny the Authentik app and mark its DB role NOLOGIN. Prune the app workloads while retaining the claim, database and ledger. Confirm the outside URL stops reaching the app first, then check the flags and grants. Suspended Flux objects leave installed resources in place.
+1. For an approved immediate stop, run `kubectl -n network delete ingressroutes.traefik.io dev-env-approvals`. Check the outside URL stops reaching the app. Flux can recreate the route until the next change lands.
+2. Remove the `dev-env-approvals-route` document from `approvals/ks.yaml` in Git. Its pruning removes the IngressRoute and Middleware. Confirm DNS cleanup. Suspending Flux leaves installed resources in place.
+3. Set `enabled: true` on the order-0 `dev-env-approvals-shutoff` policy binding in the Authentik blueprint. It returns false for every new authorization for this application. Verify the worker applied the blueprint and the provider refuses new codes. Existing grants need separate revocation.
+4. For each refresh grant of the `dev-env-approvals` provider, run the authenticated Authentik API command `DELETE /api/v3/oauth2/refresh_tokens/<id>/`. Verify the provider has no refresh grants left.
+5. Remove `--ask-notify-approval-origin` from the keeper HelmRelease in Git. Verify plain and approval Ask pushes use the home portal.
+6. Remove `--enable-portal-approvals` and `--portal-approvals-issuer` from the operator HelmRelease in one Git change.
+7. Remove `--enable-phone-notices` and `--phone-notice-removal-url` from the keeper HelmRelease in one Git change.
+8. Set the approval Deployment's `spec.replicas: 0` in Git and wait for all pods to exit. Then remove the `dev-env-approvals-app` document from `approvals/ks.yaml` in a separate Git change to prune its serving and runtime resources.
+9. Set `login: false` for `dev_env_approvals_runtime` in CNPG's `cluster16.yaml` in Git. As the DB administrator run `REVOKE CONNECT ON DATABASE dev_env_approvals FROM dev_env_approvals_runtime;` and verify refusal. Retain the database, claim and ledger.
 
 ## Keeper and operator flags
 
@@ -66,6 +65,24 @@ Removing the route or denying the Authentik app is the fastest stop. Use one Git
 
 Tom or his approved identity administrator sets `OIDC_SUBJECT` in the `dev-env-approvals` 1Password item. Tom copies the generated `OIDC_CLIENT_SECRET` there. The database administrator sets `DB_PASSWORD`. The deployer sets `PHONE_KEY` to 32 random bytes in standard base64 and `PHONE_GENERATION` to an independent 32–128 character string of letters, digits, hyphens and underscores. Both copies use the same values. Rotate the last two with the route closed and an approved phone reset. A generation change cuts off old phones once both copies have restarted.
 
+Install this Secret projection first and confirm `dev-env-approval-subject` is synced with a populated `subject` key without printing its value. Then install the Helm release and blueprint changes. The reference is optional, and the approval policy refuses an empty value. Chart 2026.8.5 renders three server and three worker replicas with the default Deployment rolling strategy. Kubernetes rounds 25% down to zero unavailable and up to one surge per Deployment. Start with all three servers available and watch the sequential replacements keep at least two available.
+
+```diff
+--- a/kubernetes/main/apps/network/authentik/app/kustomization.yaml
++++ b/kubernetes/main/apps/network/authentik/app/kustomization.yaml
+@@ -11,0 +12,1 @@
++  - ./dev-env-approval-subject.yaml
+--- /dev/null
++++ b/kubernetes/main/apps/network/authentik/app/dev-env-approval-subject.yaml
+@@ -0,0 +1,6 @@
++apiVersion: external-secrets.io/v1
++kind: ExternalSecret
++metadata: {name: dev-env-approval-subject, namespace: network}
++spec: {secretStoreRef: {kind: ClusterSecretStore, name: onepassword-connect}, refreshInterval: 1h,
++       target: {name: dev-env-approval-subject, creationPolicy: Owner, deletionPolicy: Delete},
++       data: [{secretKey: subject, remoteRef: {key: dev-env-approvals, property: OIDC_SUBJECT}}]}
+```
+
 ```diff
 --- a/kubernetes/main/apps/network/authentik/app/helmrelease.yaml
 +++ b/kubernetes/main/apps/network/authentik/app/helmrelease.yaml
@@ -75,35 +92,25 @@ Tom or his approved identity administrator sets `OIDC_SUBJECT` in the `dev-env-a
 @@ -44,0 +45,3 @@
 +      env:
 +        - name: DEV_ENV_APPROVAL_SUBJECT
-+          valueFrom: {secretKeyRef: {name: dev-env-approval-subject, key: subject}}
++          valueFrom: {secretKeyRef: {name: dev-env-approval-subject, key: subject, optional: true}}
 @@ -53,0 +57,1 @@
 +        - authentik-approval-blueprints
 --- a/kubernetes/main/apps/network/authentik/app/kustomization.yaml
 +++ b/kubernetes/main/apps/network/authentik/app/kustomization.yaml
-@@ -11,0 +12,1 @@
-+  - ./dev-env-approval-subject.yaml
-@@ -63,0 +65,3 @@
+@@ -64,0 +65,3 @@
 +  - name: authentik-approval-blueprints
 +    options: {disableNameSuffixHash: true}
 +    files: [blueprints/101-dev-env-approvals.yaml]
 --- /dev/null
-+++ b/kubernetes/main/apps/network/authentik/app/dev-env-approval-subject.yaml
-@@ -0,0 +1,9 @@
-+apiVersion: external-secrets.io/v1
-+kind: ExternalSecret
-+metadata: {name: dev-env-approval-subject, namespace: network}
-+spec:
-+  secretStoreRef: {kind: ClusterSecretStore, name: onepassword-connect}
-+  refreshInterval: 1h
-+  target: {name: dev-env-approval-subject, creationPolicy: Owner, deletionPolicy: Delete}
-+  data:
-+    - {secretKey: subject, remoteRef: {key: dev-env-approvals, property: OIDC_SUBJECT}}
---- /dev/null
 +++ b/kubernetes/main/apps/network/authentik/app/blueprints/101-dev-env-approvals.yaml
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,79 @@
 +version: 1
 +metadata: {name: dev-env-approvals}
 +entries:
++  - model: authentik_policies_expression.expressionpolicy
++    id: approval-shutoff
++    identifiers: {name: dev-env-approvals-shutoff}
++    attrs: {execution_logging: false, expression: "return False"}
 +  - model: authentik_policies_expression.expressionpolicy
 +    id: approval-person
 +    identifiers: {name: dev-env-approvals-person}
@@ -112,8 +119,7 @@ Tom or his approved identity administrator sets `OIDC_SUBJECT` in the `dev-env-a
 +      expression: |
 +        from os import getenv
 +        owner = getenv("DEV_ENV_APPROVAL_SUBJECT", "")
-+        user = request.user
-+        return bool(owner and user.is_active and str(user.uuid) == owner)
++        return bool(owner and request.user.is_active and str(request.user.uuid) == owner)
 +  - model: authentik_policies_expression.expressionpolicy
 +    id: approval-pkce
 +    identifiers: {name: dev-env-approvals-s256}
@@ -166,6 +172,9 @@ Tom or his approved identity administrator sets `OIDC_SUBJECT` in the `dev-env-a
 +    identifiers: {slug: dev-env-approvals}
 +    attrs: {name: Dev Env Approvals, provider: !KeyOf approval-provider, policy_engine_mode: all, meta_hide: true}
 +  - model: authentik_policies.policybinding
++    identifiers: {target: !KeyOf approval-application, order: 0}
++    attrs: {policy: !KeyOf approval-shutoff, enabled: true, failure_result: false}
++  - model: authentik_policies.policybinding
 +    identifiers: {target: !KeyOf approval-application, order: 10}
 +    attrs: {policy: !KeyOf approval-person, enabled: true, failure_result: false}
 +  - model: authentik_policies.policybinding
@@ -178,8 +187,7 @@ Tom or his approved identity administrator sets `OIDC_SUBJECT` in the `dev-env-a
 
 ## Database roles and tables
 
-Replace `__APP_POD_CIDR__` with the verified app pod range. Keep these HBA rules before the shared rules. Run the migrations from the reviewed app revision on the primary in `dev_env_approvals` as an authorized administrator.
-
+Replace `__APP_POD_CIDR__` with the verified pod range. Keep these HBA rules before the shared rules. Run the reviewed migrations on the primary in `dev_env_approvals` as an authorized administrator.
 ```diff
 --- a/kubernetes/main/apps/database/cloudnative-pg/cluster/kustomization.yaml
 +++ b/kubernetes/main/apps/database/cloudnative-pg/cluster/kustomization.yaml
@@ -188,55 +196,42 @@ Replace `__APP_POD_CIDR__` with the verified app pod range. Keep these HBA rules
 +  - ./approvals-runtime-db-externalsecret.yaml
 --- a/kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml
 +++ b/kubernetes/main/apps/database/cloudnative-pg/cluster/cluster16.yaml
-@@ -60,0 +61,6 @@
+@@ -60,0 +61,5 @@
 +      - {name: dev_env_approvals_runtime, ensure: present, login: true, connectionLimit: 16,
 +         inherit: false, superuser: false, createdb: false, createrole: false, replication: false,
 +         bypassrls: false, inRoles: [], passwordSecret: {name: dev-env-approvals-runtime-db}}
-+      - {name: dev_env_approvals_migrator, ensure: present, login: false, disablePassword: true,
-+         inherit: false, superuser: false, createdb: false, createrole: false, replication: false,
-+         bypassrls: false, inRoles: []}
-@@ -104,0 +111,4 @@
++      - {name: dev_env_approvals_migrator, ensure: present, login: false, disablePassword: true, inherit: false,
++         superuser: false, createdb: false, createrole: false, replication: false, bypassrls: false, inRoles: []}
+@@ -104,0 +110,4 @@
 +      - host replication dev_env_approvals_runtime,dev_env_approvals_migrator all reject
 +      - hostnossl all dev_env_approvals_runtime,dev_env_approvals_migrator all reject
 +      - hostssl dev_env_approvals dev_env_approvals_runtime __APP_POD_CIDR__ scram-sha-256
 +      - host all dev_env_approvals_runtime,dev_env_approvals_migrator all reject
 --- /dev/null
 +++ b/kubernetes/main/apps/database/cloudnative-pg/cluster/approvals-database.yaml
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,7 @@
 +apiVersion: postgresql.cnpg.io/v1
 +kind: Database
-+metadata:
-+  name: dev-env-approvals
-+  namespace: database
-+  annotations: {kustomize.toolkit.fluxcd.io/prune: disabled}
-+spec:
-+  name: dev_env_approvals
-+  owner: postgres
-+  cluster: {name: postgres16}
-+  ensure: present
-+  databaseReclaimPolicy: retain
-+  schemas: [{name: portal, owner: dev_env_approvals_migrator, ensure: present}]
++metadata: {name: dev-env-approvals, namespace: database,
++           annotations: {kustomize.toolkit.fluxcd.io/prune: disabled}}
++spec: {name: dev_env_approvals, owner: postgres, cluster: {name: postgres16},
++       ensure: present, databaseReclaimPolicy: retain,
++       schemas: [{name: portal, owner: dev_env_approvals_migrator, ensure: present}]}
 --- /dev/null
 +++ b/kubernetes/main/apps/database/cloudnative-pg/cluster/approvals-runtime-db-externalsecret.yaml
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,12 @@
 +apiVersion: external-secrets.io/v1
 +kind: ExternalSecret
 +metadata: {name: dev-env-approvals-runtime-db, namespace: database}
 +spec:
 +  secretStoreRef: {kind: ClusterSecretStore, name: onepassword-connect}
 +  refreshInterval: 1h
-+  target:
-+    name: dev-env-approvals-runtime-db
-+    creationPolicy: Owner
-+    deletionPolicy: Delete
-+    template:
-+      engineVersion: v2
-+      mergePolicy: Replace
-+      metadata: {labels: {cnpg.io/reload: "true"}}
-+      type: kubernetes.io/basic-auth
-+      data: {username: dev_env_approvals_runtime, password: '{{ .DB_PASSWORD }}'}
-+  data:
-+    - {secretKey: DB_PASSWORD, remoteRef: {key: dev-env-approvals, property: DB_PASSWORD}}
++  target: {name: dev-env-approvals-runtime-db, creationPolicy: Owner, deletionPolicy: Delete,
++           template: {engineVersion: v2, mergePolicy: Replace,
++                      metadata: {labels: {cnpg.io/reload: "true"}},
++                      type: kubernetes.io/basic-auth,
++                      data: {username: dev_env_approvals_runtime, password: '{{ .DB_PASSWORD }}'}}}
++  data: [{secretKey: DB_PASSWORD, remoteRef: {key: dev-env-approvals, property: DB_PASSWORD}}]
 ```
 
 ```sql
@@ -254,7 +249,3 @@ GRANT SELECT, INSERT, DELETE ON portal.sessions, portal.approval_challenges TO d
 GRANT SELECT, INSERT, UPDATE ON portal.approval_phones TO dev_env_approvals_runtime;
 COMMIT;
 ```
-
-## Last step after Tom's phone test
-
-In the keeper HelmRelease, use `--ask-notify-approval-origin=https://approve.haynesnetwork.com` in place of `--ask-notify-portal-origin=https://dev-env-v2.haynesops.com`. Undo by putting the old flag back.

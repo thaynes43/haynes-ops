@@ -28,6 +28,7 @@ OPERATOR = "system:serviceaccount:dev-env-system:dev-env-operator"
 KEEPER = "system:serviceaccount:dev-env-system:dev-env-keeper"
 WORKBENCH = "system:serviceaccount:dev-agents:dev-env-workbench"
 SESSION = "system:serviceaccount:dev-agents:dev-env-agent"
+DRAIN_GRANT = "system:serviceaccount:dev-agents:grant-drain-proof"
 TOOLS = "system:serviceaccount:dev-tools:synthetic"
 CALLER = "system:serviceaccount:upgrade-agent:synthetic"
 DEPLOYMENT_CONTROLLER = "system:serviceaccount:kube-system:deployment-controller"
@@ -201,6 +202,10 @@ def install_fixtures(api, args):
     ))
     for path in sorted(args.traefik_crds.glob("traefik.io_*.yaml")):
         api.install_crd(yaml.safe_load(path.read_text()))
+    for item in render("guard"):
+        plural = ("validatingadmissionpolicies" if item["kind"] == "ValidatingAdmissionPolicy"
+                  else "validatingadmissionpolicybindings")
+        api.expect(201, "POST", at(ADMISSION, plural), item)
     for namespace in (APP_NS, SYSTEM_NS, "network", "flux-system", "unrelated"):
         document = named(render("base"), "Namespace") if namespace == APP_NS else resource(
             "v1", "Namespace", namespace
@@ -241,7 +246,7 @@ def install_fixtures(api, args):
         result = api.expect(201, "POST", "/apis/authorization.k8s.io/v1/subjectaccessreviews", review)
         assert result["status"]["allowed"] == allowed, (actor, fields, result)
 
-    actors = (FLUX, OPERATOR, KEEPER, WORKBENCH, SESSION, TOOLS, CALLER,
+    actors = (FLUX, OPERATOR, KEEPER, WORKBENCH, SESSION, DRAIN_GRANT, TOOLS, CALLER,
               DEPLOYMENT_CONTROLLER, REPLICASET_CONTROLLER)
     binding = resource(
         "rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "disposable-proof-actors",
@@ -250,10 +255,6 @@ def install_fixtures(api, args):
                   for actor in actors],
     )
     api.expect(201, "POST", at(RBAC, "clusterrolebindings"), binding)
-    for item in render("guard"):
-        plural = ("validatingadmissionpolicies" if item["kind"] == "ValidatingAdmissionPolicy"
-                  else "validatingadmissionpolicybindings")
-        api.expect(201, "POST", at(ADMISSION, plural), item, FLUX)
     boundary = "dev-env-approvals-session-boundary"
     path = at(CORE, "configmaps", APP_NS)
     probe = resource("v1", "ConfigMap", "admission-ready", APP_NS)
@@ -289,6 +290,7 @@ def admission_cases(api):
     pod_name = f"{replica_name}-probe"
     pods = at(CORE, "pods", APP_NS)
     pod = resource("v1", "Pod", pod_name, APP_NS, spec=template["spec"])
+    pod["metadata"]["labels"] = template["metadata"]["labels"]
     pod["metadata"]["ownerReferences"] = [
         {"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": replica_name,
          "uid": "synthetic-replicaset", "controller": True}
@@ -333,7 +335,6 @@ def admission_cases(api):
         services = at(CORE, "services", APP_NS)
         api.expect(403, "GET", f"{services}/{APP}:8443/proxy/", actor=actor, policy=boundary)
 
-
     job_template = {"spec": {"template": {**template,
                                          "spec": {**template["spec"], "restartPolicy": "Never"}}}}
     for group, plural, kind in ((APPS, "daemonsets", "DaemonSet"),
@@ -355,9 +356,10 @@ def admission_cases(api):
         api.expect(403, "POST", at(group, plural, APP_NS),
                    resource(version, kind, "blocked", APP_NS, spec=spec), FLUX, workloads)
 
-    for namespace in ("network", "unrelated"):
-        api.expect(201, "POST", at(CORE, "serviceaccounts", namespace),
-                   resource("v1", "ServiceAccount", "default", namespace), FLUX)
+    eviction_cases(api, pod_name, named(app, "PodDisruptionBudget"))
+
+    api.expect(201, "POST", at(CORE, "serviceaccounts", "unrelated"),
+               resource("v1", "ServiceAccount", "default", "unrelated"), FLUX)
     other_pods = at(CORE, "pods", "unrelated")
     external = resource("v1", "Pod", "unrelated", "unrelated",
                         spec={"containers": [{"name": "probe", "image": "example.invalid/proof"}]})
@@ -431,49 +433,36 @@ def admission_cases(api):
     print(f"Admission: {api.count - initial_count} passed cases", flush=True)
 
 
+def eviction_cases(api, pod_name, budget):
+    pod_path = at(CORE, "pods", APP_NS, pod_name)
+    budgets = at("/apis/policy/v1", "poddisruptionbudgets", APP_NS)
+    created = api.expect(201, "POST", budgets, budget, FLUX)
+    budget_path = f"{budgets}/{APP}/status"
+    # The disposable API has no controller manager. Supply the observed
+    # statuses for a running pod and a budget with one allowed disruption.
+    api.expect(200, "PATCH", f"{pod_path}/status", {"status": {
+        "phase": "Running", "conditions": [{"type": "Ready", "status": "True"}],
+    }})
+    api.expect(200, "PATCH", budget_path, {"status": {
+        "observedGeneration": created["metadata"]["generation"], "disruptionsAllowed": 1,
+        "currentHealthy": 2, "desiredHealthy": 1, "expectedPods": 2,
+    }})
+    eviction = resource("policy/v1", "Eviction", pod_name, APP_NS)
+    path = f"{pod_path}/eviction?dryRun=All"
+    for actor in (SESSION, DRAIN_GRANT):
+        api.expect(201, "POST", path, eviction, actor)
+        api.expect(403, "DELETE", pod_path, actor=actor,
+                   policy="dev-env-approvals-session-boundary")
+
+    api.expect(200, "PATCH", budget_path, {"status": {
+        "disruptionsAllowed": 0, "currentHealthy": 1,
+    }})
+    for actor in (SESSION, DRAIN_GRANT):
+        api.expect(429, "POST", path, eviction, actor, "disruption budget")
+
+
 def network_cases(api):
     policy = "dev-env-approvals-network-boundary"
-    network_pods = at(CORE, "pods", "network")
-    networks = at(APPS, "deployments", "network")
-    pod_spec = {"containers": [{"name": "probe", "image": "example.invalid/proof"}]}
-    connects = (("exec", "?command=true&stdout=true"), ("attach", "?stdout=true"),
-                ("portforward", "?ports=8443"), ("proxy", ""))
-    for name in ("traefik-external", "cloudflare-tunnel", "cloudflare-tunnel-sigoalumni"):
-        labels = {"app.kubernetes.io/name": name}
-        secured_pod_spec = {**pod_spec, "serviceAccountName": name}
-        api.expect(201, "POST", at(CORE, "serviceaccounts", "network"),
-                   resource("v1", "ServiceAccount", name, "network"), FLUX)
-        deployment = resource("apps/v1", "Deployment", name, "network", spec={
-            "selector": {"matchLabels": labels}, "template": {
-                "metadata": {"labels": labels}, "spec": secured_pod_spec,
-            },
-        })
-        api.expect(201, "POST", networks, deployment, FLUX)
-        pod_name = f"{name}-abc-probe"
-        pod = resource("v1", "Pod", pod_name, "network", spec=secured_pod_spec)
-        api.expect(201, "POST", network_pods, pod, FLUX)
-        for actor in (WORKBENCH, SESSION):
-            for subresource, query in connects:
-                for method in ("GET", "POST"):
-                    api.expect(403, method, f"{network_pods}/{pod_name}/{subresource}{query}",
-                               actor=actor, policy=policy)
-            for address in (f"{pod_name}:8443", f"https:{pod_name}:https"):
-                api.expect(403, "GET", f"{network_pods}/{address}/proxy/",
-                           actor=actor, policy=policy)
-        api.expect(200, "PATCH", f"{networks}/{name}", {"spec": {"template": {"metadata": {
-            "annotations": {"kubectl.kubernetes.io/restartedAt": "2026-12-30T00:00:00Z"},
-        }}}}, WORKBENCH)
-        api.expect(200, "DELETE", f"{network_pods}/{pod_name}", actor=WORKBENCH)
-
-    for namespace, pod_name in (("network", "other"), ("unrelated", "traefik-external-probe")):
-        pods = at(CORE, "pods", namespace)
-        for actor in (WORKBENCH, SESSION):
-            api.expect(201, "POST", pods, resource("v1", "Pod", pod_name, namespace, spec=pod_spec),
-                       FLUX)
-            # A pod without a node reaches the ordinary connect handler and returns 400.
-            api.expect(400, "POST", f"{pods}/{pod_name}/exec?command=true&stdout=true", actor=actor)
-            api.expect(200, "DELETE", f"{pods}/{pod_name}", actor=actor)
-
     for item in render("route"):
         name = item["metadata"]["name"]
         plural = {"IngressRoute": "ingressroutes", "Middleware": "middlewares"}[item["kind"]]
