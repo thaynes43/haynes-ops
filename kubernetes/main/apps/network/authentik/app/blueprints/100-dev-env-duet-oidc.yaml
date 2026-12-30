@@ -16,9 +16,9 @@
 # REFRESH: Authentik does not run this policy again on a refresh, and does not check that
 # the account is still active. It does evaluate the scope mapping for every token. So the
 # mapping checks the account again and otherwise leaves out the MCP address, which the
-# server then refuses. An error in the mapping has the same effect. So does a sign-in code
-# (valid for one minute) that is redeemed after the account was disabled: Authentik still
-# answers with a token, without the MCP address.
+# server then refuses. An error in the mapping has the same effect.
+# DISABLED ACCOUNT: Authentik deletes its login sessions, open sign-in codes and refresh
+# tokens at that moment. An access token that is already out lasts at most 5 minutes.
 # The off switch is dev-env-system/duet/switch/enabled.txt.
 # Each refresh replaces the refresh token. A lost reply can therefore sign Duet out, and
 # Tom then connects again.
