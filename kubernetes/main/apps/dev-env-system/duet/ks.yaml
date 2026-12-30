@@ -1,0 +1,65 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+# Claude Duet's front door (dev-env DESIGN-081, OpenProject #1582). A second instance of
+# the front-door image with its own account, policy, and board user. Its public
+# route is ks-route.yaml.
+# Meatball's front door (../frontdoor) shares nothing with it but the image source.
+#
+# dependsOn is the frontdoor app's list without the certificate, for the same reasons (its
+# ks.yaml).
+#
+# Not a dependsOn: the operator image. An operator older than the one that knows caller
+# claude-duet refuses this pod's calls. Check the running image before this merges.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app dev-env-duet
+  namespace: dev-env-system
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  dependsOn:
+    - name: dev-env-crds
+    - name: dev-env-pki
+    - name: dev-env-rbac
+    - name: dev-env-network
+    - name: external-secrets-stores
+      namespace: external-secrets
+  path: ./kubernetes/main/apps/dev-env-system/duet/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: true
+  healthCheckExprs:
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      current: status.conditions.exists(e, e.type == 'Ready' && e.status == 'True')
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+# The off switch. No dependsOn, on purpose: Flux holds a Kustomization back while a
+# dependency is not Ready, and turning Duet off must never wait for anything.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app dev-env-duet-switch
+  namespace: dev-env-system
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  path: ./kubernetes/main/apps/dev-env-system/duet/switch
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: true
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
