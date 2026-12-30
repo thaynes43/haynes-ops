@@ -61,6 +61,7 @@ configMapGenerator:
       - blueprints/95-haynes-quest-oidc.yaml
       - blueprints/96-openproject-private.yaml
       - blueprints/97-dev-env-v2-portal-oidc.yaml
+      - blueprints/100-dev-env-duet-oidc.yaml
   - name: authentik-studio-blueprints
     options:
       disableNameSuffixHash: true
