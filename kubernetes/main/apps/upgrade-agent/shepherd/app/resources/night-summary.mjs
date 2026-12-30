@@ -211,10 +211,10 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     else if (r.verdict === 'failed' && (inWindow(r.verdict_at) || !r.final)) facts.failed.push({ ...base, attribution: r.attribution || null, why: clean((r.failing || []).map(f => `${f.fact} ${f.class}`).join(', '), R) });
     // OP1600: a later merge put another version in its place: said on its upgrade line, no failure
     else if (r.verdict === 'replaced' && inWindow(r.verdict_at)) (facts.replaced ??= []).push({ ...base, by: clean(uniq((r.replaced_by || []).map(x => x.to)).join(', '), 24), by_pr: r.replaced_by?.[0]?.pr ?? null });
-    else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
+    else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, ...(r.others_down && !r.needs_person && { others_down: r.others_down }), why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
     const finalPractice = r.practice === true && r.final === true;
     if (r.needs_person && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
-      facts.waits.needs_person.push({ ...base, nights: (r.nights || []).length, given_up: !!r.gave_up, why: clean(String(r.why || '').replace(/^NEEDS A PERSON: [^;]*; /, ''), R) });
+      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, why: clean(String(r.why || '').replace(/^NEEDS A PERSON: [^;]*; /, ''), R) });
     }
     if (String(r.pin?.state || '').startsWith('awaiting') && !r.final) facts.waits.awaiting_pin.push({ ...base, why: clean(String((r.facts || []).find(f => f.fact === 'pin')?.detail || r.pin.state).replace(/^awaiting the digest pin of [^:]+: /, ''), R) });
   }
@@ -328,6 +328,9 @@ const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NO
 // runbook ("What releases the lane") has the way out of each other state.
 const holdWords = state => (!state ? [] : state === 'escalated' ? ['lane held', 'resolve to done'] : [`${state.replaceAll('_', ' ')}, lane still held`, 'see runbook']);
 
+// OP1605: the update is not charged, because other apps failed at the same time. It may have broken them.
+const heldWords = x => (x.others_down ? [`held: ${x.others_down} other apps were down too`] : []);
+
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));
   const waiting = new Map();
@@ -351,7 +354,7 @@ function waitGroups(waits, records, cfg) {
   }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {
-    add(itemFor(x), 'action', Number.isInteger(x.nights) ? `open ${x.nights} nights` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
+    add(itemFor(x), 'action', ...heldWords(x), Number.isInteger(x.nights) ? `open ${x.nights} night${x.nights === 1 ? '' : 's'}` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
   }
   for (const x of waits.awaiting_pin ?? []) add(itemFor(x), null, 'pin pending');
   for (const x of waits.blocked ?? []) addPrWait(x, false);
@@ -453,6 +456,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? [x.not_proved ? 'recovery not confirmed' : 'not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
   }));
+  group('CHECKING:', checksKnown ? facts.checking.filter(x => x.others_down).map(x => `- ${prName(x, cfg)}: ${heldWords(x)}`) : []);
   group('PR CHECKS:', waits.ci);
   group('HELD:', waits.held);
   group('WAITING:', waits.waiting);

@@ -978,25 +978,33 @@ export async function outsideDown(sc, ctx, at) {
   const [t, apps] = [...down].sort((a, b) => b[1].size - a[1].size)[0] || [];
   return apps?.size >= min ? { at: iso(t * 1e3), apps: [...apps].sort() } : null;
 }
+// The facts that a single read fails. Outside the pilot they too count on the second read: in the
+// first minute of an outage no other app is down yet. pods and stable share one memory, because a
+// crashing container fails now the one, now the other. Not churn: it has seen three replacements.
+const ONE_READ = { pods: 'pods', stable: 'pods', alerts: 'alerts', exercised: 'exercised' };
 // A failure is charged to the update only when some of its evidence arose while nothing shared was
 // down: now, or `at` for what outlives an outage (a finished Job, an alert, a HelmRelease that gave
-// up). Else it is held: waiting, and the soak starts again. For an update of a shared part (Traefik,
-// the CNI, a database) failing apps are no excuse but a question: cannot tell, never verified, and
-// the next morning message asks a person. The pilot never comes here.
+// up; the next morning message asks a person about these). Else it is held: waiting, and the soak
+// starts again. For an update of a shared part (Traefik, the CNI, a database) failing apps are no
+// excuse but a question: cannot tell until they answer again, and the next morning message asks a
+// person. The pilot never comes here.
 async function holdShared(rec, sharedPart, sc, ctx) {
-  const fails = rec.facts.filter(f => f.result === 'fail');
+  const fails = rec.facts.filter(f => f.result === 'fail'), prior = ctx.prior || {}, seen = ctx.now - Date.parse(prior.verdict_at) <= CHECK_READ_GAP_MS ? prior.mem?.failing : {};
   const said = o => (o.why ? `cannot tell whether something shared broke (${o.why})` : `${o.apps.length} apps outside this update failed together at ${o.at} (${o.apps.slice(0, 6).join(', ')}${o.apps.length > 6 ? ', ...' : ''}): something shared, or this update, broke them`);
   const gaveUp = fails.find(f => f.fact === 'helmreleases')?.at; // the Kustomization that waits for it fails with it
   for (const f of fails) {
+    const once = f.class !== 'churn' && !(f.fact === 'pods' && f.class === 'not-ready') && ONE_READ[f.fact];
+    const read = once ? twice(`once:${once}`, f.detail, f.class, seen, rec.mem.failing, ctx.now, ctx.cfg.min_stable_seconds * 1e3) : { r: 'fail', class: f.class, d: f.detail };
     const when = f.at || (f.fact === 'applied' && gaveUp) || [null], found = [];
     for (const t of when) found.push(await outsideDown(sc, ctx, t ? Date.parse(t) : ctx.now));
-    if (found.includes(null)) continue;
+    if (found.includes(null)) { Object.assign(f, { result: read.r, class: read.class, detail: read.d.slice(0, 900) }); continue; }
     Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
-    if (sharedPart || gaveUp) rec.ask_now = true;
+    if (found[0].apps) rec.others_down = found[0].apps.length;
+    if (sharedPart || when.some(Boolean)) rec.ask_now = true;
     if (when.includes(null)) rec.baseline = null;
   }
   const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now) : null;
-  if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.ask_now = !!o.apps; }
+  if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.others_down = o.apps?.length; rec.ask_now = !!o.apps; }
 }
 
 // Two ticks at least min_stable_seconds apart, on the tick's own clock (M2). prior (the record):
@@ -1400,7 +1408,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     rec.baseline = s.baseline;
     rec.mem.stable = s.mem;
   } else {
-    if (pilot) rec.baseline = base;
+    if (pilot || rec.facts.find(f => f.fact === 'pods')?.result === 'fail') rec.baseline = base; // a first read of a crash loop keeps the restart counts
     rec.facts.push(after('stable', 'read once the image, the rollout and the pods pass'));
   }
   return done();
@@ -1480,7 +1488,7 @@ function finish(rec, cand, ctx) {
   const night = nightOf(ctx.now, ctx.rules?.night?.timezone);
   const nights = ctx.cfg?.needs_person_after_nights || 2, minTicks = ctx.cfg?.needs_person_min_ticks || 8;
   rec.nights = rec.final ? (prior.nights || []) : uniq([...(prior.nights || []), night]).slice(-(nights + 1));
-  rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && rec.ask_now === true)); // OP1605: a shared part
+  rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && !cand.recovery && rec.ask_now === true)); // OP1605; for a recovery it would end the watch
   if (rec.needs_person) rec.why = `NEEDS A PERSON: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
@@ -1595,12 +1603,15 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const rt = alerts ? await gj(`${prom}/api/v1/status/runtimeinfo`) : null;
     const promStart = Number.isFinite(Date.parse(rt?.data?.startTime || '')) ? rt.data.startTime : null;
     const gatusCache = new Map();
-    const gatus = async (at, range = cfg.gatus_sample_max_age_seconds) => {
-      const key = `${at}/${range}`;
+    let gatusDown = false; // OP1605: after one unreadable answer the tick asks no more about other apps
+    const gatus = async (at, others = null) => {
+      const range = others ?? cfg.gatus_sample_max_age_seconds, key = `${at}/${range}`;
       if (!gatusCache.has(key)) {
         if (left() <= 0) { budgetHit = true; return null; }
+        if (others && gatusDown) return null;
         gatusCache.set(key, Promise.resolve(gj(gatusQuery(prom, at, range))).catch(() => null));
       }
+      gatusDown ||= await gatusCache.get(key) === null;
       return gatusCache.get(key);
     };
     const chartSource = h => {
@@ -1714,7 +1725,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
     if (!over()) break;
     const r = mem.items[id];
     mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
-      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
+      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
     counts.compacted++; text = JSON.stringify(mem);
   }
   for (const id of byAge(Object.keys(mem.done))) { if (!over()) break; delete mem.done[id]; counts.done_trimmed++; text = JSON.stringify(mem); }

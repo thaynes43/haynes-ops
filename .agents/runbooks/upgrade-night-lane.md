@@ -1891,20 +1891,21 @@ container is named.
 
 Each fact has its own result: `pass`, `fail`, `waiting`, `unreadable` or `not-applicable`.
 "Two reads" means the same condition on two reads at least `min_stable_seconds` (600) apart
-on the tick's own clock; on the first read the fact waits and says since when.
+on the tick's own clock; on the first read the fact waits and says since when. The pilot is
+stricter: where the table says "two reads (pilot: one)", one read fails it.
 
 | Fact | What is read | Fails when | Unreadable when |
 |---|---|---|---|
 | `source` | GitRepository `flux-system/haynes-ops` `status.artifact.revision` contains the merge commit (position on main from the tick's one commit-range read, else a GitHub compare) | (waits) | the revision or the compare cannot be read |
 | `applied` | the target's own Kustomizations (`settleScope`: those whose `spec.path` is the target or below) have a `lastAppliedRevision` that contains the merge and are settled; the `dependsOn` chain and the Kustomizations that apply the target are settled (`fluxStates`, story 551) | on two reads: `not-applied` (attempted the merge and failing; not when that failure is proved older than the merge, [below](#not-charged-to-an-update-op1600)), `not-ready` (applied it and failing) | no Kustomization applies the target; one is suspended; it waits on a failing dependency; a chain Kustomization or an applier is failing (not charged to the update) |
 | `helmreleases` | the HelmReleases in those inventories (and with their Flux labels) are settled and their last release is `deployed` | `not-applied`: failing, or its last release failed, on two reads | a HelmRelease is missing or suspended |
-| `pods` | in pods made at or after the merge, the update's containers (init containers included) | `crash-loop`; `image-pull`; `not-ready`: CreateContainerConfigError, CreateContainerError or RunContainerError on two reads | pods unreadable; the same in another container; a Pending pod (with the scheduler's reason) |
-| `alerts` | Prometheus `/api/v1/alerts`, critical and firing, traced by R5's `alertSubject`; new means `activeAt` at or after the merge; Prometheus's start from `/api/v1/status/runtimeinfo` | `critical-alert`: a new alert whose subject belongs to the target or its chain | Prometheus or its start unreadable; a new alert within `prometheus_restart_slack_seconds` (300) of a Prometheus restart after the merge (a rule with no `for:` restarts its clock); a new alert in a target namespace that cannot be traced, or names no workload; for a cluster-wide target, a new alert with no namespace |
+| `pods` | in pods made at or after the merge, the update's containers (init containers included) | on two reads (pilot: one): `crash-loop`; `image-pull`. On two reads, the pilot too: `not-ready`: CreateContainerConfigError, CreateContainerError or RunContainerError | pods unreadable; the same in another container; a Pending pod (with the scheduler's reason) |
+| `alerts` | Prometheus `/api/v1/alerts`, critical and firing, traced by R5's `alertSubject`; new means `activeAt` at or after the merge; Prometheus's start from `/api/v1/status/runtimeinfo` | `critical-alert`, on two reads (pilot: one): a new alert whose subject belongs to the target (pilot: or its chain) | Prometheus or its start unreadable; a new alert within `prometheus_restart_slack_seconds` (300) of a Prometheus restart after the merge (a rule with no `for:` restarts its clock); a new alert in a target namespace that cannot be traced, or names no workload; for a cluster-wide target, a new alert with no namespace |
 | `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart; else the HelmReleases of its GitHub runner sets ([below](#not-charged-to-an-update-op1600)) | `wrong-image`: another version with nothing rolling; a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; none of them when a later merge on main is proved to have put that version there (then `not-applicable`, below); `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
-| `exercised` | a CronJob whose template names the update: the newest finished Job from the new template made since the merge (a newer one still running does not hide it) | `job-failed`: that Job failed, the last finished old-template Job did not fail too, and the last kept run created before the merge is from the old template, completed by the merge, matches `status.lastSuccessfulTime`, and has no later scheduled run before the merge (schedule and time zone read with `nextCron`); `lastScheduleTime` must not name a later pre-merge run | Jobs unreadable; the CronJob suspended; the last old-template Job failed too; the last pre-merge run is missing, unfinished at the merge, or lacks the timestamp and schedule evidence. The detail names the last kept success and its completion time, plus `lastSuccessfulTime` (or their absence). None yet waits for the first run, with its schedule, last run and next run |
+| `exercised` | a CronJob whose template names the update: the newest finished Job from the new template made since the merge (a newer one still running does not hide it) | `job-failed`, on two reads (pilot: one): that Job failed, the last finished old-template Job did not fail too, and the last kept run created before the merge is from the old template, completed by the merge, matches `status.lastSuccessfulTime`, and has no later scheduled run before the merge (schedule and time zone read with `nextCron`); `lastScheduleTime` must not name a later pre-merge run | Jobs unreadable; the CronJob suspended; the last old-template Job failed too; the last pre-merge run is missing, unfinished at the merge, or lacks the timestamp and schedule evidence. The detail names the last kept success and its completion time, plus `lastSuccessfulTime` (or their absence). None yet waits for the first run, with its schedule, last run and next run |
 | `rollout` | each inventoried Deployment, StatefulSet and DaemonSet: controller generation observed; desired replicas updated and Ready (available too for Deployments and DaemonSets; StatefulSet revisions match); that many pods by owner, of one template, none terminating, all Ready. Zero desired replicas are distinguishable from replicas not yet created | (waits for incomplete generation/counts or pods) | the controller list, controller object, generation, desired count or pods cannot be read |
 | `app-check` | every matching Gatus series for each endpoint, mapped by the target's inventoried `<APP>-gatus-ep` ConfigMap (and `night.verify.gatus_endpoints`, OP1601) and exact live `group`, `name`, `key` labels; raw `gatus_results_endpoint_success` samples from Prometheus after observed rollout completion | `not-ready`: a series that fails after rollout on two reads, while every sample of that same series in the window before the update passed, with every series readable (the pilot: one read, against the last sample before the merge); the existing other-change rule still governs own-regression and the revert decision | unreadable or partly unparseable inventory, failed read, missing or duplicate series identity, no sample newer than observed rollout completion, stale sample, a series that existed before the update and is gone, a failure of a check that also failed before the update, or a check that proves nothing (`other`, below) failing or missing; only a completely parsed inventory with no `-gatus-ep` ConfigMap, or whose only endpoints are switched off or prove nothing, is `not-applicable` |
-| `stable` | two reads (below) | `restart-growth` or `not-ready` of an update's container on a node that did not reboot; `churn` | pods or nodes unreadable; the same in another container; a pod on a node that is not Ready |
+| `stable` | two reads (below) | on two failing reads (pilot: one): `restart-growth` or `not-ready` of an update's container on a node that did not reboot. At once: `churn` | pods or nodes unreadable; the same in another container; a pod on a node that is not Ready |
 | `pin` | own images only (below) | never: before the pin has merged nothing of the update runs, so the item stays awaiting | when a pin candidate was made cannot be read |
 
 `workloads` appears as an extra unreadable fact when an inventory cannot be read. Facts
@@ -2053,16 +2054,28 @@ the 5 minutes after it.
 
 | Case | Result |
 | --- | --- |
-| Fewer than 3 other apps failed together | judged as always: `failed` |
+| Fewer than 3 other apps failed together | judged by the table above: `failed` |
 | 3 or more, and the update is an ordinary app | the fact is `waiting`, “not charged: N apps outside this update failed together at … (…)”. The verdict is `not-yet`, and the soak starts again |
 | The app is still broken more than 45 minutes after the last such sample | `failed` |
-| A HelmRelease gave up during the outage | held for good, because it does not try again by itself: the next morning message asks a person |
-| The update is of a shared part (`cluster_wide_targets`, or a file under `shared_parts`: Traefik, cloudflared, the databases) | `cannot-tell`, also when its own facts pass: never verified, no automatic revert, and the next morning message asks a person |
+| A HelmRelease gave up, a Job failed or a critical alert began during the outage | held for as long as it lasts, because it may not go away by itself: the next morning message asks a person |
+| The update is of a shared part (`cluster_wide_targets`, or a file under `shared_parts`: Traefik, cloudflared, the databases) | `cannot-tell`, also when its own facts pass: no automatic revert, and the next morning message asks a person. Once the others have answered for 45 minutes it is judged as always, and can be `verified` |
 | Prometheus gave no answer, or no samples for more than 5 minutes, and a fact failed or the part is shared | `cannot-tell` |
 | A critical alert of a part the app only depends on | `cannot-tell`, always |
 
-The tick's line then says “not charged, something shared may be down: #N”. Fewer than 3 apps down
-(one database of one app, a registry) is not seen as shared. The pilot does not use this rule.
+In the first minute of an outage the others have not failed yet: on 2026-12-25 a tick at 14:27:45
+would have been 6 seconds too early. So a crash loop, a pull failure, a restart, a pod that is not
+Ready, a critical alert and a failed Job also count only on the second read, by the rule of the
+app check: at least 10 minutes after the first, in the same night. `pods` and `stable` share the
+first read, because a crashing container shows now in one, now in the other. The revert of a real
+crash loop comes one tick later. `churn` needs no second read: it has already seen three replacements.
+
+A recovery (after a revert) is held by the same rule but never asks a person early: that would
+end it as `recovery-failed`. If Prometheus does not answer once, that tick asks no more about
+other apps.
+
+The tick's line then says “not charged, something shared may be down: #N”, and the morning message
+names the update (`CHECKING`, or `NEED YOU`). Fewer than 3 apps down (one database of one app, a
+registry) is not seen as shared. The pilot does not use this rule.
 Design and numbers: [handoff of 2026-12-30](../handoffs/2026-12-30-night-lane-shared-outage-design.md).
 
 **Stability: two reads at least 600 seconds apart.** On the first tick on which the image,
@@ -2640,8 +2653,10 @@ carry. The `short_name` fact shortens the package path before capping it.
    follows unless it merged (OP556). The reason is the last one from a run in the pilot's time
    (01:30 to 03:45). Later runs do not replace it, although their `summary.why_none` reads
    "outside the merge window". `data.morning` keeps it in `facts.pilot_night`.
-3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `PR CHECKS`, `HELD` and
-   `WAITING` in that order. Verifier escalations and history review count under `NEED YOU`.
+3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `CHECKING`, `PR CHECKS`, `HELD` and
+   `WAITING` in that order. `CHECKING` names only the updates that are not charged because other
+   apps were down too (OP1605): the update may have broken them. The others that are still being
+   checked are only counted, on line 1. Verifier escalations and history review count under `NEED YOU`.
    A final practice escalation counts only in the summary window that contains its
    final verdict time (`verdict_at`). Records without that timestamp stay visible.
    A failed merge of the lane that it gave up on, or has not taken back when the last run
@@ -2678,6 +2693,7 @@ item are separated by commas or semicolons. No raw explanations or bracketed des
 | Standing or current-head review hold | `standing hold`, `held by review` |
 | Owner decisions | `major`, `v1 restart window`, `prerelease`, `owner decision` |
 | A merge of the lane that a person must settle | `lane held`, `resolve to done`, `closed, lane still held`, `see runbook`, `not settled` |
+| An update not charged because other apps failed too (OP1605; the one longer phrase) | `held: N other apps were down too` |
 | Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned`, `pin pending` |
 | History review, unknown blocked class | `needs review`, `blocked` |
 | Failed verification categories | `job failed`, `pods crashing`, `rollout failed`, `critical alert`, `wrong image`, `pods replaced`, `restarts growing`, `not ready`, `image pull failed`, `pin timed out` |
@@ -3199,7 +3215,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them, its own regression, a shared part's update
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)

@@ -63,6 +63,15 @@ section('1. quiet night and modes');
   const pending = compose({ verify: { a: vrec(1, 'p', { verdict: 'not-yet', final: false, waiting_for: ['stable'] }) } });
   ok(first(pending).endsWith(', 1 still being checked'), 'nonzero checking count appears on line 1');
   ok(pending.morning.facts.checking[0].why === 'stable', 'checking detail survives in facts');
+  // OP1605: held because other apps were down too: named, once, and cut like every other row
+  const heldRec = (pr, extra = {}) => vrec(pr, 'registry/app-' + pr, { verdict: 'not-yet', final: false, others_down: 4, nights: ['2026-11-13'], ...extra });
+  const heldText = compose({ verify: { a: heldRec(1), b: vrec(2, 'p', { verdict: 'not-yet', final: false }) } }).morning.text;
+  ok(heldText.endsWith(', 2 still being checked\nCHECKING:\n- #1 app-1: held: 4 other apps were down too'), 'an update that is held while other apps are down is named, one that only waits is not', heldText);
+  const askText = compose({ verify: { a: heldRec(1, { needs_person: true, verdict: 'cannot-tell' }) } }).morning.text;
+  ok(lines(askText).slice(1).join() === 'NEED YOU:,- #1 app-1: held: 4 other apps were down too; open 1 night', 'one that asks a person stands only under NEED YOU', askText);
+  const many = compose({ verify: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`h${i}`, heldRec(100 + i)])) }).morning;
+  ok(bytes(many.text) <= 1000 && many.lines_cut > 0 && /\+\d+ more$/.test(many.text), 'forty held updates stay within the limit');
+  ok(!compose({ verify: null }).morning.text.includes('CHECKING'), 'unreadable checks name nothing');
 }
 
 section('1a. work orders holding Lane A during the merge window');
