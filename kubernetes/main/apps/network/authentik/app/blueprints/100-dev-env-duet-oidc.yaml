@@ -3,7 +3,7 @@
 #
 # WHO GETS IN: one Authentik account, Tom's. The policy below matches the SHA-256 of that
 # account's immutable ID, so no name is in git and a rename or a re-pointed email changes
-# nothing.
+# nothing. An administrator who impersonates that account is refused too.
 #
 # PKCE: Authentik accepts a sign-in with no challenge, and accepts "plain". The same policy
 # refuses both. The authorize view puts the challenge in the policy's context
@@ -16,7 +16,9 @@
 # REFRESH: Authentik does not run this policy again on a refresh, and does not check that
 # the account is still active. It does evaluate the scope mapping for every token. So the
 # mapping checks the account again and otherwise leaves out the MCP address, which the
-# server then refuses. An error in the mapping has the same effect.
+# server then refuses. An error in the mapping has the same effect. So does a sign-in code
+# (valid for one minute) that is redeemed after the account was disabled: Authentik still
+# answers with a token, without the MCP address.
 # The off switch is dev-env-system/duet/switch/enabled.txt.
 # Each refresh replaces the refresh token. A lost reply can therefore sign Duet out, and
 # Tom then connects again.
@@ -40,6 +42,10 @@ entries:
       execution_logging: false
       expression: |
         from hashlib import sha256
+        from authentik.core.middleware import (
+            SESSION_KEY_IMPERSONATE_ORIGINAL_USER,
+            SESSION_KEY_IMPERSONATE_USER,
+        )
 
         OWNER_SHA256 = "1e1d2e9d3d6f7d59251827a98250802dea327c408c4bae5ae6c3f75aaf0a661d"
         owner = (
@@ -50,7 +56,14 @@ entries:
             bool(request.context.get("oauth_code_challenge"))
             and request.context.get("oauth_code_challenge_method") == "S256"
         )
-        return owner and s256
+        # While an administrator impersonates Tom, request.user is Tom. Only his own login
+        # counts. No session, or a name that a later version drops, refuses as well.
+        session = request.http_request.session
+        own_login = (
+            SESSION_KEY_IMPERSONATE_USER not in session
+            and SESSION_KEY_IMPERSONATE_ORIGINAL_USER not in session
+        )
+        return owner and own_login and s256
   - model: authentik_providers_oauth2.scopemapping
     id: duet-scope
     state: present
