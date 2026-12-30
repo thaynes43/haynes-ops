@@ -68,7 +68,9 @@ spec:
       reason: Forbidden
     - expression: >-
         request.operation != 'UPDATE' || !variables.keeper ||
-        variables.slots.all(slot, slot in variables.priorSlots && variables.slots[slot] == variables.priorSlots[slot])
+        (size(variables.slots) <= 3 && variables.slots.all(slot,
+          size(variables.slots[slot]) <= 8192 && slot in variables.priorSlots &&
+          variables.slots[slot] == variables.priorSlots[slot]))
       message: the keeper may only remove existing slots
       reason: Forbidden
 ---
