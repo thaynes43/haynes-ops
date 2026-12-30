@@ -169,8 +169,10 @@ spec:
           limits:
             memory: 64Mi
     extraEnvVars:
+      # Not DEBUG: since 0.14 that writes every database query with its values into the
+      # log (chats, settings), about 1,300 lines a minute without any user (OP1577).
       GLOBAL_LOG_LEVEL:
-        value: "DEBUG"
+        value: "INFO"
       # The URL list lives in `openaiBaseApiUrls` above, not here — see the note
       # there. This is the matching key list, assembled in app/externalsecret.yaml.
       OPENAI_API_KEYS:
