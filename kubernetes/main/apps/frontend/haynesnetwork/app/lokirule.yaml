@@ -217,14 +217,14 @@ groups:
       # firing runs into one. Keep the texts this short, so that two runs fit.
       - alert: EpisodeFixNeedsPerson
         # `overdue`: still open an hour after its 24 hours. `needs_staff`: it stopped
-        # half way. `old_file`: ended, and nobody knows where the old file is.
+        # half way. `old_file`: ended, and nobody knows where one of its files is.
         expr: |
           sum by (runId, show, episode, why) (count_over_time({app="haynesnetwork", container="main"} |= "[episode-fix] needs_person" | json | why !~ "(mark_left|held)(,(mark_left|held))*" [1h])) > 0
         for: 0m
         annotations:
           summary: >-
             A one-press Fix needs a person:
-            {{ if match "old_file" $labels.why }}the old file may be lost{{ else if match "needs_staff" $labels.why }}it stopped half way{{ else }}it is stuck{{ end }}.
+            {{ if match "old_file" $labels.why }}a file of this run may be lost{{ else if match "needs_staff" $labels.why }}it stopped half way{{ else }}it is stuck{{ end }}.
             Delete nothing. Run fix-show first, then OPS-020 section 9.
           runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
         labels:
