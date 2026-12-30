@@ -7,6 +7,7 @@ from datetime import timedelta
 from io import StringIO
 import logging
 import logging.config
+import subprocess
 import sys
 from uuid import UUID
 
@@ -214,12 +215,12 @@ def main():
         from django.db import connection
 
         from authentik.lib.logging import get_logger_config, structlog_configure
-        from lifecycle.migrate import run_migrations
 
         structlog_configure()
         # The image's own start-up step. Django's migrations alone miss the system tables
         # that Authentik's settings read.
-        run_migrations()
+        migrated = subprocess.run([sys.executable, "-m", "lifecycle.migrate"], cwd="/", check=False)
+        require(migrated.returncode == 0, "database preparation")
         django.setup()
         logging.config.dictConfig(get_logger_config())
 
