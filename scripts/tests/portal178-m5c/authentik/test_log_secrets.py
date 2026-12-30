@@ -211,14 +211,16 @@ def main():
     try:
         sys.path.insert(0, "/")
         import django
-        from django.core.management import call_command
         from django.db import connection
 
         from authentik.lib.logging import get_logger_config, structlog_configure
+        from lifecycle.migrate import run_migrations
 
         structlog_configure()
+        # The image's own start-up step. Django's migrations alone miss the system tables
+        # that Authentik's settings read.
+        run_migrations()
         django.setup()
-        call_command("migrate_schemas", verbosity=0, interactive=False)
         logging.config.dictConfig(get_logger_config())
 
         phase = "role-settings"
