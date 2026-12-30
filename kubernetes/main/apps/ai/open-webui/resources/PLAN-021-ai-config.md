@@ -13,6 +13,31 @@
 > All admin-API calls need `OPENWEBUI_API_KEY` (1Password `openwebui` → cluster secret
 > `openwebui-secret`) and a browser-like `User-Agent` header (Cloudflare blocks `python-urllib`).
 
+## Upgrades and the way back (OP1577)
+
+**A git revert alone is not a way back.** At its first start a new version changes the database in
+`/app/backend/data/webui.db`, and the old version cannot use the result. So:
+
+1. **Before the upgrade**, check that VolSync has a fresh backup. It runs every day at 05:00 UTC:
+   `kubectl get replicationsource open-webui-aws -n ai`
+2. **To go back**, first stop the pod, then restore the `open-webui` volume, then revert the chart.
+   Follow `.agents/runbooks/volsync-restore.md` with `NS=ai`, `APP=open-webui`. The workload is a
+   StatefulSet, not a Deployment. Set `restoreAsOf` to a time before the upgrade.
+   **`enableFileDeletion: true` is required:** the new version leaves `webui.db-wal` and
+   `webui.db-shm` next to the database, and an old database with those files can be damaged.
+3. Everything that people did after the backup is lost.
+
+Open WebUI 0.14 also changed how settings work:
+
+- **The first start copies every default into the database.** After that the database wins, so a later
+  change of an env var in `helmrelease.yaml` does nothing for most settings. Use the Admin Panel. The
+  `OAUTH_*` settings are an exception: they are still read from the env at every start.
+- **Images are now "connections"** (Admin Panel -> Settings -> Images). The first start of 0.14 built
+  one ComfyUI connection from the stored settings. The routes A, B and C in section (f) describe the
+  0.7.2 screens, API fields and `config` row; the workflow and mapping rules there still hold.
+- **Group sync now includes admins.** In 0.7.2 an admin kept the groups that were set by hand. Now
+  every sign-in sets an admin's groups from Authentik too. Admins see every model either way.
+
 ## (b) Ollama model starter set — mount `misc/ollama/models` on gasha01
 
 The mount was **already populated** (~291 GB of models, contrary to the PLAN-021 recon note that said
@@ -111,6 +136,9 @@ OAuth provider + a `family` Authentik group) — **out of scope for this wave** 
 present OWUI sets groups to empty on login and would **wipe** the manual `family` memberships.
 
 ## (f) ComfyUI image generation — all users
+
+> Written for Open WebUI 0.7.2. Since 0.14 the same settings live in one image connection: see
+> "Upgrades and the way back" above.
 
 Owner ruling: **image generation available to all users incl. Default** (no gating). Default user
 permission `features.image_generation` is `true` and nothing overrides it in the DB (`user.permissions`
