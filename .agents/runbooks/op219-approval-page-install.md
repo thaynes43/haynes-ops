@@ -499,6 +499,19 @@ Tom approves each zone change and whether to trust Cloudflare with the approval 
 | Headers, visitor IP, Cloudflare Access and security rules | Preserve the real client address and app security and cookie headers. Confirm two test visitors have independent budgets and malformed or missing addresses fail closed. Review all same-zone Workers and request transformations. Keep the public hostname free from an unintended shared login or redirect. |
 | Logs and diagnostics | Route and gate access logs and tracing are disabled for the callback-bearing entry point. Review Cloudflare Logpush, request capture and support features for query retention. Report statuses and test IDs privately. Never save callback URLs with authentic codes or state. |
 
+In the approved zone, set the raw-path custom rule to **Block** with the following expression. It reads the path field, so a valid percent-encoded query remains available to the app. The separate whole-host cache bypass matches `http.host eq "approve.haynesnetwork.com"`. Check both in Trace before opening the route. [Cloudflare expression functions](https://developers.cloudflare.com/ruleset-engine/rules-language/functions/)
+
+```text
+http.host eq "approve.haynesnetwork.com" and (
+  raw.http.request.uri.path contains "%" or
+  raw.http.request.uri.path contains "//" or
+  raw.http.request.uri.path contains "/./" or
+  raw.http.request.uri.path contains "/../" or
+  ends_with(raw.http.request.uri.path, "/.") or
+  ends_with(raw.http.request.uri.path, "/..")
+)
+```
+
 ## Shutoff
 
 Keep an approved rollback commit ready. In one GitOps revert remove the public IngressRoute and exact tunnel host rule, restore the old Ask-link settings if they changed, disable both phone-notice flags and the paired operator approval flags, reapply the Authentik deny-all binding and set the dedicated database runtime role to NOLOGIN in its managed spec. Prune the app Deployment and gate if taking the feature fully out of service. Preserve the namespace, claim, database and ledger. Flux applies the changes asynchronously. The first check is that the route has disappeared from Traefik and an outside request cannot reach the app. Then confirm both rollouts, no new phone notices, revoked Authentik grants and the original portal working. Read the previous Helm revisions before removing listener configuration. DNS caches can outlast the route. Suspending a Flux Kustomization alone leaves the running resources in place.
