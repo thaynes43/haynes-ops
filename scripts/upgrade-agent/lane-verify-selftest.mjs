@@ -34,7 +34,10 @@
 //      exist only while a job runs are not charged to an update; each has its counter-tests;
 //  13. story 1601: the Gatus names an app declares (night.verify.gatus_endpoints), replayed on
 //      every definition and series of 2026-12-30 (fixtures/gatus-20261230.json); checks that
-//      prove nothing, a series that vanished, a failure read twice.
+//      prove nothing, a series that vanished, a failure read twice;
+//  14. story 1605: something shared broke (fixtures/gatus-outages.json, two real outages): an
+//      unrelated app is held and judged after it, its own regression still fails, and an update
+//      of a shared part is never excused.
 //
 // Usage: node scripts/upgrade-agent/lane-verify-selftest.mjs
 // Requires: node 24. No network, no cluster access.
@@ -131,6 +134,7 @@ const gjOf = w => async url => {
     if (w.gatusRequests) w.gatusRequests.push({ at, query: u.searchParams.get('query') });
     if (w.gatusUnreadable || (w.gatusBeforeUnreadable && at < T1)) return null;
     if (w.gatusAnswer) return w.gatusAnswer;
+    if (w.gatusAt) return w.gatusAt(at, Number(/\[(\d+)s\]/.exec(u.searchParams.get('query'))[1]));
     const before = at < T1;
     const hit = (x, name) => (Array.isArray(x) ? x.includes(name) : x); // a list: only these endpoints
     const names = w.gatusNames || [...new Set(w.ks.items.flatMap(k => V.inventoryOf(k) || []).filter(e => e.kind === 'ConfigMap' && e.name.endsWith('-gatus-ep')).map(e => e.name.slice(0, -'-gatus-ep'.length)))];
@@ -162,6 +166,17 @@ const planWith = (doc, verifyEvents, at) => H.planHistory({ doc: { ...doc, meta:
   scan: { ok: true, list: [], reverts: [], github_count: 0, window: { since: at, until: at }, query: 'q', repo: REPO }, backfilling: false, renovateAuthors: rules.renovate_pr_authors, verifyEvents });
 const stateOf = (doc, id) => H.replay(doc).items.get(id)?.item.state ?? null;
 const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn(w, ns, prefix)) p.spec.nodeName = node; };
+
+// story 1605: Kustomizations of fixtures/gatus-20261230.json with the Gatus checks they declare
+const checked = ids => ids.map(id => { const [namespace, name] = id.split('/');
+  return { metadata: { namespace, name }, spec: { path: `./outside/${id}` }, status: { conditions: [{ type: 'Ready', status: 'True' }], inventory: { entries: fg.definitions.filter(d => d.ks === id).map(d => ({ id: `${d.configmap.replace('/', '_')}__ConfigMap` })) } } }; });
+const checkedIds = [...new Set(fg.definitions.map(d => d.ks))];
+// ... and the samples of every series in (to - seconds, to], one a minute at phase, value(key, name, time) -> '0', '1' or null (no sample)
+const minutes = (to, seconds, phase, value) => ({ status: 'success', data: { resultType: 'matrix', result: fg.series.map(([group, name]) => {
+  const key = `${group}_${name}`, values = [];
+  for (let t = phase + Math.ceil((to - seconds * 1e3 + 1 - phase) / 60e3) * 60e3; t <= to; t += 60e3) { const v = value(key, name, t); if (v) values.push([t / 1e3, v]); }
+  return { metric: { group, name, key }, values };
+}) } });
 
 // story 1600: commits on main after the update, which Flux fetched and applied
 const later = (w, ...commits) => {
@@ -331,6 +346,11 @@ const withOlder = (w, dir, edit = () => {}) => {
   const down = await tick(failed, { ...options, now: T2, prev: first.memory });
   ok(down.events.some(e => e.type === 'verification-failed') && down.rec(pr)?.attribution === 'own-regression',
     'a fresh failed pilot check after a passing baseline produces the existing durable rollback debt', down.rec(pr)?.why);
+  // OP1605: the installed pilot rule stays as it is: beside a shared outage it still fails on one read, and asks nothing more
+  const outage = structuredClone(failed); outage.ks.items.push(...checked(checkedIds.filter(id => !ksOf(outage, id)))); outage.gatusRequests = [];
+  const same = await tick(outage, { ...options, now: T2, prev: first.memory });
+  ok(JSON.stringify([same.rec(pr), same.events.map(e => [e.type, e.class])]) === JSON.stringify([down.rec(pr), down.events.map(e => [e.type, e.class])]) && outage.gatusRequests.length === 2,
+    '1605: the pilot answers the same with every other app down', same.rec(pr)?.why);
   // OP1601: the pilot does not read the map: neither other names nor "off" loosens or moves its one check
   for (const [what, entry] of [['other names', { names: ['seerr', 'seerr-extra'] }], ['its check switched off', { names: ['seerr'], off: ['seerr'] }], ['an invalid map', 'no object']]) {
     const mapped = { ...options, cfg: { ...cfg, gatus_endpoints: { 'media/seerr-gatus-ep': entry } } };
@@ -607,8 +627,7 @@ const real = await twice(world());
   for (const n of [4869, 4870]) ok(broken.rec(n).verdict === 'cannot-tell' && /gatus_endpoints in upgrade-rules\.json is invalid: media\/seerr-gatus-ep has no list/.test(factOf(broken.rec(n), 'app-check').detail), `1601: an invalid map is cannot tell, never "no check" (#${n})`, broken.rec(n).why);
 
   // the replay of 2026-12-30: every definition and series, with git's map and without an entry
-  const items = [...new Set(fg.definitions.map(d => d.ks))].map(id => { const [namespace, name] = id.split('/');
-    return { metadata: { namespace, name }, status: { inventory: { entries: fg.definitions.filter(d => d.ks === id).map(d => ({ id: `${d.configmap.replace('/', '_')}__ConfigMap` })) } } }; });
+  const items = checked(checkedIds);
   const change = { merged_at: iso(T1 - 60e3) };
   const rows = (at, skip) => ({ status: 'success', data: { resultType: 'matrix', result: fg.series.filter(([, n]) => n !== skip).map(([group, name]) => ({ metric: { group, name, key: `${group}_${name}` }, values: [[(at - 100) / 1000, '1']] })) } });
   const replay = (own, map, skip = null) => V.factAppCheck({ own }, change, { ks: { items }, now: T2, cfg: { ...V.verifyConfig(rules), gatus_endpoints: map }, gatus: async at => rows(at, skip) }, { at: iso(T1) });
@@ -1047,8 +1066,8 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const oldImage = 'ghcr.io/example/backup-tool:1.0.0';
   const recent = job('backup-tool-old', '2026-11-13T06:00:00Z', 'Complete', oldImage);
   const failed = job('backup-tool-new', '2026-11-13T06:15:00Z', 'Failed');
-  const cronFailure = async (jobs, { mergedAt = '2026-11-13T06:07:00Z', now = T1, status = {}, spec = {} } = {}) => {
-    const w = cjWorld(jobs), cj = w.pods.media.cronjobs.items[0];
+  const cronFailure = async (jobs, { mergedAt = '2026-11-13T06:07:00Z', now = T1, status = {}, spec = {}, edit = () => {} } = {}) => {
+    const w = cjWorld(jobs), cj = w.pods.media.cronjobs.items[0]; edit(w);
     Object.assign(cj.spec, { schedule: '*/15 * * * *' }, spec);
     Object.assign(cj.status, { lastScheduleTime: '2026-11-13T06:15:00Z' }, status);
     w.extraCommits[0].at = mergedAt;
@@ -1067,6 +1086,12 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const recentResult = await cronFailure([recent, failed]);
   ok(recentResult.verdict === 'failed' && recentResult.attribution === 'own-regression' && factOf(recentResult, 'exercised').class === 'job-failed', '878 c: success completed after the last scheduled run before the merge, then new failure: own regression', recentResult.why);
   ok(/no later scheduled run before the merge \(next 2026-11-13T06:15:00.000Z\)/.test(factOf(recentResult, 'exercised').detail), '878 c: positive proof names the next schedule after the merge', recentResult.why);
+  // story 1605: a Job that failed in a shared outage is judged by when it failed, not by today's checks
+  const dated = structuredClone(failed), hit = ['comfyui', 'studio', 'outline']; dated.status.conditions[0].lastTransitionTime = '2026-11-13T06:16:00Z';
+  const beside = (from, to_) => cronFailure([recent, dated], { edit: w => { w.ks.items.push(...checked(checkedIds.filter(id => !ksOf(w, id))));
+    w.gatusAt = (to, s) => minutes(to, s, 0, (key, name, t) => (hit.includes(name) && iso(t).slice(11, 16) >= from && iso(t).slice(11, 16) <= to_ ? '0' : '1')); } });
+  const jobHeld = await beside('06:10', '06:20'), jobOwn = await beside('09:00', '12:59');
+  ok(jobHeld.verdict === 'not-yet' && factOf(jobHeld, 'exercised').held === 'job-failed' && jobOwn.verdict === 'failed' && jobOwn.failing[0].class === 'job-failed', '1605 g: a Job that failed in a shared outage is held, one that failed before it began is the update\'s own', `${jobHeld.why} | ${jobOwn.why}`);
   const crossing = job('backup-tool-crossing', '2026-11-13T06:00:00Z', 'Complete', oldImage, '2026-11-13T06:08:00Z');
   const crossed = await cronFailure([crossing, failed]);
   ok(cannotExercise(crossed) && /completed 2026-11-13T06:08:00Z/.test(factOf(crossed, 'exercised').detail), '878 d: an old Job running at the merge and completed afterwards is unknown: no success proven by the merge', crossed.why);
@@ -1517,6 +1542,114 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   }
   ok(!silent.length, '1600 d: for every state, what holds the lane is told to a person or settled by a later tick', silent.join(', '));
   ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
+}
+
+// ── 14. story 1605: something shared broke, and an unrelated app was just updated ──────────
+// The ticks of the lane, 15 minutes apart, over the samples of two real outages
+// (fixtures/gatus-outages.json; the outside apps are the definitions of 2026-12-30). seerr (#4869) is the updated app: on
+// 2026-11-09 it has its own real samples, on 2026-12-25 it plays `as`, an app that really failed.
+{
+  const outages = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/gatus-outages.json'), 'utf8')).outages;
+  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {} }) => {
+    const { first, failed } = outages[day], t0 = Date.parse(first), start = Date.parse(`${day}T${at}Z`), shift = T1 - start, hhmm = t => iso(t).slice(11, 16);
+    const asId = fg.definitions.find(d => as && d.names.includes(as.split('_')[1]))?.ks, out = { path: [], events: [], lines: [] };
+    let prev = null, doc = null;
+    for (let i = 0; i < n; i++) {
+      const w = world(), now = T1 + i * 900e3, when = hhmm(now - shift);
+      w.ks.items.push(...checked(checkedIds.filter(id => id !== asId && !ksOf(w, id))));
+      w.gatusAt = (to, seconds) => { // on the real minutes; seerr plays `as`, which then has no series of its own
+        const all = minutes(to, seconds, t0 + shift, (key, name, t) => {
+          const at = hhmm(t - shift), says = (name === 'seerr' ? check?.(at) : null) ?? gatus?.(key, at) ?? failed[name === 'seerr' && as ? as : key]?.[(t - t0 - shift) / 60e3] !== '0';
+          return says === 'none' ? null : says ? '1' : '0';
+        });
+        all.data.result = all.data.result.filter(r => r.metric.key !== as);
+        return all;
+      };
+      edit(w, when, now);
+      const r = await tick(w, { prs: [pr], own, now, prev, doc, cfg: { write_history_events: true, ...cfg } });
+      prev = r.memory; doc = r.doc; out.rec = r.rec(pr); out.table = r.table; out.events.push(...r.events.map(e => e.type)); out.lines.push(V.verifyLine(r.summary));
+      out.path.push(`${when} ${out.rec.verdict}`);
+      (out.recs ||= {})[when] = out.rec;
+      if (out.rec.final) break;
+    }
+    return out;
+  };
+  const CRASH = (from, to) => (w, when) => { if (when < from || when > to) return; const p = podsIn(w, 'media', 'seerr-')[0], c = p.status.containerStatuses[0]; c.ready = false; c.state = { waiting: { reason: 'CrashLoopBackOff' } }; c.restartCount = 4; p.status.conditions = [{ type: 'Ready', status: 'False' }]; };
+  const said = r => `${r.path.join(', ')} | ${r.rec.why}`;
+  const holds = (r, name, held) => { ok(!r.events.includes('verification-failed') && r.rec.verdict === 'verified' && r.events.join() === 'verified', `1605 ${name}: no revert is owed, and after the outage it is judged normally: verified`, said(r));
+    ok(held.every(t => r.recs[t]?.verdict === 'not-yet' && r.recs[t].facts.some(f => f.held && /^not charged: \d+ apps outside this update failed together at /.test(f.detail)) && !r.recs[t].needs_person), `1605 ${name}: held at ${held.join(', ')}, naming the apps that failed with it`, said(r)); };
+  const blames = (r, name, when, cls) => ok(r.rec.verdict === 'failed' && r.rec.attribution === 'own-regression' && r.rec.failing[0].class === cls && r.path.at(-1) === `${when} failed` && r.events.join() === 'verification-failed', `1605 ${name}: failed at ${when} (${cls}), a revert is owed`, said(r));
+
+  // a. the unrelated app, updated shortly before the outage
+  const check25 = { at: '14:17:55', n: 7, as: 'internal_headlamp' }, crash25 = { at: '14:17:55', n: 7, as: 'internal_outline', edit: CRASH('14:29', '14:39') }, seerr9 = { day: '2026-11-09', at: '10:15:30', n: 10 };
+  holds(await night(check25), 'a, 2026-12-25, its check failed on two reads', ['14:47']);
+  const crashed = await night(crash25);
+  holds(crashed, 'a, 2026-12-25, its pods crash looped on one read', ['14:32']);
+  ok(/; not charged, something shared may be down: #4869/.test(crashed.lines[1]) && !/not charged/.test(crashed.lines.at(-1)), '1605 a: the line of the tick says that it holds, and stops saying so', crashed.lines.join('\n'));
+  holds(await night(seerr9), 'a, 2026-11-09, 77 minutes in the night (seerr itself)', ['10:45', '11:00', '11:15', '11:30']);
+  const four = await night({ ...seerr9, cfg: { shared_outage: { ...rules.night.verify.shared_outage, min_apps: 4 } } });
+  ok(four.rec.verdict === 'failed', '1605 a: with min_apps 4 the same night is charged to seerr: only three others failed', said(four));
+  holds(await night({ ...crash25, edit: (w, when) => { if (when >= '14:32') podsIn(w, 'media', 'seerr-')[0].status.containerStatuses[0].restartCount += 1; } }), 'a, 2026-12-25, one restart in the soak', ['14:32']);
+
+  // b. a real regression in a quiet time, and beside one app that is down for its own reason (comfyui, until 14:32)
+  const from = t => when => (when >= t ? false : null);
+  blames(await night({ at: '13:32:55', n: 7, check: from('13:40') }), 'b, a real regression while one other app is down', '14:02', 'not-ready');
+  blames(await night({ at: '13:32:55', n: 7, edit: CRASH('13:40', '23:59') }), 'b, a crash loop while one other app is down', '13:47', 'crash-loop');
+  blames(await night({ day: '2026-11-09', at: '12:15:30', n: 4, check: from('12:20') }), 'b, a real regression while nothing else is down', '12:45', 'not-ready');
+  // three apps down one after the other, or two with Home Assistant's second check, are no shared outage
+  const turns = { comfyui: ['12:21', '12:23'], studio: ['12:25', '12:27'], outline: ['12:29', '12:31'] }, ha = ['comfyui', 'home-assistant', 'panel-gateway-upstream'];
+  blames(await night({ day: '2026-11-09', at: '12:15:30', n: 4, check: from('12:20'), gatus: (key, when) => { const t = turns[key.split('_')[1]]; return t && when >= t[0] && when <= t[1] ? false : null; } }), 'b, a real regression while three others fail one after the other', '12:45', 'not-ready');
+  blames(await night({ day: '2026-11-09', at: '12:15:30', n: 4, check: from('12:20'), gatus: (key, when) => (ha.includes(key.split('_')[1]) && when >= '12:20' ? false : null) }), 'b, a real regression while two others are down, one of them asked by two checks', '12:45', 'not-ready');
+
+  // c. a real regression that outlives the outage
+  blames(await night({ ...check25, n: 9, check: from('14:28') }), 'c, its check still fails after the outage', '15:32', 'not-ready');
+  blames(await night({ ...crash25, n: 9, edit: CRASH('14:29', '23:59') }), 'c, its pods still crash loop after the outage', '15:32', 'crash-loop');
+
+  // d. app-template reaches 47 of the 57 apps with a check: enough others are left on 2026-12-25, not on 2026-11-09
+  const wide = [...new Set(fg.definitions.filter(d => d.app_template).map(d => d.ks))], items = checked(checkedIds);
+  const others = async (own, day, t) => { const at = Date.parse(`${day}T${t}Z`), { first, failed } = outages[day], t0 = Date.parse(first);
+    const gatus = async (to, s) => minutes(to, s, t0, (key, name, t) => failed[key]?.[(t - t0) / 60e3] ?? '1');
+    return V.outsideDown?.({ own }, { ks: { items }, now: at, cfg: V.verifyConfig(rules), gatus }, at); };
+  const t25 = await others(wide, '2026-12-25', '14:32:55'), t9 = await others(wide, '2026-11-09', '11:15:30');
+  ok(t25?.apps?.join() === 'ai/studio,frontend/headlamp,network/authentik,observability/grafana' && t9 === null, '1605 d: an app-template update sees four outside apps down on 2026-12-25, and fewer than three on 2026-11-09 (a limit)', JSON.stringify([t25, t9]));
+
+  // e. an update of a shared part that really breaks everything, or only the outside addresses
+  const dns = fg.definitions.filter(d => d.dns).flatMap(d => d.names); // these only ask DNS, so they pass while Traefik is broken
+  const allFrom = t => (key, when) => (when < t || dns.includes(key.split('_')[1]) ? null : false), extFrom = t => (key, when) => (key.startsWith('external_') && when >= t ? false : null);
+  const quiet = { day: '2026-11-09', at: '12:00:30', n: 3 }; // after that outage every check passed
+  const asks = (r, name) => ok(r.path.length === 3 && r.rec.verdict === 'cannot-tell' && r.rec.needs_person && !r.rec.gave_up && !r.events.length && /apps outside this update failed together/.test(r.rec.why) && /; NEEDS A PERSON #/.test(r.lines.at(-1)), `1605 e: ${name}: never verified, no revert by itself, a person is asked, without waiting for a second night`, said(r));
+  const late = { ...quiet, at: '12:15:30' };
+  asks(await night({ ...late, pr: 4873, gatus: allFrom('12:20') }), 'Traefik breaks every app, its own facts pass');
+  asks(await night({ ...late, pr: 4874, gatus: extFrom('12:20') }), 'cloudflared breaks only the outside addresses');
+  const TRAEFIK = (w, when) => { if (when < '12:20') return; for (const p of podsIn(w, 'network', 'traefik-external-')) { p.status.containerStatuses[0].ready = false; p.status.containerStatuses[0].state = { waiting: { reason: 'CrashLoopBackOff' } }; } };
+  asks(await night({ ...late, pr: 4873, gatus: allFrom('12:20'), edit: TRAEFIK }), 'Traefik crash loops and every app fails');
+  blames(await night({ ...late, pr: 4873, edit: TRAEFIK }), 'e, Traefik crash loops and no other app fails', '12:30', 'crash-loop');
+  const calm = await night({ ...late, pr: 4873 });
+  ok(calm.rec.verdict === 'verified', '1605 e: a Traefik update in a quiet time is verified', said(calm));
+
+  // f. Prometheus or Gatus down: nobody can tell
+  for (const [what, o] of [['Prometheus gives no answer', { edit: (w, when) => { CRASH('12:20', '23:59')(w, when); if (when >= '12:20') w.gatusUnreadable = true; } }], ['Gatus had no samples for ten minutes', { edit: CRASH('12:20', '23:59'), gatus: (k, when) => (when >= '12:20' && when < '12:30' ? 'none' : null) }]]) {
+    const r = await night({ ...late, n: 2, ...o });
+    ok(r.rec.verdict === 'cannot-tell' && !r.events.length && /^cannot tell: .*not charged: cannot tell whether something shared broke/.test(r.rec.why), `1605 f: ${what}: a crash loop is cannot tell`, said(r));
+  }
+
+  // g. what stays when the outage is over is judged by when it arose
+  const stalled = at => (w, when, now) => { if (when < '14:32') return; hrOf(w, 'media/seerr').status.conditions = [{ type: 'Ready', status: 'False', reason: 'UpgradeFailed' }, { type: 'Stalled', status: 'True', reason: 'RetriesExceeded', lastTransitionTime: iso(T1 + at * 60e3) }];
+    ksOf(w, 'media/seerr').status.conditions = [{ type: 'Ready', status: 'False', reason: 'HealthCheckFailed' }]; };
+  const gave = await night({ at: '14:17:55', n: 9, edit: stalled(20) });
+  ok(gave.path.length === 9 && gave.rec.verdict === 'not-yet' && gave.rec.needs_person && !gave.events.length, '1605 g: a HelmRelease that gave up in the outage is held after it too, and a person is asked, without waiting for a second night', said(gave));
+  blames(await night({ day: '2026-11-09', at: '12:15:30', n: 3, edit: (w, when, now) => { if (when > '12:20') stalled(10)(w, '99:99', now); } }), 'g, a HelmRelease that gave up in a quiet time', '12:45', 'not-ready');
+  const alert = (labels, at) => (w, when) => { if (when >= '14:32') w.alerts.data.alerts.push({ labels: { severity: 'critical', ...labels }, state: 'firing', activeAt: iso(T1 + at * 60e3) }); };
+  const mine = { alertname: 'SeerrDown', namespace: 'media', pod: fx.pods.media.pods.items[0].metadata.name };
+  const old = await night({ at: '14:17:55', n: 7, edit: alert(mine, 15) });
+  ok(old.path.length === 7 && old.rec.verdict === 'not-yet' && factOf(old.rec, 'alerts').held === 'critical-alert', '1605 g: a critical alert that began in the outage and still fires is held', said(old));
+  blames(await night({ at: '14:17:55', n: 7, edit: (w, when) => { alert(mine, 15)(w, when); if (when >= '15:47') alert({ ...mine, alertname: 'SeerrBroken' }, 80)(w, when); } }), 'g, a second alert that began after the outage', '15:47', 'critical-alert');
+  const chain = await night({ day: '2026-11-09', at: '12:15:30', n: 2, edit: w => w.alerts.data.alerts.push({ labels: { severity: 'critical', alertname: 'FluxReconciliationFailure', customresource_kind: 'Kustomization', exported_namespace: 'rook-ceph', name: 'rook-ceph-cluster' }, state: 'firing', activeAt: iso(T1) }) });
+  ok(chain.rec.verdict === 'cannot-tell' && !chain.events.length && /a part the target depends on, so not charged to this update/.test(chain.rec.why), '1605 g: a critical alert of a part the target depends on is cannot tell, also in a quiet time', said(chain));
+
+  // the setting is checked strictly
+  const so = rules.night.verify.shared_outage;
+  for (const bad of [undefined, null, [], 3, {}, { ...so, min_apps: 1 }, { ...so, min_apps: '3' }, { ...so, window_seconds: 60 }, { ...so, more: 1 }, { ...so, shared_parts: [] }, { ...so, shared_parts: 'x' }, { ...so, shared_parts: ['**'] }, { ...so, shared_parts: ['kubernetes/main/apps/**'] }, { ...so, shared_parts: ['kubernetes/main/apps/network/traefik'] }]) ok(!V.verifyConfig(vrules({ shared_outage: bad })).ok, `1605: shared_outage ${JSON.stringify(bad)} is refused`);
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

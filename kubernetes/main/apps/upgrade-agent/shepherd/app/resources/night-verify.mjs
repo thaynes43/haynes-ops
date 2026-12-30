@@ -115,9 +115,13 @@ export function verifyConfig(rules) {
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
   const ok = typeof c.practice === 'boolean' && typeof c.write_history_events === 'boolean' && int(c.max_items_per_tick, 1, 50) && int(c.max_items_kept, 1, 300)
     && int(c.max_range_commits, 1, 250) && int(c.time_budget_seconds, 10, 400) && int(c.min_stable_seconds, 60, 3600) && int(c.needs_person_after_nights, 1, 14) && int(c.needs_person_min_ticks, 1, 100)
-    && int(c.max_replacements, 2, 20) && int(c.prometheus_restart_slack_seconds, 30, 1800) && int(c.max_state_bytes, 8192, 262144) && int(c.gatus_sample_max_age_seconds, 60, 1800);
-  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800)' };
+    && int(c.max_replacements, 2, 20) && int(c.prometheus_restart_slack_seconds, 30, 1800) && int(c.max_state_bytes, 8192, 262144) && int(c.gatus_sample_max_age_seconds, 60, 1800)
+    && sharedOutageOk(c.shared_outage, int);
+  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800; shared_outage: min_apps 2 to 20, window_seconds 900 to 7200, shared_parts a list of kubernetes/main/apps/<domain>/[<app>/]**)' };
 }
+// OP1605: { min_apps, window_seconds, shared_parts } and nothing else.
+const sharedOutageOk = (c, int) => !!c && Object.keys(c).sort().join() === 'min_apps,shared_parts,window_seconds' && int(c.min_apps, 2, 20) && int(c.window_seconds, 900, 7200)
+  && Array.isArray(c.shared_parts) && c.shared_parts.length > 0 && c.shared_parts.every(g => /^kubernetes\/main\/apps\/([a-z0-9-]+\/){1,2}\*\*$/.test(g));
 
 // ── images ──────────────────────────────────────────────────────────────────────
 // A registry path as one name: docker.io and library/ dropped, lower case.
@@ -271,7 +275,7 @@ const NA = (name, why) => fact(name, 'not-applicable', why);
 // fold several findings of one fact into one result: fail > unreadable > waiting > pass
 function fold(name, parts, passDetail) {
   const f = parts.filter(p => p.r === 'fail'), u = parts.filter(p => p.r === 'unreadable'), w = parts.filter(p => p.r === 'waiting');
-  if (f.length) return fact(name, 'fail', f.map(x => x.d).join('; '), { class: f[0].class });
+  if (f.length) return fact(name, 'fail', f.map(x => x.d).join('; '), { class: f[0].class, ...(f.some(x => x.at) && { at: f.map(x => x.at ?? null) }) });
   if (u.length) return fact(name, 'unreadable', u.map(x => x.d).join('; '));
   if (w.length) return fact(name, 'waiting', w.map(x => x.d).join('; '));
   return fact(name, 'pass', passDetail ?? parts.map(x => x.d).join('; '));
@@ -387,7 +391,8 @@ export function factHelmReleases(hrIds, hrList, ctx, seen = {}, next = {}) {
     if (h.spec?.suspend === true) { parts.push({ r: 'unreadable', d: `HelmRelease ${id} is suspended: cannot tell until someone resumes it` }); continue; }
     const s = ctx.st.hrState.get(id) || M.fluxSettleState(h);
     const last = (h.status?.history || [])[0] || null;
-    if (s.state === 'failing') { parts.push(twice(`hr:${id}`, `HelmRelease ${id} is failing: ${s.why}${last ? ` (last release ${last.chartVersion ?? '?'} ${last.status ?? '?'})` : ''}`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3)); continue; }
+    const gaveUp = (h.status?.conditions || []).find(c => c.type === 'Stalled' && c.status === 'True')?.lastTransitionTime; // its retries ran out then (OP1605)
+    if (s.state === 'failing') { parts.push({ at: gaveUp, ...twice(`hr:${id}`, `HelmRelease ${id} is failing: ${s.why}${last ? ` (last release ${last.chartVersion ?? '?'} ${last.status ?? '?'})` : ''}`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3) }); continue; }
     if (s.state === 'progressing') { parts.push({ r: 'waiting', d: `HelmRelease ${id}: ${s.why}` }); continue; }
     if (!last) { parts.push({ r: 'unreadable', d: `HelmRelease ${id} has no release history` }); continue; }
     if (last.status === 'failed') { parts.push(twice(`hr:${id}`, `HelmRelease ${id}: its last release (${last.chartVersion}) failed`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3)); continue; }
@@ -437,7 +442,7 @@ export function factPods(mergedAt, wl, u, ctx, seen = {}, next = {}) {
 // start, so one that started within prometheus_restart_slack_seconds of a restart after the
 // merge cannot be told from the restart (M3). A new alert the tracing cannot place in a target
 // namespace is unreadable; an older one is listed.
-export function factAlerts(mergedAt, sc, clusterWide, ctx) {
+export function factAlerts(mergedAt, sc, clusterWide, ctx, pilot = false) {
   if (!Array.isArray(ctx.alerts)) return fact('alerts', 'unreadable', 'critical alerts (Prometheus /api/v1/alerts)');
   if (typeof ctx.alertSubject !== 'function') return fact('alerts', 'unreadable', 'the alert tracing (run-night.mjs alertSubject) was not handed in');
   const fo = ctx.alertScope?.flux_object || {};
@@ -456,7 +461,7 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
     const at = Number.isFinite(since) ? iso(since) : 'an unreadable time';
     const nss = [m.namespace, m[fo.namespace_label]].filter(Boolean);
     const flux = !m.namespace && m[fo.kind_label] === 'Kustomization' && m[fo.name_label] ? `${m[fo.namespace_label]}/${m[fo.name_label]}` : null;
-    let res = null, by = null;
+    let res = null, by = null, own = true;
     if (!nss.length) {
       if (clusterWide.length) res = 'unplaced', by = `no namespace label, and the target is cluster-wide (${clusterWide.join(', ')})`;
     } else {
@@ -466,7 +471,7 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
       const s0 = ctx.alertSubject(m, f, ctx.ks, ctx.hr, ctx.alertScope);
       const s = !s0.owner && flux && chain.has(flux) ? { ...s0, owner: flux } : s0;
       by = s.by || 'no workload';
-      if (s.owner && chain.has(s.owner)) res = 'belongs', by = `${by}, belongs to ${s.owner}`;
+      if (s.owner && chain.has(s.owner)) res = 'belongs', by = `${by}, belongs to ${s.owner}`, own = pilot || sc.own.includes(s.owner);
       else if (!(sc.namespaces || []).includes(ns)) continue; // a dependency's namespace: only what traces to the chain counts
       else if (!s.owner && s.by && (!f.pods || !f.cronjobs || !f.jobs)) res = 'unplaced', by = `${by}: pods, Jobs or CronJobs in ${ns} unreadable`;
       else if (!s.owner) res = 'unplaced', by = s.by ? `${by}, not traced to a Kustomization` : 'names no workload';
@@ -476,9 +481,10 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
     const d = `${name} (${by}) firing since ${at}`;
     if (isNew === false) { older.push(d); continue; }
     if (res === 'belongs' && isNew === true) {
+      if (!own) { parts.push({ r: 'unreadable', d: `${d}: a part the target depends on, so not charged to this update: cannot tell` }); continue; }
       if (!Number.isFinite(ps)) { parts.push({ r: 'unreadable', d: `${d}: when Prometheus started is unreadable, so a start at its restart cannot be ruled out` }); continue; }
       if (ps >= t && since - ps < slack) { parts.push({ r: 'unreadable', d: `${d}: within ${slack / 1000} s of Prometheus's start at ${iso(ps)}, after the merge: cannot tell it from the restart` }); continue; }
-      parts.push({ r: 'fail', class: 'critical-alert', d });
+      parts.push({ r: 'fail', class: 'critical-alert', at, d });
     } else if (res === 'belongs') parts.push({ r: 'unreadable', d: `whether ${d} is new` });
     else parts.push({ r: 'unreadable', d: `cannot tell whether ${d} belongs to the target` });
   }
@@ -705,7 +711,7 @@ export function factExercised(u, mergedAt, kind, ctx) {
       && (!oldFinished || finishedAs(oldFinished) !== 'failed')
       && completed >= made && completed <= t && completed === Date.parse(c.cj?.status?.lastSuccessfulTime || '')
       && next !== null && Date.parse(next) >= t && !(lastScheduled > made && lastScheduled < t);
-    if (proven) parts.push({ r: 'fail', class: 'job-failed', d: `${id}: Job ${j.metadata.name} from the new template failed (${why}); its last run before the merge, Job ${old.metadata.name}, completed ${old.status.completionTime}, matching lastSuccessfulTime; no later scheduled run before the merge (next ${next})` });
+    if (proven) parts.push({ r: 'fail', class: 'job-failed', at: j.status.conditions.find(x => x.type === 'Failed')?.lastTransitionTime, d: `${id}: Job ${j.metadata.name} from the new template failed (${why}); its last run before the merge, Job ${old.metadata.name}, completed ${old.status.completionTime}, matching lastSuccessfulTime; no later scheduled run before the merge (next ${next})` });
     else parts.push({ r: 'unreadable', d: `${id}: Job ${j.metadata.name} from the new template failed (${why})${oldFinished && finishedAs(oldFinished) === 'failed' ? `, and its last Job from the old template (${oldFinished.metadata.name}) failed too: ${Date.parse(oldFinished.metadata.creationTimestamp) < t ? 'it was failing before the merge' : 'the old template also failed after the merge'}` : '; no proof that its last run before the merge succeeded'}; ${lastSuccess}, so cannot tell` });
   }
   return fold('exercised', parts);
@@ -809,7 +815,7 @@ export function gatusSamples(answer, at, maxAgeSeconds) {
       steady &&= v[1] === '1';
       if (!latest || t > latest.at) latest = { at: t, success: v[1] === '1' };
     }
-    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest && { ...latest, steady } });
+    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest && { ...latest, steady }, values: r.values });
   }
   return rows;
 }
@@ -945,6 +951,52 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen =
   // first: a detail is cut at 900 characters, and one line per series of a wide update is longer
   const notes = [unchecked, reasons && `no proof: ${reasons}`, failing.length > (unread.length ? 0 : 1) && `failed after the update (${failing.join(', ')})`].filter(Boolean);
   return { ...f, detail: [...notes, f.detail].join('; ').slice(0, 900), ...(unchecked && { not_checked: unchecked }) };
+}
+
+// OP1605: did something shared break? The apps outside the update (every other Kustomization with
+// a Gatus check of its own) that failed at one and the same scrape in the window_seconds before
+// `at`: { apps, at } from min_apps on (the worst scrape); { why } when nobody can tell (no answer,
+// or a hole in the samples: Prometheus or Gatus was down); null when fewer failed, or fewer exist.
+export async function outsideDown(sc, ctx, at) {
+  const { min_apps: min, window_seconds: window } = ctx.cfg.shared_outage, hole = ctx.cfg.gatus_sample_max_age_seconds * 1e3;
+  const declared = ctx.cfg.gatus_endpoints, appOf = new Map(), down = new Map();
+  if (gatusMapWhy(declared)) return { why: 'night.verify.gatus_endpoints is invalid' };
+  for (const id of (ctx.ks?.items || []).map(L.ksId).filter(id => !sc.own.includes(id))) {
+    const m = gatusEndpoints({ own: [id] }, ctx.ks, { declared });
+    for (const n of m.names) if (!Object.hasOwn(m.other, n)) appOf.set(n, id);
+  }
+  if (new Set(appOf.values()).size < min) return null;
+  const to = Math.min(ctx.now, at + hole), range = window + Math.ceil((to - at) / 1e3), rows = gatusSamples(await ctx.gatus(to, range), to, range);
+  if (!rows) return { why: 'Prometheus Gatus samples unreadable' };
+  const times = [to - range * 1e3, to];
+  for (const r of rows.filter(r => appOf.has(r.name))) for (const [t, v] of r.values) {
+    times.push(t * 1e3);
+    if (v === '0') down.set(t, (down.get(t) || new Set()).add(appOf.get(r.name)));
+  }
+  const gap = times.sort((a, b) => a - b).findIndex((t, i) => t - times[i - 1] > hole);
+  if (gap > 0) return { why: `no Gatus sample between ${iso(times[gap - 1])} and ${iso(times[gap])}` };
+  const [t, apps] = [...down].sort((a, b) => b[1].size - a[1].size)[0] || [];
+  return apps?.size >= min ? { at: iso(t * 1e3), apps: [...apps].sort() } : null;
+}
+// A failure is charged to the update only when some of its evidence arose while nothing shared was
+// down: now, or `at` for what outlives an outage (a finished Job, an alert, a HelmRelease that gave
+// up). Else it is held: waiting, and the soak starts again. For an update of a shared part (Traefik,
+// the CNI, a database) failing apps are no excuse but a question: cannot tell, never verified, and
+// the next morning message asks a person. The pilot never comes here.
+async function holdShared(rec, sharedPart, sc, ctx) {
+  const fails = rec.facts.filter(f => f.result === 'fail');
+  const said = o => (o.why ? `cannot tell whether something shared broke (${o.why})` : `${o.apps.length} apps outside this update failed together at ${o.at} (${o.apps.slice(0, 6).join(', ')}${o.apps.length > 6 ? ', ...' : ''}): something shared, or this update, broke them`);
+  const gaveUp = fails.find(f => f.fact === 'helmreleases')?.at; // the Kustomization that waits for it fails with it
+  for (const f of fails) {
+    const when = f.at || (f.fact === 'applied' && gaveUp) || [null], found = [];
+    for (const t of when) found.push(await outsideDown(sc, ctx, t ? Date.parse(t) : ctx.now));
+    if (found.includes(null)) continue;
+    Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
+    if (sharedPart || gaveUp) rec.ask_now = true;
+    if (when.includes(null)) rec.baseline = null;
+  }
+  const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now) : null;
+  if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.ask_now = !!o.apps; }
 }
 
 // Two ticks at least min_stable_seconds apart, on the tick's own clock (M2). prior (the record):
@@ -1278,6 +1330,8 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     for (const n of ['applied', 'helmreleases', 'pods', 'alerts', 'image', 'rollout', 'app-check', 'stable']) rec.facts.push(after(n, 'read once Flux\'s source contains the merge'));
     return finish(rec, cand, ctx);
   }
+  const sharedPart = clusterWide.length > 0 || L.clusterWide(change.files, { cluster_wide_targets: [{ id: 'shared', globs: ctx.cfg.shared_outage.shared_parts }] }).length > 0;
+  const done = async () => { if (!cand.pilot) await holdShared(rec, sharedPart, sc, ctx); for (const f of rec.facts) delete f.at; return finish(rec, cand, ctx); };
   const ap = factApplied(m, sc, ctx, seen.failing, rec.mem.failing, cand.recovery?.at ?? change.merged_at);
   rec.facts.push(ap);
   const w = workloadsOf(sc, ctx.ks, ctx.hr);
@@ -1296,10 +1350,10 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   const u = updatedOf(upd.packages, wl, w.helmreleases, ctx);
   rec.updated = [...u.containers, ...[...u.chartWorkloads].map(k => `${k}/*`), ...u.crons.map(c => `${wkey(c.w)}/${c.container}`)].slice(0, 20);
   rec.facts.push(factPods(change.merged_at, wl, u, ctx, seen.errors, rec.mem.errors));
-  rec.facts.push(factAlerts(cand.recovery?.at ?? change.merged_at, sc, clusterWide, ctx));
+  rec.facts.push(factAlerts(cand.recovery?.at ?? change.merged_at, sc, clusterWide, ctx, !!cand.pilot));
   if (ap.result !== 'pass' || !['pass', 'not-applicable'].includes(hrf.result)) {
     for (const n of ['image', 'rollout', 'app-check', 'stable']) rec.facts.push(after(n, 'read once the target applied the merge and its HelmReleases are settled'));
-    return finish(rec, cand, ctx);
+    return done();
   }
   const ro = factRollout(wl, ctx);
   // a recovery is not asked for a later merge: its history event needs today's strict answer
@@ -1307,7 +1361,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   rec.facts.push(im, ro.fact);
   if (im.result === 'not-applicable') {
     for (const n of ['app-check', 'stable']) rec.facts.push(NA(n, 'not read: a later merge replaced this update'));
-    return finish(rec, cand, ctx);
+    return done();
   }
   rec.no_pod_ran = ro.noPodRan === true;
   const pinned = leaf && ro.fact.result === 'pass' ? pilotImageFact(wl[0], ctx.pods(wl[0].ns)?.pods?.items, pilot.image, cand.recovery ? pilot.image.from : pilot.image.to, Date.parse(change.merged_at)) : null;
@@ -1349,7 +1403,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     if (pilot) rec.baseline = base;
     rec.facts.push(after('stable', 'read once the image, the rollout and the pods pass'));
   }
-  return finish(rec, cand, ctx);
+  return done();
 }
 
 // An own-image source: verified only through its digest pin (N1, L-d). The pin is a merged
@@ -1426,7 +1480,7 @@ function finish(rec, cand, ctx) {
   const night = nightOf(ctx.now, ctx.rules?.night?.timezone);
   const nights = ctx.cfg?.needs_person_after_nights || 2, minTicks = ctx.cfg?.needs_person_min_ticks || 8;
   rec.nights = rec.final ? (prior.nights || []) : uniq([...(prior.nights || []), night]).slice(-(nights + 1));
-  rec.needs_person = !rec.final && rec.nights.length >= nights && rec.ticks >= minTicks;
+  rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && rec.ask_now === true)); // OP1605: a shared part
   if (rec.needs_person) rec.why = `NEEDS A PERSON: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
@@ -1541,12 +1595,13 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const rt = alerts ? await gj(`${prom}/api/v1/status/runtimeinfo`) : null;
     const promStart = Number.isFinite(Date.parse(rt?.data?.startTime || '')) ? rt.data.startTime : null;
     const gatusCache = new Map();
-    const gatus = async at => {
-      if (!gatusCache.has(at)) {
+    const gatus = async (at, range = cfg.gatus_sample_max_age_seconds) => {
+      const key = `${at}/${range}`;
+      if (!gatusCache.has(key)) {
         if (left() <= 0) { budgetHit = true; return null; }
-        gatusCache.set(at, Promise.resolve(gj(gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds))).catch(() => null));
+        gatusCache.set(key, Promise.resolve(gj(gatusQuery(prom, at, range))).catch(() => null));
       }
-      return gatusCache.get(at);
+      return gatusCache.get(key);
     };
     const chartSource = h => {
       const ref = h.spec?.chartRef;
@@ -1601,6 +1656,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     sum.verdicts[r.verdict]?.push(c.pr);
     if (r.needs_person) sum.needs_person.push(c.pr);
     if (r.gave_up) (sum.given_up = sum.given_up || []).push(c.pr);
+    if (r.facts.some(f => f.held || f.fact === 'outside')) (sum.held = sum.held || []).push(c.pr);
     if (c.own && cfg.write_history_events && (!c.recovery || recoveryLive)) ev.push(...(r.events || []));
     else if (!c.own) sum.practice_events_not_written += (r.events || []).length;
   }
@@ -1688,7 +1744,7 @@ export function verifyLine(s) {
   if (!s) return 'not run';
   if (s.error) return `FAILED: ${s.error}`;
   const v = Object.entries(s.verdicts || {}).filter(([, l]) => l.length).map(([k, l]) => `${k} ${l.map(p => `#${p}`).join(', ')}`).join('; ');
-  return `${s.evaluated?.length || 0} judged${v ? ` (${v})` : ''}${s.needs_person?.length ? `; NEEDS A PERSON ${s.needs_person.map(p => `#${p}`).join(', ')}` : ''}${s.given_up?.length ? ` (practice given up: ${s.given_up.map(p => `#${p}`).join(', ')})` : ''}${s.forgotten?.length ? `; forgotten ${s.forgotten.map(x => `#${x.pr} (${x.why})`).join(', ')}` : ''}${s.deferred?.length ? `, deferred ${s.deferred.map(p => `#${p}`).join(', ')}` : ''}; since ${s.since ?? 'unreadable'}; history ${s.history ?? 'not read'}${s.why_not ? `; ${s.why_not}` : ''}${s.stopped ? `; ${s.stopped}` : ''}; ${s.events_for_history} event(s) for the history, ${s.practice_events_not_written} practice event(s) not written; ${s.reads?.commands ?? 0} reads (${s.reads?.github ?? 0} GitHub); ${s.elapsed_ms ?? '?'} ms`;
+  return `${s.evaluated?.length || 0} judged${v ? ` (${v})` : ''}${s.held?.length ? `; not charged, something shared may be down: ${s.held.map(p => `#${p}`).join(', ')}` : ''}${s.needs_person?.length ? `; NEEDS A PERSON ${s.needs_person.map(p => `#${p}`).join(', ')}` : ''}${s.given_up?.length ? ` (practice given up: ${s.given_up.map(p => `#${p}`).join(', ')})` : ''}${s.forgotten?.length ? `; forgotten ${s.forgotten.map(x => `#${x.pr} (${x.why})`).join(', ')}` : ''}${s.deferred?.length ? `, deferred ${s.deferred.map(p => `#${p}`).join(', ')}` : ''}; since ${s.since ?? 'unreadable'}; history ${s.history ?? 'not read'}${s.why_not ? `; ${s.why_not}` : ''}${s.stopped ? `; ${s.stopped}` : ''}; ${s.events_for_history} event(s) for the history, ${s.practice_events_not_written} practice event(s) not written; ${s.reads?.commands ?? 0} reads (${s.reads?.github ?? 0} GitHub); ${s.elapsed_ms ?? '?'} ms`;
 }
 
 // A history document of merged pull requests (gh pr view), each item named by the lane's

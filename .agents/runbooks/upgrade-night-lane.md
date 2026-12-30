@@ -2043,6 +2043,28 @@ References: [Prometheus raw samples and evaluation times](https://prometheus.io/
 [robfig v3 parser](https://github.com/robfig/cron/blob/v3.0.1/parser.go) and
 [v1 parser](https://github.com/robfig/cron/blob/v1.2.0/parser.go).
 
+**Something shared broke (OP1605).** A database, the internet or a node that breaks after the
+merge also breaks the updated app. Before a failure counts, the verifier asks whether the apps
+*outside* the update failed too: every other Kustomization with a Gatus check of its own.
+`night.verify.shared_outage` in `upgrade-rules.json` sets it: `min_apps` (3) of them failing at
+one and the same sample, in the `window_seconds` (2700) before the tick. For a finished Job, a
+critical alert and a HelmRelease that gave up, it is the 45 minutes before *that* happened and
+the 5 minutes after it.
+
+| Case | Result |
+| --- | --- |
+| Fewer than 3 other apps failed together | judged as always: `failed` |
+| 3 or more, and the update is an ordinary app | the fact is `waiting`, “not charged: N apps outside this update failed together at … (…)”. The verdict is `not-yet`, and the soak starts again |
+| The app is still broken more than 45 minutes after the last such sample | `failed` |
+| A HelmRelease gave up during the outage | held for good, because it does not try again by itself: the next morning message asks a person |
+| The update is of a shared part (`cluster_wide_targets`, or a file under `shared_parts`: Traefik, cloudflared, the databases) | `cannot-tell`, also when its own facts pass: never verified, no automatic revert, and the next morning message asks a person |
+| Prometheus gave no answer, or no samples for more than 5 minutes, and a fact failed or the part is shared | `cannot-tell` |
+| A critical alert of a part the app only depends on | `cannot-tell`, always |
+
+The tick's line then says “not charged, something shared may be down: #N”. Fewer than 3 apps down
+(one database of one app, a registry) is not seen as shared. The pilot does not use this rule.
+Design and numbers: [handoff of 2026-12-30](../handoffs/2026-12-30-night-lane-shared-outage-design.md).
+
 **Stability: two reads at least 600 seconds apart.** On the first tick on which the image,
 the rollout and the pods pass, the verifier records the target's pods (uid, node, restarts per
 container) in its memory, and `stable` waits. A later tick reads them again once at least
@@ -3177,7 +3199,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them, its own regression, a shared part's update
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)
