@@ -12,7 +12,7 @@ Project.create!(name: "Hidden fixture", identifier: "hidden-fixture",
 ProjectType.create!(project:, type: Type.order(:position).first!)
 
 role = ProjectRole.create!(name: "Board writer", permissions: %i[
-  view_project view_work_packages add_work_packages add_work_package_notes
+  view_project view_work_packages add_work_packages add_work_package_comments
 ])
 source = User.create!(login: "openproject-agent", firstname: "Board", lastname: "Agent",
                       mail: "openproject-agent@example.invalid", status: :active, admin: false)

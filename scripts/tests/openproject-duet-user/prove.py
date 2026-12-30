@@ -11,10 +11,10 @@ import time
 
 
 POSTGRES = "postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f"
-NETWORK = "op1582-proof"
-DB = "op1582-db"
-CACHE = "op1582-cache"
-WEB = "op1582-web"
+NETWORK = f"op1582-proof-{secrets.token_hex(4)}"
+DB = f"{NETWORK}-db"
+CACHE = f"{NETWORK}-cache"
+WEB = f"{NETWORK}-web"
 AGENT_TOKEN, DUET_TOKEN, NEXT_TOKEN = (f"opapi-{secrets.token_hex(32)}" for _ in range(3))
 INVALID_TOKEN = "opapi-" + secrets.token_hex(32).upper() + "X"
 TOKEN_SHAPE = re.compile(r"opapi-[0-9a-f]{64}", re.IGNORECASE)
@@ -116,9 +116,9 @@ def fixture_and_proof(render):
     check(job["spec"]["backoffLimit"] == 0 and pod["restartPolicy"] == "Never",
           "Job must have one attempt")
 
-    # All published endpoints belong to the fixture. The isolated network has no egress.
+    # All endpoints belong to the fixture. The isolated network has no egress.
     env.update(
-        DATABASE_URL="postgres://openproject:fixture-only@op1582-db:5432/openproject",
+        DATABASE_URL=f"postgres://openproject:fixture-only@{DB}:5432/openproject",
         SECRET_KEY_BASE=secrets.token_hex(64),
         OPENPROJECT_HOST__NAME="127.0.0.1:8080",
         OPENPROJECT_HTTPS="false",
@@ -151,6 +151,8 @@ def fixture_and_proof(render):
             app["command"][1:], label=verdict, extra_env=settings, expected=None,
             extra_options=(
                 "--rm", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+                # Docker otherwise makes the image-declared volume writable.
+                "--tmpfs", "/var/openproject/assets:ro,nosuid,nodev,size=1m",
                 "--volume", f"{render / 'provision.rb'}:/provision/provision.rb:ro",
             ),
         )
@@ -193,7 +195,7 @@ def fixture_and_proof(render):
         return user["_links"]["self"]["href"]
 
     def create_item(token, subject, author):
-        _, item = api(token, "POST", items, statuses=(201,), body={
+        _, item = api(token, "POST", f"{items}?notify=false", statuses=(201,), body={
             "subject": subject, "_links": {"type": {"href": f"/api/v3/types/{int(type_id)}"}},
         })
         check(item["_links"]["author"]["href"] == author, "work package author differs")
@@ -202,7 +204,8 @@ def fixture_and_proof(render):
     agent = who(AGENT_TOKEN, "openproject-agent")
     example = create_item(AGENT_TOKEN, "Reference fixture", agent)
     before = snapshot()
-    provision(DUET_TOKEN, "dry run rolled back", dry_run="true")
+    dry_run = None if env["DRY_RUN"] == "true" else "true"
+    provision(DUET_TOKEN, "dry run rolled back", dry_run=dry_run)
     check(snapshot() == before, "dry run changed database rows")
     print(f"Dry run preserved users, memberships, roles, tokens and notification rows: {counts(before)}")
 
@@ -263,7 +266,13 @@ def fixture_and_proof(render):
     sql("UPDATE users SET admin = true WHERE login = 'claude-duet';")
     refusal(NEXT_TOKEN, "Refused: existing account differs")
     sql("UPDATE users SET admin = false WHERE login = 'claude-duet';")
-    print("Wrong format, foreign token, missing project and excess rights stopped without a row change.")
+    extra_member = int(sql(
+        f"INSERT INTO members (user_id, project_id) VALUES ({int(account['id'])}, {int(other_id)}) RETURNING id;"
+    ))
+    sql(f"INSERT INTO member_roles (member_id, role_id) SELECT {extra_member}, id FROM roles WHERE name = 'Board writer';")
+    refusal(NEXT_TOKEN, "Refused: existing account differs")
+    sql(f"DELETE FROM member_roles WHERE member_id = {extra_member}; DELETE FROM members WHERE id = {extra_member};")
+    print("Wrong format, foreign token, missing project, admin and extra membership each preserved all rows.")
 
     check(who(AGENT_TOKEN, "openproject-agent") == agent, "reference identity changed")
     api(AGENT_TOKEN, "GET", items)
