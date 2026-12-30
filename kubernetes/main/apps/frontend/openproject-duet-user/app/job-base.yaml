@@ -3,6 +3,10 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: openproject-duet-user
+  annotations:
+    # A Job cannot be edited. With this, Flux replaces a Job that refused when a fix changes it.
+    # Running again is safe: the script changes nothing that is already right.
+    kustomize.toolkit.fluxcd.io/force: enabled
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 600
