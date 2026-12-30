@@ -1,0 +1,11 @@
+---
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: frontend
+resources:
+  - externalsecret.yaml
+  - job.yaml
+configMapGenerator:
+  - name: openproject-duet-user
+    files:
+      - provision.rb
