@@ -12,7 +12,7 @@ Tom's public-access decision is pending. All five Flux Kustomizations in the dra
 - Besides the generated client secret, the deploy operator must provide the approved account's subject, a database password and the app's sealing key and generation. The keeper and operator image changes need their own review.
 - The database and Authentik each need a narrow copy of one field from the app's item. Neither uses the home portal credentials.
 - The keeper's current Ask notifications say the link opens at home and point to the internal portal using a query string. The phone-added notice can be enabled with the flags below. Moving approval prompts to direct public Ask links, with the right wording and scope, needs a separate keeper source change and later approval. Flipping the existing portal-origin flag would move every Ask notification and would leave the old wording.
-- The session guard denies direct writes and connections by the listed service accounts. Workbench retains trust outside those protected objects. The repo gives it broad rights in other namespaces and grants privileged controllers significant access. Treating workbench as untrusted everywhere requires a separate decision.
+- The session guard denies direct writes and connections by the listed service accounts. Workbench retains trust outside those protected objects. The legacy v1 account still has cluster-wide pod exec, and both Traefik controllers have cluster-wide Secret reads. Tom must decide whether to retain these trusted identities for the public lane.
 
 ## Release checks before changing anything
 
@@ -67,9 +67,9 @@ The repo supports the following privileged paths. Check installed role bindings 
 | Rook/CephFS CSI controllers, node plugins and storage administrators | Can provision and mount the backing filesystem. Review volume, snapshot and backup access separately. |
 | Cilium, its privileged node agent and core network components | Enforce network rules and handle node and pod traffic. Verify the host access mode and allowed source identity on the dedicated port before installation. |
 | cert-manager, External Secrets, Reflector and Reloader | Their controller permissions include the Secrets they issue, read, copy or watch. The approvals application receives a leaf key, its own secrets and trust bundles. No controller gets new cluster RBAC in this draft. |
-| External Traefik, the approval gate and cloudflared | Traefik can read the app serving Secret and connect to the app. The gate terminates the tunnel connection with the approval-only TLS key and connects to Traefik. Cloudflared connects to the gate. All three are trusted along with Cloudflare's handling of the client-address header. |
+| External and internal Traefik, the approval gate and cloudflared | Both Traefik chart roles get, list and watch Secrets cluster-wide. Only external Traefik has the app ingress allow. The gate terminates the tunnel connection with the approval-only TLS key and connects to external Traefik. Cloudflared connects to the gate. Cloudflare is trusted with the client-address header. |
 | Authentik, 1Password, CNPG and database administrators | Administer authentication or server-side values. CNPG and its backups contain sealed phone rows. The live allow directory and the app's sealing key control whether a row works. |
-| Existing v1 `dev/dev-env` identity and holders of privileged RBAC grants | The v1 operator-tier identity is outside the new list. Review its broad role and all active or standing privileged grants. |
+| Existing v1 `dev/dev-env` identity and holders of privileged RBAC grants | The v1 operator-tier Role grants cluster-wide pod exec and service or pod proxy. This identity is outside the v2 guard. Check whether it is still running and whether Tom accepts it as trusted, and review active or standing privileged grants before exposure. |
 
 
 
