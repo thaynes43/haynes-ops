@@ -80,7 +80,8 @@ to 17 other apps down at some point: 16 on the same tick as today, 3 of slskd 30
 ## 4. While the lane holds
 
 - **How long:** no fixed limit. Every tick reads again. 45 minutes without three apps down together end it.
-- **Still broken then:** `failed`, and the revert is owed (ran for the check and for a crash loop).
+- **Still broken then:** `failed`, and the revert is owed (ran for the check, a crash loop and a pod that stays not Ready). The hold keeps
+  which pods were Ready before it, and forgets their restarts during it.
 - **What stays failed after the outage** (a finished Job, an alert, a HelmRelease that gave up) is judged by the time it happened. It may never
   go away by itself, so the item stays held and the next morning message asks a person.
 - **Log:** `not charged, something shared may be down: #4869`; the record names the apps and the minute.
@@ -115,6 +116,7 @@ check can page, after the usual 10 failures, so each needs approval.** Each new 
 - Fewer than 3 other apps down is not seen: a registry, one app's own database, the GPU node. Two reads help only when it is short.
 - An ordinary app that itself breaks three others is held until the person rule applies. The morning message names it.
 - A real crash loop, restart, alert or failed Job is charged one tick (15 minutes) later than today.
+- A restart in an outage that no tick saw, for example by day, is still charged if the soak was open: a restart is counted, not timed (ran).
 - When Prometheus gives no answer, the morning message only counts the update as still being checked.
 - An outage counts from its third app. On 11-09 qbittorrent and slskd failed half an hour before the third, probably for the same reason. Had
   one of them just been updated, it would have been charged.

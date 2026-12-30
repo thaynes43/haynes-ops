@@ -456,7 +456,8 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? [x.not_proved ? 'recovery not confirmed' : 'not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
   }));
-  group('CHECKING:', checksKnown ? facts.checking.filter(x => x.others_down).map(x => `- ${prName(x, cfg)}: ${heldWords(x)}`) : []);
+  const held = checksKnown ? facts.checking.filter(x => x.others_down).map(x => `- ${prName(x, cfg)}: ${heldWords(x)}`) : [];
+  group('CHECKING:', [...held.slice(0, 5), ...(held.length > 5 ? [`- ${held.length - 5} more held`] : [])]); // the groups below need room
   group('PR CHECKS:', waits.ci);
   group('HELD:', waits.held);
   group('WAITING:', waits.waiting);

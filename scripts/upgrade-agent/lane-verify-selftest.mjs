@@ -1561,12 +1561,12 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 // 2026-11-09 it has its own real samples, on 2026-12-25 it plays `as`, an app that really failed.
 {
   const outages = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/gatus-outages.json'), 'utf8')).outages;
-  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {} }) => {
+  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {}, minute = i => i * 15 }) => {
     const { first, failed } = outages[day], t0 = Date.parse(first), start = Date.parse(`${day}T${at}Z`), shift = T1 - start, hhmm = t => iso(t).slice(11, 16);
     const asId = fg.definitions.find(d => as && d.names.includes(as.split('_')[1]))?.ks, out = { path: [], events: [], lines: [] };
     let prev = null, doc = null;
     for (let i = 0; i < n; i++) {
-      const w = world(), now = T1 + i * 900e3, when = hhmm(now - shift);
+      const w = world(), now = T1 + minute(i) * 60e3, when = hhmm(now - shift);
       w.ks.items.push(...checked(checkedIds.filter(id => id !== asId && !ksOf(w, id))));
       w.gatusAt = (to, seconds) => { // on the real minutes; seerr plays `as`, which then has no series of its own
         const all = minutes(to, seconds, t0 + shift, (key, name, t) => {
@@ -1631,6 +1631,19 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   // a container that crashes over and over is read as a crash loop on one tick and as restarted on the next
   for (const [crashAt, cls] of [[0, 'restart-growth'], [15, 'crash-loop']]) blames(await night({ ...noon, n: 8, edit: (w, when) => { if (when < '12:30') return; if (Number(when.slice(3)) % 30 === crashAt) CRASH('00:00', '23:59')(w, when); else podsIn(w, 'media', 'seerr-')[0].status.containerStatuses[0].restartCount = 5; } }),
     `M2, a container that crashes over and over, read as a crash loop only at :${crashAt || '00'} and :${crashAt + 30}`, '12:45', cls);
+  // a hold keeps the pods that were Ready before it: one that never gets Ready again is still charged
+  const down16 = (key, when) => (['comfyui', 'studio', 'outline', 'grafana'].includes(key.split('_')[1]) && when >= '12:28' && when <= '12:44' ? false : null), hit = { ...noon, n: 9, gatus: down16 };
+  const restarts = n => w => { podsIn(w, 'media', 'seerr-')[0].status.containerStatuses[0].restartCount = n; };
+  blames(await night({ ...hit, check: when => (when >= '12:29' ? false : null), edit: SICK('12:29', '23:59') }), 'hold A, a pod that is not Ready since the outage, for good', '13:30', 'not-ready');
+  blames(await night({ ...noon, n: 9, edit: (w, when) => { SICK('12:29', '23:59')(w, when); w.gatusUnreadable = when === '12:45'; } }), 'hold B, a pod not Ready for good, and one tick without an answer from Prometheus', '13:00', 'not-ready');
+  blames(await night({ ...hit, edit: (w, when) => { SICK('12:45', '23:59')(w, when); CRASH('12:29', '12:44')(w, when); } }), 'hold C, a crash loop in the outage, then not Ready for good', '13:30', 'not-ready');
+  // but nothing that happened during the hold: a restart that only a much later tick sees, a pod replaced; and the soak starts again
+  const later8 = await night({ ...hit, minute: i => (i < 2 ? i * 15 : 480 + i * 15), edit: (w, when) => { SICK('12:29', '12:40')(w, when); if (when > '12:40') restarts(3)(w); } });
+  ok(later8.path.join() === '12:15 cannot-tell,12:30 not-yet,20:45 cannot-tell,21:00 verified', '1605 hold D: a restart in the outage, after the last tick that saw it, is not charged hours later', said(later8));
+  const swapped = await night({ ...hit, edit: (w, when) => { SICK('12:29', '13:15')(w, when); if (when > '13:15') podsIn(w, 'media', 'seerr-')[0].metadata.uid = 'new'; } });
+  ok(swapped.rec.verdict === 'verified' && swapped.recs['13:30'].mem.stable.moves['Deployment/media/seerr'] === 1 && !Object.keys(swapped.rec.mem.stable.replaced).length, '1605 hold E: a pod that was held and then replaced is no churn', said(swapped));
+  const soaked = await night({ ...hit, edit: SICK('12:29', '12:45') });
+  ok(soaked.path.join() === '12:15 cannot-tell,12:30 not-yet,12:45 not-yet,13:00 cannot-tell,13:15 verified' && factOf(soaked.recs['13:00'], 'stable').result === 'waiting', '1605 hold F: Ready again, the pods are recorded and read once more before it is verified', said(soaked));
   const crashing = world(); CRASH('00:00', '23:59')(crashing, '12:00');
   const o2 = { prs: [4869], own: true, cfg: { write_history_events: true } }, n1 = await tick(crashing, o2), n2 = await tick(crashing, { ...o2, now: T1 + 20 * 3600e3, prev: n1.memory, doc: n1.doc }), n3 = await tick(crashing, { ...o2, now: T1 + 20 * 3600e3 + 900e3, prev: n2.memory, doc: n1.doc });
   ok([n1, n2, n3].map(r => r.rec(4869).verdict).join() === 'not-yet,not-yet,failed', '1605 M2: reads of two nights do not count together, two of one night do', [n1, n2, n3].map(r => r.rec(4869).verdict).join());

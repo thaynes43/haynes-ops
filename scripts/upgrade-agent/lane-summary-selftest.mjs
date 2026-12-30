@@ -69,8 +69,10 @@ section('1. quiet night and modes');
   ok(heldText.endsWith(', 2 still being checked\nCHECKING:\n- #1 app-1: held: 4 other apps were down too'), 'an update that is held while other apps are down is named, one that only waits is not', heldText);
   const askText = compose({ verify: { a: heldRec(1, { needs_person: true, verdict: 'cannot-tell' }) } }).morning.text;
   ok(lines(askText).slice(1).join() === 'NEED YOU:,- #1 app-1: held: 4 other apps were down too; open 1 night', 'one that asks a person stands only under NEED YOU', askText);
-  const many = compose({ verify: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`h${i}`, heldRec(100 + i)])) }).morning;
-  ok(bytes(many.text) <= 1000 && many.lines_cut > 0 && /\+\d+ more$/.test(many.text), 'forty held updates stay within the limit');
+  const heldRows = n => lines(compose({ verify: Object.fromEntries(Array.from({ length: n }, (_, i) => [`h${i}`, heldRec(100 + i)])), records: mfx.records }).morning.text);
+  const rows25 = heldRows(25), from25 = rows25.indexOf('CHECKING:'), after25 = rows25.slice(from25 + 7);
+  ok(rows25.slice(from25 + 1, from25 + 6).every(l => /^- #1\d\d app-1\d\d: held: 4 other apps were down too$/.test(l)) && rows25[from25 + 6] === '- 20 more held' && after25[0] === 'PR CHECKS:' && after25.join() === heldRows(0).slice(-after25.length).join(), 'of 25 held updates five are named and the rest counted; the groups below are not cut', rows25.join(' | '));
+  ok(heldRows(5).filter(l => /held: 4 other/.test(l)).length === 5 && !heldRows(5).some(l => /more held/.test(l)), 'five held updates are all named');
   ok(!compose({ verify: null }).morning.text.includes('CHECKING'), 'unreadable checks name nothing');
 }
 

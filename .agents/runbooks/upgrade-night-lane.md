@@ -2069,6 +2069,10 @@ app check: at least 10 minutes after the first, in the same night. `pods` and `s
 first read, because a crashing container shows now in one, now in the other. The revert of a real
 crash loop comes one tick later. `churn` needs no second read: it has already seen three replacements.
 
+A hold keeps which pods were Ready before it. A pod that never gets Ready again is therefore
+`failed` once the others have answered for 45 minutes. Its restarts and replacements during the
+hold are forgotten, and once it is Ready again the pods are recorded anew and read once more.
+
 A recovery (after a revert) is held by the same rule but never asks a person early: that would
 end it as `recovery-failed`. If Prometheus does not answer once, that tick asks no more about
 other apps.
@@ -2655,8 +2659,8 @@ carry. The `short_name` fact shortens the package path before capping it.
    "outside the merge window". `data.morning` keeps it in `facts.pilot_night`.
 3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `CHECKING`, `PR CHECKS`, `HELD` and
    `WAITING` in that order. `CHECKING` names only the updates that are not charged because other
-   apps were down too (OP1605): the update may have broken them. The others that are still being
-   checked are only counted, on line 1. Verifier escalations and history review count under `NEED YOU`.
+   apps were down too (OP1605): the update may have broken them. It names five and counts the
+   rest (`N more held`). The others that are still being checked are only counted, on line 1. Verifier escalations and history review count under `NEED YOU`.
    A final practice escalation counts only in the summary window that contains its
    final verdict time (`verdict_at`). Records without that timestamp stay visible.
    A failed merge of the lane that it gave up on, or has not taken back when the last run

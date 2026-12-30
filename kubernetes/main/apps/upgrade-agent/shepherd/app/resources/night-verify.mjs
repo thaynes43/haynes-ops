@@ -1001,7 +1001,11 @@ async function holdShared(rec, sharedPart, sc, ctx) {
     Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
     if (found[0].apps) rec.others_down = found[0].apps.length;
     if (sharedPart || when.some(Boolean)) rec.ask_now = true;
-    if (when.includes(null)) rec.baseline = null;
+    if (!when.includes(null) || !rec.baseline) continue;
+    // keep which pods were Ready before, so that one not Ready for good is charged after the hold; forget their
+    // restarts and last state, so that nothing that happened during the hold is
+    rec.baseline = { ...rec.baseline, held: true, pods: Object.fromEntries(Object.entries(rec.baseline.pods).map(([uid, p]) => [uid, { ...p, restarts: {} }])) };
+    rec.mem.stable = { ...rec.mem.stable, last: {} };
   }
   const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now) : null;
   if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.others_down = o.apps?.length; rec.ask_now = !!o.apps; }
@@ -1095,6 +1099,7 @@ export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}, 
   if (parts.length) return { fact: fold('stable', parts), baseline: prior, mem };
   if (maint.length) return { fact: fact('stable', 'waiting', `${maint.join('; ')}: not the update's; the pods are recorded again at ${iso(now)}`), baseline: rolloutDone ? record() : null, mem, rebaselined: true };
   if (!rolloutDone) return { fact: fact('stable', 'waiting', `the ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} are Ready with no new restarts, and the rollout is not complete now`), baseline: prior, mem };
+  if (prior.held) return { fact: fact('stable', 'waiting', `Ready again after a failure that was not charged; the pods are recorded again at ${iso(now)}`), baseline: record(), mem };
   if (observeAfter !== null && Date.parse(prior.at) < observeAfter) return { fact: fact('stable', 'waiting', 'the exact rollout changed and needs a new stability observation'), baseline: record(), mem };
   const detail = `the same ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} (${Math.round(age / 1000)} s ago) are Ready now with no new restarts`;
   mem.passed = { at: iso(now), detail };
