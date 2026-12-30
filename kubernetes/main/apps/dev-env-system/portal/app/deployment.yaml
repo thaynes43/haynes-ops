@@ -76,7 +76,12 @@ spec:
           type: RuntimeDefault
       containers:
         - name: portal
-          # Current pin: dev-env main 2a6dd173 (dev-env#1388, OP1547, and dev-env#1394, OP219); publish run 52623228012 signed and verified this exact digest.
+          # Current pin: dev-env main 7fcb975f (dev-env#1396 and dev-env#1459, OP219); publish run 52789479245 signed and verified this exact digest.
+          # An Ask push opens one request with Approve and Deny at the bottom, not the full board. The old ?ask= link of every push forwards to it, so the keeper stays as it is.
+          # After an answer on the board, the page of that one request shows the receipt.
+          # The image also holds the phone approval app (dev-env#1438, #1447, #1454). It starts only with the approval-private or approval-public argument, and this Deployment sets none.
+          # Rollback target: sha-2a6dd17@sha256:7a24f64f149a82bfe2df376ddb8839f099e71c6f3a32701609c80f23d331da05.
+          # Was dev-env main 2a6dd173 (dev-env#1388, OP1547, and dev-env#1394, OP219); publish run 52623228012 signed and verified that digest.
           # The page of one open session gains a "Resources" part: requested, configured and actual CPU and memory, the /tmp cap and free HOME.
           # It says Unknown where the operator has no reading. During a routine Claude login refresh Remote Control reads "login changing over", not "login required" (dev-env#1370).
           # A slow or failed sign-in shows a page that leads back to the same request if the login can still be matched, and otherwise to the Asks list (dev-env#1394).
@@ -84,13 +89,13 @@ spec:
           # /readyz does not ask the database: after a pin, sign in anew and open one session page before calling it proved.
           # With operator sha-e0dfaa2 it works too: Resources says Unknown, and a refresh still reads "Login required".
           # Also since b0bcebdd: shared session types, pgx 5.14.1 and Go 1.27.5.
-          # Rollback target: sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325.
+          # Its rollback target was sha-b0bcebd@sha256:20e2e40f0a1afce4a1693cc73a64fd78f70aab9352356fd4211d622fab16b325.
           # Was dev-env 2.117.0 b0bcebdd (dev-env#1340, OP1357); publish run 51115274126 signed and verified that digest.
           # The launch form offers claude-opus-5-5 (default, first), claude-sonnet-5-5, claude-opus-5-6 and claude-sonnet-5-6.
           # Since ce5a6eb the portal binary also gains the shared session-status types the 2.116.1 operator already serves and dependency bumps; web/portal itself changed only in tests.
           # Its rollback target was sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367.
           # Was source dev-env#1266 ce5a6eb9 (OP945), which returns users to the selected Ask after sign-in; publish run 45639703227.
-          image: ghcr.io/thaynes43/dev-env-portal:sha-2a6dd17@sha256:7a24f64f149a82bfe2df376ddb8839f099e71c6f3a32701609c80f23d331da05
+          image: ghcr.io/thaynes43/dev-env-portal:sha-7fcb975@sha256:6b4b6a2f5c5cb9694535e07305862104197ad828ca63392db7491a49fe2fe6bb
           imagePullPolicy: IfNotPresent
           ports:
             - name: https

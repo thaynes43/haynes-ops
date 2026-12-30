@@ -37,8 +37,23 @@ spec:
           type: RuntimeDefault
     controllers:
       main:
-        replicas: 1
+        replicas: 2
         strategy: RollingUpdate
+        rollingUpdate:
+          unavailable: 0
+          surge: 1
+        pod:
+          # Allow for the 10s preStop and a scan upload lasting up to 10 minutes.
+          terminationGracePeriodSeconds: 660
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: *app
+                  app.kubernetes.io/instance: *app
+                  app.kubernetes.io/controller: main
         annotations:
           reloader.stakater.com/auto: "true"
         initContainers:
@@ -77,7 +92,7 @@ spec:
           migrate:
             image: &image
               repository: ghcr.io/thaynes43/wowforever
-              tag: 0.15.0@sha256:c903cf63b9cdb77cddc4017a33b004a24983c94fb3ee628ac859dcd8b02ff0b7
+              tag: 0.16.0@sha256:af91e8b8dc70406e3323cd6c4a939b634ee0f3ef62fe5ee27c80af3bc0d0cee0
               pullPolicy: IfNotPresent
             workingDir: /app/migrate
             command:
@@ -160,8 +175,22 @@ spec:
               limits:
                 memory: 1Gi
       mcp:
-        replicas: 1
+        replicas: 2
         strategy: RollingUpdate
+        rollingUpdate:
+          unavailable: 0
+          surge: 1
+        pod:
+          terminationGracePeriodSeconds: 45
+          topologySpreadConstraints:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: *app
+                  app.kubernetes.io/instance: *app
+                  app.kubernetes.io/controller: mcp
         annotations:
           reloader.stakater.com/auto: "true"
         containers:
