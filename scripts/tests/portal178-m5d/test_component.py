@@ -725,24 +725,38 @@ def route_violations(doc):
 
 
 def approval_app_config_valid(raw, portal_issuer):
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate approval app key")
+        return result
+
     try:
-        config = json.loads(raw)
+        config = json.loads(raw, object_pairs_hook=unique_keys)
     except (TypeError, ValueError):
         return False
-    if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+    if not isinstance(config, dict) or config.get("enabled") is not True:
         return False
     if set(config) == {"enabled"}:
         return True
     if set(config) != {"enabled", "issuer", "subjectSha256", "vapidPublicKey"}:
         return False
-    if config["enabled"] is not True or config["issuer"] != portal_issuer:
+    if not isinstance(portal_issuer, str) or not portal_issuer or config["issuer"] != portal_issuer:
         return False
     digest, vapid = config["subjectSha256"], config["vapidPublicKey"]
-    # The held enrollment draft carries these two explicit placeholders.
-    if (digest, vapid) == ("OWNER-DIGEST-PENDING", "VAPID-PUBLIC-KEY-PENDING"):
-        return True
-    return (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
-            and isinstance(vapid, str) and re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid) is not None)
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    if not isinstance(vapid, str) or not re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid):
+        return False
+    point = base64.urlsafe_b64decode(vapid + "=")
+    if point[0] != 4:
+        return False
+    # DER SubjectPublicKeyInfo header for an uncompressed P-256 public point.
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+    return subprocess.run(
+        ["openssl", "ec", "-pubin", "-inform", "DER", "-check", "-noout"],
+        input=prefix + point, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
 
 
 def registered_input_violations(docs):
@@ -2023,7 +2037,7 @@ class RegisteredInputsTest(unittest.TestCase):
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, REGISTERED_PORTAL_IMAGE)
         # dev-env main 46a2dd55 (dev-env#1462, OP219), signed and verified by publish run 52812591815.
-        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-46a2dd5@sha256:53ec3b02e01d1b3cd4c7b36fe30f976487121acfc40658e0c925e87beff4ba76")
+        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-ba4a1d8@sha256:06b4909a20a50164de5da8951ff0cf699356c4a59620207f2191252fd31cfe02")
         self.assertEqual(expand_config_files(mounted_files(deployment), self.docs), PRODUCTION_FILES)
 
     def test_public_ca_bundles_are_pinned_certificates_only(self):
