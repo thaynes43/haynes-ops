@@ -571,6 +571,12 @@ const real = await twice(world());
   ok(f1.f.result === 'waiting' && soon.f.result === 'waiting' && f2.f.result === 'fail' && f2.f.class === 'not-ready', '1601 M3: one failed sample, or two reads under 600 s apart, is not yet; a second read 600 s later fails', JSON.stringify([f1.f, soon.f, f2.f]));
   const well = await direct(T2 + 600e3, up, f1.next), again = await direct(T2 + 1200e3, down, well.next);
   ok(well.f.result === 'pass' && !Object.keys(well.next).length && again.f.result === 'waiting', '1601 M3: a pass between two failures starts the count again', JSON.stringify([well, again]));
+  // the same over whole ticks: what the record keeps between them
+  const bad = Object.assign(world(), { gatusFailed: true }), run = async steps => { let prev = null, doc, out = []; for (const [w, now] of steps) { const t = await tick(w, { prs: [pr], own: true, now, prev, doc }); prev = t.memory; doc = t.doc; out.push(factOf(t.rec(pr), 'app-check').result); } return out.join(); };
+  const gap = await run([[world(), T1], [bad, T2], [Object.assign(world(), { gatusUnreadable: true }), T3], [bad, T3 + 900e3], [bad, T3 + 1800e3]]);
+  ok(gap === 'unreadable,waiting,unreadable,waiting,fail', '1601: an unreadable tick between two failing reads starts the count again', gap);
+  const nextNight = await run([[world(), T1], [bad, T2], [bad, T2 + 19 * 3600e3], [bad, T2 + 19 * 3600e3 + 900e3]]);
+  ok(nextNight === 'unreadable,waiting,waiting,fail', '1601: failing reads of two nights do not count together, two of one night do', nextNight);
   r = await judged(Object.assign(world(), { gatusFailed: true, gatusFlapped: true }), {}, third);
   ok(r.rec.verdict === 'cannot-tell' && !r.events.length && /internal_seerr failed at .*but not every sample in the 300 s before the update passed/.test(r.app.detail), '1601 M3: a check that flapped before the update is cannot tell when it fails, also on the third tick', JSON.stringify(r.app));
   const leafOf = { app: { name: 'seerr', key: 'internal_seerr' } }, pilotAt = (v, before) => direct(T2, v, {}, before, leafOf);
@@ -973,6 +979,9 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(Buffer.byteLength(k.memory) <= 9000 && k.summary.trimmed === 1 && k.summary.compacted > 0 && openKept.length === 4 && openKept.every(x => x.baseline?.pods) && openKept.some(x => x.compacted),
     'memory over max_state_bytes: the final record goes first, then the open ones lose their details and keep their recorded pods', `${Buffer.byteLength(k.memory)} bytes ${JSON.stringify(k.summary)}`.slice(0, 400));
   ok(/\(facts and other changes cut to keep data\.verify within max_state_bytes/.test(k.table), 'memory: the morning view says when a record\'s details were cut');
+  const named = JSON.parse((await tick(world())).memory); for (const x of Object.values(named.items)) x.not_checked = 'not checked: x';
+  const cut = Object.values(JSON.parse((await tick(world(), { cfg: { max_items_per_tick: 1, max_state_bytes: 9000 }, now: T2, prev: JSON.stringify(named) })).memory).items).filter(x => x.compacted && x.verdict_at !== iso(T2));
+  ok(cut.length && cut.every(x => x.not_checked === 'not checked: x'), '1601 L1: a record whose details were cut still names what was not checked', String(cut.length));
   const k2 = await tick(world(), { cfg: { max_state_bytes: 9000 }, now: T2, prev: k.memory });
   ok([4869, 4870, 4873, 4874].every(n => k2.summary.verdicts.verified.includes(n)) && Buffer.byteLength(k2.memory) <= 9000, 'memory over budget: the next tick still verifies the open items against the kept pods', JSON.stringify(k2.summary.verdicts));
   const kc = await tick(world(), { cfg: { max_items_kept: 2 } });

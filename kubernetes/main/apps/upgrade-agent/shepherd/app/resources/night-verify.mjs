@@ -883,6 +883,7 @@ export function pilotImageFact(w, pods, image, expected, after = null) {
 }
 
 // seen, next: the memory of twice() (a failure counts on its second read; the pilot's at once).
+const CHECK_READ_GAP_MS = 2 * 3600e3;
 export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen = {}, next = {}) {
   // The pilot keeps the name rule its pre-merge witness used: the map is not read for it.
   const declared = pilot ? null : ctx.cfg?.gatus_endpoints, invalid = pilot ? null : gatusMapWhy(declared);
@@ -1315,7 +1316,9 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     (!pilot || (pinned?.result === 'pass' && !ro.noPodRan));
   const oldRollout = prior.mem?.app_rollout;
   if (gatusEndpoints(sc, ctx.ks).names.length) rec.mem.app_rollout = appReady ? (oldRollout?.signature === ro.signature && Number.isFinite(Date.parse(oldRollout.at)) && Date.parse(oldRollout.at) >= Date.parse(change.merged_at) && Date.parse(oldRollout.at) <= now ? oldRollout : { at: iso(now), signature: ro.signature }) : null;
-  const app = await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot, seen.failing, rec.mem.failing);
+  // two failing reads count together only in one night: after a longer gap the count starts again
+  const sameNight = now - Date.parse(prior.verdict_at) <= CHECK_READ_GAP_MS;
+  const app = await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot, sameNight ? seen.failing : {}, rec.mem.failing);
   rec.facts.push(app);
   rec.not_checked = app.not_checked;
   const ex = im.result === 'pass' ? factExercised({ ...u, crons: cronsLeft(u.crons, im, versionKindOf(upd.type)) }, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);

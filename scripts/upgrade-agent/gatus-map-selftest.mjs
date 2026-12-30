@@ -59,6 +59,15 @@ function driftOf(defs, declared) {
     if (!endpoints) { out.push(`${key}: its config.yaml has no list of named endpoints`); continue; }
     const names = [...new Set(endpoints.map(e => e.name))], on = new Set(endpoints.filter(e => e.enabled).map(e => e.name)), off = names.filter(n => !on.has(n));
     for (const n of names) { if (!owner.has(n)) owner.set(n, key); else if (appOf(owner.get(n)) !== appOf(key)) out.push(`${key}: endpoint ${n} is declared in ${owner.get(n)} too; the verifier cannot tell the two apart`); }
+    // the map has one reason per name: with a DNS check and a real one under the same name the
+    // real one would be named as no proof
+    const ofApp = defs.filter(d => appOf(d.key) === appOf(key)), all = ofApp.flatMap(d => d.endpoints || []);
+    const mixed = [...new Set(all.map(e => e.name))].filter(n => new Set(all.filter(e => e.name === n).map(e => !!e.dns)).size > 1);
+    if (mixed.length) {
+      if (ofApp[0].key === key) out.push(`${key}: endpoint ${mixed.join(', ')} only asks DNS in one place and more in another; give the two different names`);
+      byNs.set(ns, [...(byNs.get(ns) || []), ...mixed]); // named here, not again as unread below
+      continue;
+    }
     if (!name.endsWith('-gatus-ep')) continue;
     const read = V.gatusEndpoints({ own: ['x/x'] }, { items: [{ metadata: { namespace: 'x', name: 'x' }, status: { inventory: { entries: [{ id: `${ns}_${name}__ConfigMap` }] } } }] }, { declared });
     byNs.set(ns, [...(byNs.get(ns) || []), ...read.names, ...read.off]);
@@ -100,7 +109,9 @@ for (const [what, change, key, says] of [
   ['a DNS question without its entry', c => { delete c.map[DNS]; }, DNS, '{"names":["dash"],"other":{"dash":"dns"}}'],
   ['a DNS question with another reason', c => { c.map[DNS].other.dash = 'another-system'; }, DNS, '"other":{"dash":"dns"}}'],
   ['a check that no longer only asks DNS', c => { c.defs[4] = at(DNS, 'dash'); }, DNS, 'remove its entry'],
-  ['a check that now only asks DNS', c => { c.defs[0] = at(PLAIN, '?plain'); }, PLAIN, '{"names":["plain"],"other":{"plain":"dns"}}'],
+  ['a check that now only asks DNS', c => { c.defs[0] = at(PLAIN, '?plain'); c.defs[1] = at(`${PLAIN}-external`, '?plain'); }, PLAIN, '{"names":["plain"],"other":{"plain":"dns"}}'],
+  ['a DNS and a real check under one name', c => { c.defs[4].endpoints.push({ name: 'dash', enabled: true, dns: false }); }, DNS, 'give the two different names'],
+  ['the same in the app\'s external definition', c => { c.defs.push(at(`${DNS}-external`, 'dash')); }, DNS, 'give the two different names'],
   ['other names in the entry', c => { c.map[WEB].names[0] = 'web'; }, WEB, 'write'],
   ['a name the entry does not have', c => { c.defs[2] = at(WEB, 'web-shell', 'web-api', 'web-new'); }, WEB, '{"names":["web-shell","web-api","web-new"],"other":{"web-api":"another-system"}}'],
   ['an endpoint added in an app without an entry', c => { c.defs[0] = at(PLAIN, 'plain', 'plain-web'); }, PLAIN, '{"names":["plain","plain-web"]}'],
