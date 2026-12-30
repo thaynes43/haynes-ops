@@ -714,7 +714,7 @@ spec:
       # advances every open Fix run by one pass. While the audited episode_fix_engine setting is off,
       # which is the default, it reads the database, ends or takes back what was already started, and
       # starts nothing. The job ends in seconds when no run is open. TO STOP THE FEATURE TURN THAT SETTING
-      # OFF; do not suspend this CronJob: an open run would keep its download, and the alert pages.
+      # OFF; do not suspend this CronJob: an open run would keep its download, and an alert comes.
       # Forbid: one job at a time (a run also has a lease of its own, so a job started by hand beside
       # this one does no harm). While a pass is slow, one job goes on for up to 3.5 hours: 1 hour in
       # which it takes runs up, half an hour for the last pass, and 2 hours in which a pass may not leave
@@ -724,8 +724,8 @@ spec:
       # memory 1Gi, not the others' 512Mi: it holds up to four shows with their histories at once, not
       # measured yet, and running out of memory would kill it in the middle of an exchange.
       # After a killed job the next one goes on once the lease is over; Sonarr itself keeps the old file
-      # meanwhile (D-16 decisions 6 and 14 say what is left open). ./lokirule.yaml pages for a run that
-      # needs a person, ./prometheusrule.yaml when this job does not run or never succeeds.
+      # meanwhile (D-16 decisions 6 and 14 say what is left open). ./lokirule.yaml has the alerts for a run
+      # that needs a person, ./prometheusrule.yaml those for a job that does not run or never succeeds.
       # Needs SONARR_, RADARR_, LIDARR_ and BAZARR_API_KEY, SABNZBD_API_KEY, SEERR_API_KEY and DATABASE_URL
       # from haynesnetwork-secret (URLs default in-cluster).
       sync-episode-fix:

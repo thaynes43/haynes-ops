@@ -13,7 +13,8 @@
 # stalled; a deleted release came back) and WatchlistAccountUnreadable and
 # WatchlistRegistryRunsFailing are warnings (notices that come before a page).
 # EpisodeFixNeedsPerson is critical: an episode's file may be in the wrong place, or
-# a repair is stuck. These rules read logs, so they are silent when the job that
+# a repair is stuck. EpisodeFixToLookAt is a warning that reaches the phone in the
+# daytime, by a route of its own (`pushover-daytime`, by alertname). These rules read logs, so they are silent when the job that
 # writes them does not run; for the one-press Fix ./prometheusrule.yaml covers that.
 groups:
   - name: haynesnetwork-mam-governor
@@ -199,29 +200,48 @@ groups:
     # The one-press Fix (haynesnetwork ADR-130 / DESIGN-055 D-16 decision 15). Runbook:
     # https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
     rules:
+      # The sync-episode-fix CronJob (every 2 minutes) logs `[episode-fix] needs_person
+      # {runId, show, episode, state, why, since}` at error level, for as long as a
+      # person has to look; `why` joins its reasons with a comma. It reads the
+      # database, so a run is told on every start of the job, and every 30 minutes
+      # inside a long one, until it ends or staff close it (`fix-unmark`, `fix-close`):
+      # no window can miss it, and 1h keeps the alert from ending in between. It ends
+      # about an hour after the run was closed. A healthy or waiting run logs nothing.
+      # `show` is a title in our own library.
+      #
+      # Two alerts: each line belongs to exactly one of them. Only the two reasons that are
+      # known to have time wait for the day; any other one, also a new one that these
+      # rules do not know, comes at once.
+      #
+      # The phone cuts a message at 1024 characters, labels included, and puts all
+      # firing runs into one. Keep the texts this short, so that two runs fit.
       - alert: EpisodeFixNeedsPerson
-        # The sync-episode-fix CronJob (every 2 minutes) logs `[episode-fix]
-        # needs_person {runId, show, episode, state, why, since}` at error level,
-        # once per run on each start, for as long as a person has to look: `overdue`
-        # (still open an hour after its 24 hours), `mark_left` (ended, and a file
-        # still has the Keep Mark), `needs_staff`, `old_file` (ended, and nobody
-        # knows where the old file is); `why` joins them with a comma. A healthy or
-        # waiting run and one that the switch holds log nothing. It reads the
-        # database, so an ended run is told until staff close it with `fix-unmark`
-        # or `fix-close`: no window can miss it. A job can take an hour and more,
-        # hence 1h: the alert does not flap then, and it ends about an hour after the
-        # run was closed. `show` is a title in our own library.
+        # `overdue`: still open an hour after its 24 hours. `needs_staff`: it stopped
+        # half way. `old_file`: ended, and nobody knows where the old file is.
         expr: |
-          sum by (app, runId, show, episode, state, why) (count_over_time({app="haynesnetwork", container="main"} |= "[episode-fix] needs_person" | json [1h])) > 0
+          sum by (runId, show, episode, why) (count_over_time({app="haynesnetwork", container="main"} |= "[episode-fix] needs_person" | json | why !~ "(mark_left|held)(,(mark_left|held))*" [1h])) > 0
         for: 0m
         annotations:
           summary: >-
-            A one-press Fix needs a person: {{ $labels.show }}, {{ $labels.episode }} ({{ $labels.why }}).
-            `overdue`: it is stuck and still open; `mark_left`: a file still reads as the best quality,
-            so Sonarr upgrades nothing over it; `needs_staff`: it stopped half way, both files are
-            named in its report; `old_file`: it is not certain where the old file is. Delete nothing.
-            Read the run's report first (fix-show --run {{ $labels.runId }}), then:
-            https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+            A one-press Fix needs a person:
+            {{ if match "old_file" $labels.why }}the old file may be lost{{ else if match "needs_staff" $labels.why }}it stopped half way{{ else }}it is stuck{{ end }}.
+            Delete nothing. Run fix-show first, then OPS-020 section 9.
           runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
         labels:
           severity: critical
+      - alert: EpisodeFixToLookAt
+        # On the phone from 9 to 21 o'clock only: Alertmanager's `pushover-daytime`
+        # route names this alert. `mark_left`: ended, and a file still has the Keep
+        # Mark, so Sonarr takes no upgrade for it. `held`: the engine was switched off
+        # after the run had exchanged its files, and a day has passed since its end.
+        expr: |
+          sum by (runId, show, episode, why) (count_over_time({app="haynesnetwork", container="main"} |= "[episode-fix] needs_person" | json | why =~ "(mark_left|held)(,(mark_left|held))*" [1h])) > 0
+        for: 0m
+        annotations:
+          summary: >-
+            A one-press Fix waits for a person:
+            {{ if match "held" $labels.why }}the engine is off and it cannot end{{ else }}a file still has its Keep Mark{{ end }}.
+            Delete nothing. Run fix-show first, then OPS-020 section 9.
+          runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+        labels:
+          severity: warning

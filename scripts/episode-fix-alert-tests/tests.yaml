@@ -28,7 +28,7 @@ tests:
       - eval_time: 87m
         alertname: EpisodeFixScheduleDead
         exp_alerts: &dead
-          - exp_labels: {severity: critical, namespace: frontend, cronjob: haynesnetwork-sync-episode-fix}
+          - exp_labels: {severity: warning, namespace: frontend, cronjob: haynesnetwork-sync-episode-fix}
       - {eval_time: 119m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}
       - {eval_time: 121m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
       - {eval_time: 119m, alertname: EpisodeFixJobStuck, exp_alerts: []}
