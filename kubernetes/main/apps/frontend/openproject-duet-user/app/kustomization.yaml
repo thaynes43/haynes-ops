@@ -6,7 +6,7 @@ resources:
   - externalsecret.yaml
   - job-base.yaml
 patches:
-  - path: job-dry-run.yaml
+  - path: job.yaml
     target:
       kind: Job
       name: openproject-duet-user
