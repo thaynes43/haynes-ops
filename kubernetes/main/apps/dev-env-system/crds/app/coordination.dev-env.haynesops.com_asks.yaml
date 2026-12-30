@@ -4,8 +4,8 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main commit b113a5051c0dcd5cf38393f0d69134564033fae4 (PR 1253, OpenProject #945).
-# The generated body below the document separator has SHA-256 2bb4dc2a3c6884b72b32366da25dbaef8b3b1584adc8ac918c69d3b4706ddfdf.
+# Source: dev-env main commit e0966404ecf4fe8fb023398e59a520a6bb5f2d1c (PR 1464, OpenProject #1612).
+# The generated body below the document separator has SHA-256 259bdb1f6c355c31c9d7899a5831ee753eeb9001c5c0b0486ee156872e8cba8b.
 #
 # Keep it in step with the operator: copy a changed file here before (or with) the pin
 # that writes its new fields.
@@ -308,6 +308,22 @@ spec:
                 - answeredAt
                 - answeredBy
                 type: object
+              closure:
+                description: Closure is set by the operator when the requester has
+                  ended.
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  reason:
+                    enum:
+                    - requester-ended
+                    maxLength: 15
+                    type: string
+                required:
+                - at
+                - reason
+                type: object
               state:
                 enum:
                 - open
@@ -328,6 +344,11 @@ spec:
               rule: self.state != 'answered' || has(self.answer)
             - message: only an answered ask has an answer
               rule: self.state == 'answered' || !has(self.answer)
+            - message: only a withdrawn ask has a closure
+              rule: self.state == 'withdrawn' || !has(self.closure)
+            - message: closure is recorded when an open ask is withdrawn
+              rule: '!has(self.closure) || has(oldSelf.closure) || oldSelf.state ==
+                ''open'''
         required:
         - spec
         type: object
@@ -343,6 +364,12 @@ spec:
         - message: an info or approval answer has no username
           rule: '!has(self.status) || !has(self.status.answer) || self.spec.type ==
             ''grant'' || !has(self.status.answer.answeredBy.username)'
+        - message: only an info or approval ask can record requester closure
+          rule: '!has(self.status) || !has(self.status.closure) || self.spec.type
+            in [''info'', ''approval'']'
+        - message: ask closure is set once
+          rule: '!has(oldSelf.status) || !has(oldSelf.status.closure) || (has(self.status)
+            && has(self.status.closure) && self.status.closure == oldSelf.status.closure)'
     served: true
     storage: true
     subresources:

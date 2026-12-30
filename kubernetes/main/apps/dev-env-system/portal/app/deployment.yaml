@@ -208,6 +208,8 @@ spec:
                       path: session-actions.json
                     - key: asks.json
                       path: asks.json
+                    - key: approval-app.json
+                      path: approval-app.json
                     - key: claims.json
                       path: claims.json
                     - key: question-audit
