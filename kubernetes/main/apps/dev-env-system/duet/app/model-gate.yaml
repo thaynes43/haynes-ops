@@ -115,8 +115,8 @@ spec:
       serviceAccountName: dev-env-model-gate
       automountServiceAccountToken: false
       enableServiceLinks: false
-      # The gate retries a settlement for up to 30 seconds.
-      terminationGracePeriodSeconds: 45
+      # Open calls get three minutes to finish, and their settlement up to 30 seconds.
+      terminationGracePeriodSeconds: 225
       dnsPolicy: ClusterFirst
       dnsConfig:
         options:
