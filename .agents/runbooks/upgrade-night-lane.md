@@ -143,8 +143,8 @@ The selftest fails when a workflow's filter and the check map drift apart.
   step can observe the change. The pod only picks it up at its next start. No image is in
   this class today.
 - ComfyUI, whisper, dev-env v1 and the sha-tag builds have no cluster effect. The whisper
-  pin has no digest, but its build refuses an `IMAGE_TAG` that is already published, and
-  the pin moves only by a supervised PR after a GPU check.
+  pin has a digest since 2026-12-30, its build refuses an `IMAGE_TAG` that is already
+  published, and the pin moves only by a supervised PR after a GPU check.
 
 ## Order plan (preview)
 
