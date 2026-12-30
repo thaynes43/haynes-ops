@@ -1,0 +1,34 @@
+---
+# Are the ConfigMap loaders (k8s-sidecar) still watching? Each writes at least one line a minute
+# ("Loading incluster config..."), also when nothing changes. On 2026-11-03 the one beside Loki
+# stopped and nobody noticed for 57 days (OP1624). A stopped loader breaks nothing at once: alert
+# rules, dashboards and health checks that are added or changed later just never load.
+# Routing: a warning that goes to the phone in the daytime only (Alertmanager route
+# pushover-daytime, by alert name).
+groups:
+  - name: config-loaders
+    rules:
+      - alert: ConfigLoaderSilent
+        # One absent_over_time per loader: it keeps the container label, and it also fires when a
+        # loader is gone altogether. Checked on 2026-12-30: the other three had between 1424 and
+        # 17454 lines on each day looked at since 2026-10-28, loki-sc-rules none from 2026-11-05 on.
+        # Add a line here for a new loader.
+        expr: |
+          absent_over_time({namespace="observability", container="loki-sc-rules"}[30m])
+          or absent_over_time({namespace="observability", container="grafana-sc-dashboard"}[30m])
+          or absent_over_time({namespace="observability", container="grafana-sc-datasources"}[30m])
+          or absent_over_time({namespace="observability", container="configmap-sidecar"}[30m])
+        for: 5m
+        annotations:
+          summary: >-
+            The config loader {{ $labels.container }} has been silent for 30 minutes.
+          description: >-
+            {{ $labels.container }} (namespace observability) loads ConfigMaps into its app and
+            writes a line every minute. Without it, new or changed ones do not arrive:
+            loki-sc-rules loads log alerts, grafana-sc-dashboard and grafana-sc-datasources load
+            Grafana's pages and data sources, configmap-sidecar loads the health checks of Gatus.
+            What is already loaded keeps working. Look at the container's last log line and its
+            restarts; if it hangs, restarting its pod loads everything again. If all four are
+            named, look at log collection (Alloy) first.
+        labels:
+          severity: warning
