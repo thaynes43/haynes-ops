@@ -35,6 +35,17 @@
 # the cluster's ClusterRoleBindings on 2026-10-06. Keep dev-env internal/broker/pod_exec.go
 # in sync so the portal reports this classification on grant Asks. A new controller namespace goes in the
 # identity guard's controllerNamespaces.
+# Also protect pods whose credentials carry public ingress, such as the Cloudflare
+# tunnels, even when their ServiceAccounts have no Kubernetes privileges (OP1599).
+# OP1599 also protects Cloudflare DNS, Authentik workers and postgres16 by
+# ServiceAccount, and Authentik, its outposts and postgres16 by exact namespace and
+# pod labels. Authentik servers and outposts share network/default. The Helm chart
+# sets the server/worker template labels, Authentik sets the outpost labels, and
+# CloudNativePG sets the postgres16 labels.
+# dev-env-agent can delete Pods but cannot patch their labels. An approved workloads
+# grant can edit Pod labels in its granted namespace. The worker and postgres16
+# ServiceAccounts cannot change on an existing Pod. The agent guard keeps baseline
+# HelmRelease patches to reconcile.fluxcd.io/ annotations and spec.suspend.
 #
 # Summoning callers are listed because their operator API tokens identify the caller
 # (dev-env DESIGN-064 5.8, OpenProject #811/#859). This policy refuses pods/exec,
@@ -103,7 +114,10 @@ spec:
          'upgrade-agent/alert-responder', 'upgrade-agent/upgrade-shepherd',
          'upgrade-agent/upgrade-health-gate', 'upgrade-agent/cigar-curation',
          'database/cloudnative-pg', 'database/dragonfly-operator-controller-manager',
+         'database/postgres16',
          'network/multus', 'network/traefik-external', 'network/traefik-internal',
+         'network/cloudflare-tunnel', 'network/cloudflare-tunnel-sigoalumni',
+         'network/external-dns-cloudflare', 'network/authentik',
          'observability/grafana', 'observability/kube-prometheus-stack-operator',
          'observability/kube-state-metrics', 'observability/loki', 'observability/alloy',
          'rook-ceph/rook-ceph-system', 'rook-ceph/objectstorage-provisioner',
@@ -123,6 +137,15 @@ spec:
         size(variables.proxyNameParts) == 2 ? variables.proxyNameParts[0] : request.name
     - name: pod
       expression: resource.Get("v1", "pods", request.namespace, variables.podName)
+    - name: protectedPodSelectors
+      expression: >-
+        [
+          {'target': {'name': 'Authentik server/worker', 'namespace': 'network'},
+           'labels': {'app.kubernetes.io/name': 'authentik', 'app.kubernetes.io/instance': 'authentik'}},
+          {'target': {'name': 'Authentik outpost', 'namespace': 'network'}, 'labels': {'app.kubernetes.io/managed-by': 'goauthentik.io'}},
+          {'target': {'name': 'postgres16', 'namespace': 'database'}, 'labels': {'cnpg.io/cluster': 'postgres16'}},
+        ].filter(selector, selector.target.namespace == variables.pod.metadata.namespace &&
+          selector.labels.all(label, variables.pod.metadata.?labels.orValue({})[?label].orValue('') == selector.labels[label]))
     - name: serviceAccount
       expression: >-
         request.namespace + '/' + variables.pod.spec.?serviceAccountName.orValue('default')
@@ -156,6 +179,10 @@ spec:
         'dev-env-exec-guard: a dev-env agent may not ' + request.subResource + ' to ' + request.name +
         ', which runs as the privileged ServiceAccount ' + variables.serviceAccount +
         ' (haynes-ops #3392, DESIGN-001 D-19; DESIGN-064 5.8, OP859 rule 2)'
+    - expression: variables.podExecIdentity || size(variables.protectedPodSelectors) == 0
+      messageExpression: >-
+        'dev-env-exec-guard: a dev-env agent may not ' + request.subResource + ' to ' + request.name +
+        ', which matches the protected pod selector ' + variables.protectedPodSelectors[0].target.name + ' (OP1599)'
     - expression: >-
         variables.podExecIdentity || (
           !variables.pod.spec.?hostPID.orValue(false) &&

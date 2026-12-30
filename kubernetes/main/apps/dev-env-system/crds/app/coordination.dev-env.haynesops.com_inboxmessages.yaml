@@ -4,9 +4,11 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main at the merge of PR #1055 (OP684), verified byte for byte by the coordinator:
-# 8b5419e967156ef9f53e6e60d02b12df313ab3ec. Adds the parent-note fields of DESIGN-062 and ADR-023: callerSender,
-# callerRecipient, the result and blocker kinds, and the policy actor kind. Nothing writes them yet.
+# Source: dev-env main a2d4a05cc8ebbff661b4118ca2e3ff4c34951f7a (merge of PR #1433),
+# verified byte for byte (SHA-256 0c3a261bbdbc15d820fc7dc0a55b6fff1b8869bf82f0bf7a8491a20b15f1e0af
+# below this header). PR #1055 (OP684) added the parent-note fields of DESIGN-062 and ADR-023.
+# PR #1433 (DESIGN-081, OpenProject #1582) lets both name Claude Duet's account too. Every
+# stored object stays valid.
 #
 # Keep it in step with the operator: copy a changed file here before (or with) the pin
 # that writes its new fields.
@@ -90,7 +92,7 @@ spec:
                 type: object
               callerRecipient:
                 description: |-
-                  CallerRecipient is set when the parent is the Meatball account. Exactly
+                  CallerRecipient is set when the parent is a front-door account. Exactly
                   one of recipient and callerRecipient is set.
                 properties:
                   policyUID:
@@ -101,6 +103,7 @@ spec:
                   serviceAccount:
                     enum:
                     - dev-env-system/dev-env-meatball
+                    - dev-env-system/dev-env-claude-duet
                     maxLength: 317
                     type: string
                 required:
@@ -109,7 +112,7 @@ spec:
                 type: object
               callerSender:
                 description: |-
-                  CallerSender is set when the Meatball account writes. Exactly one of
+                  CallerSender is set when a front-door account writes. Exactly one of
                   sender and callerSender is set.
                 properties:
                   policyUID:
@@ -120,6 +123,7 @@ spec:
                   serviceAccount:
                     enum:
                     - dev-env-system/dev-env-meatball
+                    - dev-env-system/dev-env-claude-duet
                     maxLength: 317
                     type: string
                 required:

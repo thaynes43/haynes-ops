@@ -4,8 +4,8 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main 83a125e6eb1129181048d79ed11e371c9c98f8cc (merge of PR #1077),
-# verified byte for byte (SHA-256 0b08575b88a7400c0083ebffb237b2d77fde1db7f483bf17a98dcfb596205ca6
+# Source: dev-env main a2d4a05cc8ebbff661b4118ca2e3ff4c34951f7a (merge of PR #1433),
+# verified byte for byte (SHA-256 78fc58b5b8b0f696709799774693159386e4a17ecce8227dea6a5c648c003cb2
 # below this header). Added by 2958e1a06384 (PR #1027, DESIGN-060 7.1, OpenProject #526):
 # the first caller contract. Changed by 66201204c557 (PR #1079, DESIGN-064 6.4,
 # OpenProject #756): spec.summon, the contract of a summoning caller (its ServiceAccount,
@@ -16,6 +16,9 @@
 # Do not roll this file back once a CallerPolicy with spec.summon exists, even before a
 # session uses it: the older schema drops summon and requires the first caller's seven
 # fields, so a summon-only policy could not be read or updated under it.
+# Changed by a2d4a05c (PR #1433, DESIGN-081, OpenProject #1582): a second front-door account,
+# dev-env-claude-duet, paired with the policy name claude-duet. Every stored object stays valid.
+# Remove CallerPolicy claude-duet before rolling this change back.
 #
 # Keep it in step with the operator: copy a changed file here before (or with) the pin
 # that writes its new fields.
@@ -40,8 +43,8 @@ spec:
       openAPIV3Schema:
         description: |-
           CallerPolicy is one caller's contract (DESIGN-060 7.1, DESIGN-064 6.4).
-          The front-door shape is Meatball's seven fields, all required together and
-          unchanged. The summon shape is spec.summon. An object has exactly one.
+          The front-door shape admits Meatball or Claude Duet. The summon shape is
+          spec.summon. An object has exactly one.
         properties:
           apiVersion:
             description: |-
@@ -62,9 +65,9 @@ spec:
             type: object
           spec:
             description: |-
-              CallerPolicySpec is exactly one shape. The seven front-door fields have no
-              defaults and are all present together; effort and route rights for that
-              shape stay fixed by the API. A summon entry names its own effort.
+              CallerPolicySpec is exactly one shape. The seven common front-door fields
+              have no defaults and are all present together. Front-door effort and route
+              rights are fixed by the API. A summon entry names its own effort.
             properties:
               maxConcurrent:
                 format: int32
@@ -113,6 +116,7 @@ spec:
                   none are, when spec.summon is set.
                 enum:
                 - dev-env-system/dev-env-meatball
+                - dev-env-system/dev-env-claude-duet
                 maxLength: 128
                 type: string
               summon:
@@ -435,6 +439,10 @@ spec:
         - spec
         type: object
         x-kubernetes-validations:
+        - message: metadata.name claude-duet is reserved for the Claude Duet service
+            account and required for that account
+          rule: (self.metadata.name == 'claude-duet') == (has(self.spec.serviceAccount)
+            && self.spec.serviceAccount == 'dev-env-system/dev-env-claude-duet')
         - message: metadata.name must be the summon service account with the slash
             replaced by a dot
           rule: '!has(self.spec.summon) || self.metadata.name == self.spec.summon.serviceAccount.replace(''/'',
