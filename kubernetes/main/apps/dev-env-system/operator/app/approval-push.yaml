@@ -1,0 +1,9 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dev-env-operator-approval-push-config
+  namespace: dev-env-system
+data:
+  # Copy sealingPublicKey from the qualified keeper's startup log (OP219).
+  sealing.pub: "SEALING-PUBLIC-KEY-PENDING"

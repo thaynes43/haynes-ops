@@ -48,6 +48,10 @@ spec:
       app.kubernetes.io/name: dev-env-v2-portal
   template:
     metadata:
+      annotations:
+        # The portal reads the projected config at startup. Change this value
+        # with the enrollment inputs if they change after installation.
+        dev-env.haynesops.com/approval-app-config: push-enrollment-v1
       labels:
         app.kubernetes.io/name: dev-env-v2-portal
     spec:

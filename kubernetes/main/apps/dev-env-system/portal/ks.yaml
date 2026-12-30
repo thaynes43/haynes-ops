@@ -19,6 +19,8 @@ metadata:
   namespace: dev-env-system
 spec:
   dependsOn:
+    - name: dev-env-operator
+      namespace: dev-env-system
     - name: dev-env-v2-portal-policy
       namespace: dev-env-system
     - name: cert-manager

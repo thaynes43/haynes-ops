@@ -1003,6 +1003,11 @@ spec:
               # Rollback: remove this line (no route, no sweeper, no Ask I/O); keep the CRD and the
               # Asks, which stay readable once the flag returns.
               - '--enable-asks=true'
+              # OP219 hold. Use the verified digest from the stage 1 visit and
+              # the sealing public key from the running stage 2 keeper.
+              - --approval-push-sealing-key-file=/etc/dev-env-operator/approval-push/sealing.pub
+              - --approval-push-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-v2-portal/
+              - --approval-push-subject-sha256=OWNER-DIGEST-PENDING
               - '--project-catalog=dev-env-system/dev-env-project-catalog'
               - '--project-clone-owner=thaynes43'
               - '--coordinator-hosts=[{"serviceAccount":"dev-agents/dev-env-owned-native-fixture","podName":"dev-env-owned-luna-1019-9","hostID":"owned-luna-1019-9"}]'
@@ -1148,6 +1153,15 @@ spec:
             interval: 1m
             scrapeTimeout: 10s
     persistence:
+      approval-push:
+        type: configMap
+        name: dev-env-operator-approval-push-config
+        defaultMode: 0444
+        advancedMounts:
+          dev-env-operator:
+            app:
+              - path: /etc/dev-env-operator/approval-push
+                readOnly: true
       allowances:
         type: secret
         name: dev-env-allowance-collector-config
