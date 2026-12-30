@@ -17,6 +17,18 @@
         '/fluxcd/',
       ],
     },
+    // Our own images tagged <upstream version>-<build>. Docker versioning reads the part after
+    // the first hyphen as a variant (like -alpine) and only offers tags with the same one, so
+    // 3.8.1-3 never saw 3.12.0-1 (OP543). Here it is a build number.
+    {
+      description: 'Own images with a build number: 3.8.1-3 may move to 3.12.0-1, and 3.13.0-1 to 3.13.0-2',
+      matchDatasources: ['docker'],
+      matchPackageNames: [
+        '/thaynes43/comfyui$/',
+        '/thaynes43/wyoming-whisper-gpu$/',
+      ],
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$',
+    },
     {
       description: 'Talos Group',
       groupName: 'Talos',

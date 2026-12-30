@@ -1,18 +1,20 @@
-# Nightly upgrade lane (OP512; live in git for one pinned PR)
+# Nightly upgrade lane (OP512; dry-run in git)
 
 The nightly lane will merge low-risk Renovate updates one at a time at night, after the
 backups, with a health check after each one. Tom asked for upgrades to be 100% agent
 driven (OP512, comment 6168). The design is OP512 comment 6193
 (<https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/512>).
 
-**Status: live in git for one pinned PR, #5617, on one night, 2026-12-30 (OP556).** The lane
-may merge that PR at the exact head in the helmrelease that night, and revert it if its
-verification fails. It merges nothing else and labels nothing. The day after the pilot a
-second PR sets dry-run again: revert the activation PR, but only once the item reads `done`
-or `reverted` in the history, because in dry-run an owed rollback is not made. Since story
-549 it writes one record comment on each open Renovate PR and ticks Renovate's retry box on
-at most one PR a tick. See
+**Status: dry-run in git.** The lane classifies updates and records what it would do. It
+merges nothing and labels nothing. Since story 549 it writes one record comment on each
+open Renovate PR and ticks Renovate's retry box on at most one PR a tick. See
 [PR records and the stalled-check retry](#pr-records-and-the-stalled-check-retry-story-549).
+
+**The lane has merged one update live,** #5617 (kromgo 0.16.4), in the night of 2026-12-30, as the
+OP556 pilot: activation PR #5622, times and verdict on
+<https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/556>. After that night git
+went back to dry-run. Flux fetched the merge 21 minutes later by its own 30-minute interval, so the
+first run after a merge usually reads `not-yet`.
 
 **Story 752 added** a live mode behind the switch, the merge step, the change lock and a
 token that can merge
@@ -141,8 +143,8 @@ The selftest fails when a workflow's filter and the check map drift apart.
   step can observe the change. The pod only picks it up at its next start. No image is in
   this class today.
 - ComfyUI, whisper, dev-env v1 and the sha-tag builds have no cluster effect. The whisper
-  pin has no digest, but its build refuses an `IMAGE_TAG` that is already published, and
-  the pin moves only by a supervised PR after a GPU check.
+  pin has a digest since 2026-12-30, its build refuses an `IMAGE_TAG` that is already
+  published, and the pin moves only by a supervised PR after a GPU check.
 
 ## Order plan (preview)
 
@@ -440,21 +442,20 @@ The `upgrade-night` controller's settings govern ordinary merges.
 
 | Variable | Git ships | Meaning |
 |---|---|---|
-| `UPGRADE_NIGHT_MODE` | `live` (OP556 pilot; otherwise `dryrun`) | `dryrun` or `live`. Anything else exits 3 before a read. |
-| `UPGRADE_NIGHT_LIVE_CLASSES` | `stateless-leaf` (OP556 pilot; otherwise `""`) | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
-| `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | #5617 at its reviewed head (OP556 pilot; otherwise unset) | Both are required. The PR number and full SHA must match the same open candidate on every read. |
-| `UPGRADE_NIGHT_PILOT_NIGHT` | `"2026-12-30"` (OP556 pilot; otherwise unset) | Required with the pin: the one night it is good for, as a quoted `"YYYY-MM-DD"`. The night is the New York date on which its merge window opens. The pilot merges from 01:30 to 03:45. Missing, malformed or another date: no merge. |
+| `UPGRADE_NIGHT_MODE` | `dryrun` | `dryrun` or `live`. Anything else exits 3 before a read. |
+| `UPGRADE_NIGHT_LIVE_CLASSES` | `""` | An ordinary live selection requires `stateless-leaf` alone. Dry-run class reporting still recognizes the existing four Lane-A classes. An unknown name exits 3 before a read. |
+| `UPGRADE_NIGHT_PILOT_PR` and `UPGRADE_NIGHT_PILOT_HEAD` | Unset | Both are required. The PR number and full SHA must match the same open candidate on every read. |
+| `UPGRADE_NIGHT_PILOT_NIGHT` | Unset | Required with the pin: the one night it is good for, as a quoted `"YYYY-MM-DD"`. The night is the New York date on which its merge window opens. The pilot merges from 01:30 to 03:45. Missing, malformed or another date: no merge. |
 
-- OP556 owns activation. Git carries exactly the pilot's settings: live, the one class, the
-  pin and its night, both write switches on, no drill. The isolated tests assert those settings.
+- OP556 owns activation. OP1236 ships dry-run, an empty allowlist and drill, both
+  write switches off, and the pin fields unset. The isolated tests assert those settings.
 - The night (OP556) holds a new merge only. A merge already made is still verified, whatever
   the setting says by then. A failure is still reverted, also on a later night, but only within
   3 hours of being recorded (`night.claim.max_work_seconds`), and the lane does not run between
   05:45 and 01:00. So a failure first recorded by the 05:30 or 05:45 run is **not** taken back:
   the 01:00 run escalates it. The morning message says so under `NEED YOU`. One first recorded
   from 01:00 to 05:00 has at least three more runs that night, enough to open and merge the
-  revert (at 05:15 only when the revert's checks are green within 15 minutes). After the night
-  the pin merges nothing. Another try needs a PR that names a new night.
+  revert (at 05:15 only when the revert's checks are green within 15 minutes).
 - That is why the pilot merges until 03:45 only (`PILOT_LAST_MERGE_LOCAL`), an hour before the
   general window ends. The tick checks it at selection and again right before the call. A
   failure seen by the first two runs after the merge is recorded by 04:15, its revert is opened
@@ -2026,7 +2027,7 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   the history, and when its time budget runs out: then it writes nothing. A tick that cannot
   list the practice candidates (no install time) drops no open record.
 - **The lane's own merges** get history events only with
-  `night.verify.write_history_events: true` (on in git for the OP556 pilot): `verified`;
+  `night.verify.write_history_events: true` (git ships `false`): `verified`;
   `verification-failed` with the failing fact's class (its own regression: `failed`, a revert
   is owed, story 753); `escalated` with class `cannot-tell-which-change` (a person owns it; no
   revert is owed); `awaiting-pin`. Not yet and cannot tell write nothing. The history refuses a
@@ -2246,7 +2247,7 @@ The gate's 40-minute grace measures the age of `first_seen`.
     - `reverted`: `fixed`;
     - `revert-failed`: `failed`.
   - `updateClaim()` moves the claim; story 753 calls it.
-- **Claims require `night.claim.write` (on in git for the OP556 pilot).** A claim makes triage stand
+- **Claims require `night.claim.write` (git ships `false`).** A claim makes triage stand
   down and keeps the gate silent until `until`. Live rollback also requires
   `night.verify.write_history_events`. When either write path is unavailable, the lane
   records the owed revert and holds ordinary upgrades. With claim writes off, triage
@@ -2884,7 +2885,7 @@ recovery, clear the setting in git. The next live tick records `drill-cleared`, 
 the drill version for a later night.
 
 Live rollback requires `night.verify.write_history_events`, `night.claim.write` and the
-usual lane token permissions. Git sets both write switches for the OP556 pilot. If the
+usual lane token permissions. Git still sets both write switches to `false`. If the
 history cannot be written, the lane records `revert owed, cannot write history` and holds
 the night. Dry-run prevents opening or merging a revert. See [Kill switch](#kill-switch)
 for the effect of pause and suspension on owed rollback and recovery.
