@@ -25,7 +25,6 @@ spec:
       namespace: flux-system
     - name: dev-env-crds
     - name: dev-env-rbac
-    - name: dev-env-approval-push
     - name: dev-env-templates
     - name: dev-env-network
       readyExpr: >-

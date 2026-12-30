@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main a2d4a05c (dev-env#1433, OP1582), signed and verified by publish run 52692106469
+# dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow
 APPROVED_OPERATOR_IMAGE = (
-    "sha-a2d4a05"
-    "@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65"
+    "sha-ba4a1d8"
+    "@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
@@ -725,24 +725,38 @@ def route_violations(doc):
 
 
 def approval_app_config_valid(raw, portal_issuer):
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate approval app key")
+        return result
+
     try:
-        config = json.loads(raw)
+        config = json.loads(raw, object_pairs_hook=unique_keys)
     except (TypeError, ValueError):
         return False
-    if not isinstance(config, dict) or type(config.get("enabled")) is not bool:
+    if not isinstance(config, dict) or config.get("enabled") is not True:
         return False
     if set(config) == {"enabled"}:
         return True
     if set(config) != {"enabled", "issuer", "subjectSha256", "vapidPublicKey"}:
         return False
-    if config["enabled"] is not True or config["issuer"] != portal_issuer:
+    if not isinstance(portal_issuer, str) or not portal_issuer or config["issuer"] != portal_issuer:
         return False
     digest, vapid = config["subjectSha256"], config["vapidPublicKey"]
-    # The held enrollment draft carries these two explicit placeholders.
-    if (digest, vapid) == ("OWNER-DIGEST-PENDING", "VAPID-PUBLIC-KEY-PENDING"):
-        return True
-    return (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
-            and isinstance(vapid, str) and re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid) is not None)
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    if not isinstance(vapid, str) or not re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid):
+        return False
+    point = base64.urlsafe_b64decode(vapid + "=")
+    if point[0] != 4:
+        return False
+    # DER SubjectPublicKeyInfo header for an uncompressed P-256 public point.
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+    return subprocess.run(
+        ["openssl", "ec", "-pubin", "-inform", "DER", "-check", "-noout"],
+        input=prefix + point, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
 
 
 def registered_input_violations(docs):
@@ -1790,7 +1804,6 @@ class RegisteredInputsTest(unittest.TestCase):
                     {"name": "cert-manager", "namespace": "cert-manager"},
                     {"name": "external-secrets-stores", "namespace": "external-secrets"},
                     {"name": "dev-env-allowance-private-config", "namespace": "flux-system"},
-                    {"name": "dev-env-operator", "namespace": "dev-env-system"},
                 ],
                 "path": "./kubernetes/main/apps/dev-env-system/portal/app",
                 "prune": True,

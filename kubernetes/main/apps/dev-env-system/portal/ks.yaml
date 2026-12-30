@@ -27,8 +27,6 @@ spec:
       namespace: external-secrets
     - name: dev-env-allowance-private-config
       namespace: flux-system
-    - name: dev-env-operator
-      namespace: dev-env-system
   path: ./kubernetes/main/apps/dev-env-system/portal/app
   prune: true
   sourceRef:

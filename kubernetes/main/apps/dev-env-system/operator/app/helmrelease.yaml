@@ -38,6 +38,7 @@ spec:
       dev-env-operator:
         annotations:
           secret.reloader.stakater.com/reload: dev-env-allowance-collector-config
+          configmap.reloader.stakater.com/reload: dev-env-operator-approval-push-config
         replicas: 2
         # app-template's default is Recreate; roll one replica at a time so the API
         # stays up through an upgrade.
@@ -708,7 +709,9 @@ spec:
               # It needs the AgentSession CRD copy of dev-env 2a6dd173: install that first.
               # Rollback target for the operator alone: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2,
               # with all current args. Keep the CRD. The older operator may leave or erase the stored readings.
-              # Current pin: dev-env main a2d4a05c (dev-env#1433, OP1582; publish.yml run 52692106469 signed and
+              # Current pin: dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow.
+              # Roll back to sha-a2d4a05@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65 only with all three approval-push flags removed.
+              # Previous pin: dev-env main a2d4a05c (dev-env#1433, OP1582; publish.yml run 52692106469 signed and
               # verified this digest). A second front-door account, dev-env-claude-duet, with the rules of
               # Meatball's (DESIGN-081): it sees, stops and messages only the sessions it started, and its stop
               # suspends. It is refused while no CallerPolicy claude-duet exists. Since 2a6dd173 nothing else in
@@ -717,7 +720,7 @@ spec:
               # It needs the CallerPolicy and InboxMessage CRD copies of dev-env a2d4a05c: install those first.
               # Rollback target for the operator alone: sha-2a6dd17@sha256:d240c5ff3e240590847063a314435b4b5e46698182587fdac60b17c0dca6b8d0,
               # with all current args. Turn Duet off and delete CallerPolicy claude-duet first. Keep the CRDs.
-              tag: sha-a2d4a05@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65
+              tag: sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
