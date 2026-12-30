@@ -296,17 +296,6 @@
       matchPackageNames: ['/kometateam/kometa$/'],
       automerge: false,
     },
-    // kromgo (2026-12-29, OP556): TEMPORARY, for the night lane's first live merge. The lane
-    // needs one small, open update of its own to merge, and the observability/** leaf rule
-    // above would merge that update first. The PR still opens. Keep this rule HERE: the lane
-    // reads automerge:false in holds.json5 as a hold and would refuse the PR.
-    // Nothing ends this rule by itself. Remove it after the pilot, or on 2027-01-31 at the latest.
-    {
-      description: 'kromgo image — no automatic merge until the night-lane pilot is done (OP556, temporary, remove by 2027-01-31)',
-      matchDatasources: ['docker'],
-      matchPackageNames: ['/home-operations/kromgo$/'],
-      automerge: false,
-    },
     // Immich carve-out REMOVED 2026-07-05 (hands-off directive). Immich minor/patch/
     // digest now auto-merge via the photos leaf-app rule above — it is not cluster-
     // breaking, and the safety net (flux-local + health gate + auto-revert + the daily
