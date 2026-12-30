@@ -180,7 +180,7 @@ def make_local_api(stack, args, directory):
          "--bind-address=127.0.0.1", "--advertise-address=127.0.0.1",
          f"--secure-port={api_port}", "--authorization-mode=RBAC",
          "--enable-admission-plugins=PodSecurity,ValidatingAdmissionPolicy",
-         "--service-cluster-ip-range=10.240.0.0/24", "--endpoint-reconciler-type=none",
+         "--service-cluster-ip-range=198.51.100.0/24", "--endpoint-reconciler-type=none",
          f"--tls-cert-file={cert}", f"--tls-private-key-file={key}",
          f"--service-account-key-file={key}", f"--service-account-signing-key-file={key}",
          "--service-account-issuer=https://127.0.0.1/proof", "--token-auth-file=tokens"],
