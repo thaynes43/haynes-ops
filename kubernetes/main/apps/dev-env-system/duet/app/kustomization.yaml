@@ -2,9 +2,10 @@
 # yaml-language-server: $schema=https://json.schemastore.org/kustomization
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-# Every object names its namespace: the route is in frontend, with the certificate.
+# Every object names its namespace: one network policy is in frontend, with OpenProject.
 #
-# The off switch is in ../switch, a Kustomization of its own.
+# The off switch is in ../switch and the public route in ../route, each a Kustomization of
+# its own.
 #
 # jwks.json is the PUBLIC half of Authentik's signing key jwt-signing-key-rsa-longterm,
 # copied from any provider's public jwks URL. Rotating that key needs a change here first:
@@ -26,5 +27,4 @@ resources:
   - ./externalsecret-openproject.yaml
   - ./deployment.yaml
   - ./service.yaml
-  - ./ingressroute.yaml
   - ./networkpolicy.yaml

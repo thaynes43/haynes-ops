@@ -40,9 +40,10 @@ resources:
   # Meatball's front door (DESIGN-060, OpenProject #528). Its own Kustomization
   # states the dependsOn. Nothing else waits on it.
   - ./frontdoor/ks.yaml
-  # Claude Duet's front door (DESIGN-081, OpenProject #1582): PUBLIC route. Remove this
-  # line to take it off the internet; prune does the rest.
+  # Claude Duet's front door (DESIGN-081, OpenProject #1582). The second line is its PUBLIC
+  # route: remove it to take the name off the internet; prune does the rest.
   - ./duet/ks.yaml
+  - ./duet/ks-route.yaml
   # The owner's Fable 5.2 coordinator session (OpenProject #501). Nothing depends on it.
   - ./coordinator-session/ks.yaml
   - ./codex-coordinator-host/ks.yaml

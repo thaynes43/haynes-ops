@@ -1,5 +1,5 @@
 # Claude Duet's front door (dev-env DESIGN-081, OpenProject #1582). Reachable from the
-# internet through ingressroute.yaml. It accepts only access tokens that Authentik issued
+# internet only through ../route. It accepts only access tokens that Authentik issued
 # to client dev-env-duet for Tom's account, and calls the operator API as
 # dev-env-system/dev-env-claude-duet. It holds no OAuth client secret and no static bearer.
 #
@@ -7,7 +7,8 @@
 # 1. switch/enabled.txt to anything but "true": 503 on every path, no restart. It has its
 #    own Kustomization without dependencies, so a broken neighbour cannot hold it back.
 # 2. Delete CallerPolicy claude-duet: the operator refuses its session calls at once.
-# 3. Remove ./duet/ks.yaml from ../kustomization.yaml: prune removes the pod and the route.
+# 3. Remove ./duet/ks-route.yaml from ../kustomization.yaml: prune takes it off the internet.
+#    Remove ./duet/ks.yaml too, and the pod goes.
 # Coordinators already running continue. Stop those by name.
 # If git or Flux is down: disable the account's Authentik provider, or scale this to zero.
 apiVersion: apps/v1
@@ -79,9 +80,7 @@ spec:
             - --api-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443
             - --ca-file=/etc/dev-env-duet/ca/operator-ca.crt
             - --project=haynes-engineering
-            - --authority-file=/etc/dev-env-duet/authority/authority.txt
-            # Must match ./callerpolicy.yaml.
-            - --duet-models=claude-opus-5-5,gpt-6-astra,claude-fable-5-2
+            - --duet-authority-file=/etc/dev-env-duet/authority/authority.txt
           ports:
             - name: http
               containerPort: 8080
