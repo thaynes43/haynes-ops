@@ -815,13 +815,13 @@
         "scripts/wyoming-whisper-gpu/**"
       ],
       "build": ".github/workflows/wyoming-whisper-gpu-build.yml",
-      "pin_follows": "tag-without-digest",
+      "pin_follows": "digest",
       "pin_automerge": false,
       "cluster_effect": "none",
       "pins": [
         "kubernetes/main/apps/ai/wyoming-protocol/whisper/helmrelease.yaml"
       ],
-      "note": "the HelmRelease pins a tag with no digest, and the build refuses an IMAGE_TAG that is already published, so a source merge never changes what the cluster pulls. autoMerge.json5 sets automerge:false for whisper; the pin moves only by a supervised PR."
+      "note": "the HelmRelease pins tag and digest (since 2026-12-30), and the build refuses an IMAGE_TAG that is already published, so a source merge never changes what the cluster pulls. autoMerge.json5 sets automerge:false for whisper; the pin moves only by a supervised PR."
     },
     {
       "id": "comfyui",
