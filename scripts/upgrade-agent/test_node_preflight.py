@@ -4,7 +4,8 @@
 fixtures/node-preflight-healthy.json holds the recorded answers of one healthy day for
 talosm03. Each case changes one fact in a copy of them. The fake answers only the exact
 commands that were recorded, so a changed command fails here until it is recorded again.
-Nothing here reaches a cluster.
+fixtures/node-preflight-talosctl-1.13.json holds the same four tables from a talosctl 1.13,
+which shows addresses where 1.14 shows node names. Nothing here reaches a cluster.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -27,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 CLI = HERE / "node_preflight.py"
 HEALTHY = json.loads((HERE / "fixtures" / "node-preflight-healthy.json").read_text(encoding="utf-8"))
 NODE = HEALTHY["node"]
+CLIENT_113 = json.loads((HERE / "fixtures" / "node-preflight-talosctl-1.13.json").read_text(encoding="utf-8"))["reads"]
 
 spec = importlib.util.spec_from_file_location("node_preflight", CLI)
 np = importlib.util.module_from_spec(spec)
@@ -43,6 +46,25 @@ def healthy() -> dict:
     fx["reads"]["ceph"]["answer"]["status"]["ceph"]["lastChecked"] = stamp(-30)
     fx["reads"]["omni-backup"]["answer"][0]["spec"]["lastbackuptime"]["seconds"] = int(time.time()) - 7200
     return fx
+
+
+def healthy_113() -> dict:
+    """The healthy day with the tables that talosctl 1.13.14 really printed."""
+    fx = healthy()
+    for read, rows in copy.deepcopy(CLIENT_113).items():
+        fx["reads"][read]["answer"] = rows
+    return fx
+
+
+def show_addresses(fx: dict) -> None:
+    """Rewrite the NODE column of the tables as talosctl 1.13 prints it, after a case has changed them."""
+    address = {n["metadata"]["name"]: n["status"]["addresses"][0]["address"] for n in answer(fx, "nodes")["items"]}
+    for read in CLIENT_113:
+        rows = answer(fx, read)
+        cut = re.match(r"NODE +", rows[0]).end()
+        shown = [address.get(r[:cut].strip(), r[:cut].strip()) for r in rows]
+        width = max(map(len, shown)) + 3
+        rows[:] = [node.ljust(width) + r[cut:] for node, r in zip(shown, rows)]
 
 
 def as_text(answer) -> str:
@@ -413,6 +435,20 @@ class NodePreflightTest(unittest.TestCase):
                 code, result = self.run_main(fx)
                 self.assertEqual((code, self.states(result)), (0, {}))
 
+    def test_talosctl_113_gives_the_same_result(self) -> None:
+        code, result = self.run_main(healthy_113())
+        self.assertEqual((code, self.states(result)), (0, {}))
+        _, names = self.run_main(healthy())
+        for check in ("etcd", "multus"):
+            self.assertEqual(self.reason(result, check), self.reason(names, check))
+        # The rewritten tables of the cases below look like the real ones.
+        rewritten = healthy()
+        show_addresses(rewritten)
+        for read, rows in CLIENT_113.items():
+            with self.subTest(read):
+                self.assertEqual(rows[0].split(), answer(rewritten, read)[0].split())
+                self.assertEqual({r[:16] for r in rows}, {r[:16] for r in answer(rewritten, read)})
+
     # exit 1
 
     def assert_red(self, check: str) -> None:
@@ -451,6 +487,18 @@ class NodePreflightTest(unittest.TestCase):
 
     def test_multus_red(self) -> None:
         self.assert_red("multus")
+
+    def test_talosctl_113_finds_the_same_faults(self) -> None:
+        for check in ("etcd", "multus"):
+            for what, change, _ in RED[check]:
+                with self.subTest(f"{check}: {what}"):
+                    fx = healthy()
+                    change(fx)
+                    _, names = self.run_main(fx)
+                    show_addresses(fx)
+                    code, result = self.run_main(fx)
+                    self.assertEqual((code, self.states(result)), (1, {check: "red"}))
+                    self.assertEqual(self.reason(result, check), self.reason(names, check))
 
     def test_every_check_has_a_red_case(self) -> None:
         self.assertEqual(set(RED), set(np.CHECKS))
@@ -496,6 +544,37 @@ class NodePreflightTest(unittest.TestCase):
                     code, result = self.run_main(fx)
                     self.assertEqual((code, self.states(result)), (2, {check: "unknown"}))
                     self.assertIn(words, self.reason(result, check))
+
+    def test_a_row_of_no_known_node_is_unknown(self) -> None:
+        """Whichever client: a NODE that is not exactly one node of the cluster is never counted."""
+        checks = {"etcd-members": "etcd", "etcd-status": "etcd", "cni-bin": "multus", "cni-conf": "multus"}
+        self.assertEqual(set(checks), set(CLIENT_113))
+        for start, known, strange in ((healthy, "talosm02", "talosm99"), (healthy_113, "192.168.40.59", "192.0.2.99"),
+                                      (healthy_113, "192.168.40.59", "")):
+            for read, check in checks.items():
+                with self.subTest(f"{read}: {strange or 'empty'}"):
+                    fx = start()
+                    rows = answer(fx, read)
+                    row = next(i for i, r in enumerate(rows) if r.startswith(known + " "))
+                    rows[row] = strange.ljust(len(known)) + rows[row][len(known):]
+                    code, result = self.run_main(fx)
+                    self.assertEqual((code, self.states(result)), (2, {check: "unknown"}))
+                    self.assertIn(f"could not read {read}: {strange or 'an empty name'} in the NODE column belongs to no node",
+                                  self.reason(result, check))
+
+    def test_an_address_must_be_the_internal_ip_of_one_node(self) -> None:
+        for what, change, words in (
+                ("two nodes have it", lambda n: n[1]["status"].update(addresses=n[0]["status"]["addresses"]), "belongs to"),
+                ("it is an external address", lambda n: n[1]["status"]["addresses"][0].update(type="ExternalIP"),
+                 "192.168.40.59 in the NODE column belongs to no node"),
+                ("the node has no address", lambda n: n[1]["status"].pop("addresses"),
+                 "192.168.40.59 in the NODE column belongs to no node")):
+            with self.subTest(what):
+                fx = healthy_113()
+                change(answer(fx, "nodes")["items"])
+                code, result = self.run_main(fx)
+                self.assertEqual((code, self.states(result)), (2, {"etcd": "unknown", "multus": "unknown"}))
+                self.assertIn(words, self.reason(result, "etcd"))
 
     def test_red_wins_over_unknown(self) -> None:
         fx = healthy()
@@ -600,6 +679,11 @@ class ProcessTest(unittest.TestCase):
             env = {"PATH": f"{tmp}{os.pathsep}/usr/bin{os.pathsep}/bin", "HOME": tmp, "NODE_PREFLIGHT_FAKE": str(answers)}
             return subprocess.run([sys.executable, "-I", "-B", str(CLI), "--node", NODE, *args], env=env,
                                   capture_output=True, text=True, timeout=60, check=False)
+
+    def test_green_with_talosctl_113(self) -> None:
+        proc = self.run_cli(healthy_113())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(proc.stdout.endswith(f"GREEN: safe to reboot {NODE} now\n"), proc.stdout)
 
     def test_green_red_unknown_and_accepted(self) -> None:
         proc = self.run_cli(healthy())

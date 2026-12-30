@@ -19,9 +19,9 @@ Unknown is never green.
 # Tests: scripts/upgrade-agent/test_node_preflight.py (recorded answers, no cluster).
 #
 # It only reads: kubectl get, omnictl get/talosconfig, talosctl etcd members/status and ls.
-# It needs kubectl, talosctl and omnictl, with an Omni account that may read (etcd, its backup
-# and the CNI files on the nodes come through Omni). A read that fails or is refused is not
-# tried again another way: its check is unknown.
+# It needs kubectl, talosctl (1.13 or 1.14) and omnictl, with an Omni account that may read
+# (etcd, its backup and the CNI files on the nodes come through Omni). A read that fails or is
+# refused is not tried again another way: its check is unknown.
 #
 # It does not check whether the other nodes have the free CPU, memory or GPU for the pods
 # that move, nor whether a Job is running on the node.
@@ -214,8 +214,8 @@ class Answers:
             raise Unreadable(f"could not read {name}: status {answer.get('status')}")
         return answer["data"]["result"]
 
-    def table(self, name):
-        """The rows of a talosctl table, by column name."""
+    def table(self, name, ctx):
+        """The rows of a talosctl table, by column name. NODE is always the node's name."""
         rows, columns = [], []
         for line in self.text(name, partial=True).splitlines():
             if line.startswith("NODE "):
@@ -226,6 +226,8 @@ class Answers:
                              for (title, start), end in zip(columns, ends)})
         if not rows:
             raise Unreadable(f"could not read {name}: the answer is empty")
+        for row in rows:
+            row["NODE"] = ctx.node_name(name, row["NODE"])
         return rows
 
 
@@ -399,8 +401,8 @@ def check_ceph(c, a, ctx):
 
 def check_etcd(c, a, ctx):
     with c.source():
-        members = {r["HOSTNAME"]: r["ID"] for r in a.table("etcd-members")}
-        status = {r["NODE"]: r for r in a.table("etcd-status")}
+        members = {r["HOSTNAME"]: r["ID"] for r in a.table("etcd-members", ctx)}
+        status = {r["NODE"]: r for r in a.table("etcd-status", ctx)}
         healthy = [n for n, r in status.items() if not r["ERRORS"] and r["LEARNER"] == "false"]
         leaders = {r["LEADER"] for r in status.values()}
         leader = [n for n, member in members.items() if {member} == leaders]
@@ -653,7 +655,7 @@ def check_multus(c, a, ctx):
             t["key"].startswith("node.kubernetes.io/") for t in hard_taints(node))]
         listing = {}
         for name in ("cni-bin", "cni-conf"):
-            for row in a.table(name):
+            for row in a.table(name, ctx):
                 listing.setdefault((name, row["NODE"]), {})[row["NAME"]] = row
         good = []
         for n in expected:
@@ -692,6 +694,22 @@ class Context:
         self.nodes = {n["metadata"]["name"]: n for n in nodes}
         self.control_planes = sorted(n for n in self.nodes
                                      if "node-role.kubernetes.io/control-plane" in labels(self.nodes[n]))
+
+    def node_name(self, read, shown):
+        """The node behind the NODE column of a talosctl table.
+
+        Asked for node names, talosctl 1.14 shows the names and talosctl 1.13 shows the addresses
+        (seen with 1.14.2 and 1.13.14). An address must be the InternalIP of exactly one node.
+        Anything else could be the answer of a machine we do not know, so the read counts as
+        failed."""
+        if shown in self.nodes:
+            return shown
+        found = [n for n, node in self.nodes.items() for a in node["status"].get("addresses", [])
+                 if a["type"] == "InternalIP" and a["address"] == shown]
+        if len(found) != 1:
+            raise Unreadable(f"could not read {read}: {shown or 'an empty name'} in the NODE column belongs to "
+                             + (f"{len(found)} nodes" if found else "no node"))
+        return found[0]
 
 
 def run_checks(node, own):
