@@ -24,11 +24,16 @@ func TestPodExecGrantAdmission(t *testing.T) {
 	const uid = "11111111-1111-1111-1111-111111111111"
 	for _, tc := range []struct {
 		name               string
+		tunnelAccount      string
+		authentikServer    bool
 		edit               func(*fixture, obj, obj)
 		allow, lookupError bool
 		lookups            []string
 	}{
 		{name: "exact guarded target", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Cloudflare tunnel target", tunnelAccount: "cloudflare-tunnel", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact SigoAlumni tunnel target", tunnelAccount: "cloudflare-tunnel-sigoalumni", allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact Authentik server target", authentikServer: true, allow: true, lookups: []string{"grant", "pod"}},
 		{name: "other pod", edit: func(f *fixture, _, _ obj) { f.name = "other" }, lookups: []string{"grant"}},
 		{name: "other namespace", edit: func(f *fixture, _, _ obj) { f.namespace = "other" }, lookups: []string{"grant"}},
 		{name: "other container", edit: func(f *fixture, _, _ obj) { f.new["container"] = "sidecar" }, lookups: []string{"grant"}},
@@ -59,19 +64,29 @@ func TestPodExecGrantAdmission(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			namespace, account := "fixture", "default"
+			if tc.tunnelAccount != "" {
+				namespace, account = "network", tc.tunnelAccount
+			}
+			if tc.authentikServer {
+				namespace = "network"
+			}
 			g := obj{
 				"apiVersion": podExecGrantAPI, "kind": "AccessGrant",
 				"metadata": obj{"namespace": ns, "name": podExecGrantName},
-				"spec":     obj{"type": "pod-exec", "podExec": obj{"namespace": "fixture", "pod": "target", "container": "app", "podUID": uid}},
+				"spec":     obj{"type": "pod-exec", "podExec": obj{"namespace": namespace, "pod": "target", "container": "app", "podUID": uid}},
 				"status": obj{"phase": "Active", "ask": "ask-fixture", "approvedBy": "authentik/approver",
 					"serviceAccount": podExecGrantName, "expiresAt": now.Add(30 * time.Minute).Format(time.RFC3339)},
 			}
 			pod := workload("Pod", "target", "")
-			pod["metadata"].(obj)["namespace"], pod["metadata"].(obj)["uid"] = "fixture", uid
-			pod["spec"].(obj)["hostPID"] = true
-			pod["spec"].(obj)["serviceAccountName"] = "default"
+			pod["metadata"].(obj)["namespace"], pod["metadata"].(obj)["uid"] = namespace, uid
+			if tc.authentikServer {
+				pod["metadata"].(obj)["labels"] = obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "authentik"}
+			}
+			pod["spec"].(obj)["hostPID"] = tc.tunnelAccount == "" && !tc.authentikServer
+			pod["spec"].(obj)["serviceAccountName"] = account
 			pod["spec"].(obj)["containers"] = []any{obj{"name": "app", "image": "fixture"}, obj{"name": "sidecar", "image": "fixture"}}
-			f := podExecRequest("fixture", "target", "app", podExecActor)
+			f := podExecRequest(namespace, "target", "app", podExecActor)
 			f.parents = []obj{g, pod}
 			if tc.edit != nil {
 				tc.edit(&f, g, pod)
