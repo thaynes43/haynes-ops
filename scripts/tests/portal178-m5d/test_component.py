@@ -42,7 +42,7 @@ PRODUCTION_FILES = {
        for key in ("origin", "issuer", "authorization-url", "token-url", "userinfo-url", "jwks-url",
                    "openproject-base-url", "operator-api-url", "auth-style", "login-ttl", "idle-ttl",
                    "absolute-ttl", "fresh-for", "clock-skew", "pages-alertmanager.json",
-                   "session-actions.json", "asks.json", "claims.json", "question-audit")},
+                   "session-actions.json", "asks.json", "approval-app.json", "claims.json", "question-audit")},
     "config/provider-allowances.json": ("Secret", "dev-env-v2-portal-allowance-trust", "provider-allowances.json"),
     "secrets/OIDC_CLIENT_ID": ("Secret", "dev-env-v2-portal-oidc", "OIDC_CLIENT_ID"),
     "secrets/OIDC_CLIENT_SECRET": ("Secret", "dev-env-v2-portal-oidc", "OIDC_CLIENT_SECRET"),
@@ -68,7 +68,7 @@ PRODUCTION_CONFIG_FILES = {
     "origin", "issuer", "authorization-url", "token-url", "userinfo-url", "jwks-url",
     "openproject-base-url", "operator-api-url", "auth-style", "login-ttl", "idle-ttl",
     "absolute-ttl", "fresh-for", "clock-skew", "pages-alertmanager.json", "session-actions.json",
-    "asks.json", "claims.json", "question-audit",
+    "asks.json", "approval-app.json", "claims.json", "question-audit",
 }
 PAGES_CONFIG = '{"source_url":"http://alertmanager-operated.observability.svc.cluster.local:9093/api/v2/alerts"}'
 # 2026-10-29 (OpenProject #244, Tom): send and history for the group that admits portal login,
@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main a2d4a05c (dev-env#1433, OP1582), signed and verified by publish run 52692106469
+# dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow
 APPROVED_OPERATOR_IMAGE = (
-    "sha-a2d4a05"
-    "@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65"
+    "sha-ba4a1d8"
+    "@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
@@ -724,6 +724,41 @@ def route_violations(doc):
     return violations
 
 
+def approval_app_config_valid(raw, portal_issuer):
+    def unique_keys(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate approval app key")
+        return result
+
+    try:
+        config = json.loads(raw, object_pairs_hook=unique_keys)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(config, dict) or config.get("enabled") is not True:
+        return False
+    if set(config) == {"enabled"}:
+        return True
+    if set(config) != {"enabled", "issuer", "subjectSha256", "vapidPublicKey"}:
+        return False
+    if not isinstance(portal_issuer, str) or not portal_issuer or config["issuer"] != portal_issuer:
+        return False
+    digest, vapid = config["subjectSha256"], config["vapidPublicKey"]
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return False
+    if not isinstance(vapid, str) or not re.fullmatch(r"B[A-Za-z0-9_-]{85}[AEIMQUYcgkosw048]", vapid):
+        return False
+    point = base64.urlsafe_b64decode(vapid + "=")
+    if point[0] != 4:
+        return False
+    # DER SubjectPublicKeyInfo header for an uncompressed P-256 public point.
+    prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+    return subprocess.run(
+        ["openssl", "ec", "-pubin", "-inform", "DER", "-check", "-noout"],
+        input=prefix + point, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    ).returncode == 0
+
+
 def registered_input_violations(docs):
     """What S4, S6, S8 and S9 may register, and what stays out."""
     violations = []
@@ -763,6 +798,8 @@ def registered_input_violations(docs):
                 violations.append("pages-config")
             if data.get("session-actions.json") != ACTIONS_CONFIG:
                 violations.append("actions-config")
+            if not approval_app_config_valid(data.get("approval-app.json"), data.get("issuer")):
+                violations.append("approval-app-config")
             if data.get("claims.json") != CLAIMS_CONFIG:
                 violations.append("claims-config")
             if data.get("question-audit") != QUESTION_AUDIT_PROJECT:
@@ -1936,7 +1973,9 @@ class RegisteredInputsTest(unittest.TestCase):
         expected["asks.json"] = ASKS_CONFIG
         expected["claims.json"] = CLAIMS_CONFIG
         expected["question-audit"] = QUESTION_AUDIT_PROJECT
-        self.assertEqual(config["data"], expected)
+        actual = dict(config["data"])
+        self.assertTrue(approval_app_config_valid(actual.pop("approval-app.json"), expected["issuer"]))
+        self.assertEqual(actual, expected)
         self.assertEqual(set(config["data"]), PRODUCTION_CONFIG_FILES)
         self.assertTrue(dropped.isdisjoint(config["data"]))
         self.assertNotIn("subject", config["data"])
