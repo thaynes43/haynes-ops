@@ -19,7 +19,9 @@ CREDENTIAL_FIELDS = {
     "proxy_authorization", "saml_response", "set_cookie", "signature", "sessionid",
     "password_confirmation", "password_hash", "session_key", "code_verifier", "code_challenge",
 }
-SAFE_CODES = {"status_code", "error_code", "reason_code", "sqlstate_code"}
+# The one fixed message of Authentik 2026.8.5 that reads like a credential assignment.
+FIXED_EVENTS = ("Invalid code: invalid client or code has expired",)
+SAFE_CODES = {"status_code", "error_code", "error_codes", "reason_code", "sqlstate_code"}
 CREDENTIAL_SUFFIXES = {
     "code", "codes", "key", "keys", "password", "passwords", "secret", "secrets", "token",
     "tokens", "passphrase",
@@ -108,7 +110,9 @@ def scrub_value(value, depth):
         for name, child in value.items():
             if not isinstance(name, str):
                 continue
-            if is_credential(name) or field_name(name) in TRACE_FIELDS:
+            if child is None or isinstance(child, bool):
+                result[scrub_text(name)] = child
+            elif is_credential(name) or field_name(name) in TRACE_FIELDS:
                 result[scrub_text(name)] = REDACTED
             else:
                 result[scrub_text(name)] = scrub_value(child, depth - 1)
@@ -123,6 +127,8 @@ def redact_log(_logger, _method, event_dict):
     """Return a fresh record immediately before the console or JSON renderer."""
     try:
         cleaned = scrub_value(event_dict, depth=32)
+        if event_dict.get("event") in FIXED_EVENTS:
+            cleaned["event"] = event_dict["event"]
         # Use rendered exception text only to remove any copy from the event message.
         event = cleaned.get("event")
         exception = event_dict.get("exception")

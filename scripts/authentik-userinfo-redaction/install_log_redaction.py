@@ -9,7 +9,7 @@ LOGGING = "authentik/lib/logging.py"
 REDACTOR = "authentik/lib/log_redaction.py"
 SOURCE_SHA = "1446435a728e92913fbb409910f65890aad6967a9874363c9aece3a37096eb20"
 PATCHED_SHA = "3b1828c22b7c4f8c21a480204b5fb308afc9f35d077731140315e4501d47beb0"
-REDACTOR_SHA = "3a2da4b21fc5e3f65b421bbe04664d853ddcef32a13379ce38d9d9112f730b30"
+REDACTOR_SHA = "70aaebcd46f5fcd0031f51f1a0441a053797572982ca2936fb6c046db3db1ebc"
 
 
 def replace_once(source, old, new):

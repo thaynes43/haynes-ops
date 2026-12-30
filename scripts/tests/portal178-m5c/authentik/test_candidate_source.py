@@ -311,6 +311,21 @@ def seed_site(site, wheel_path):
     (site / "certifi-2026.10.19.dist-info" / "REQUESTED").write_bytes(b"")
 
 
+class LogRedactionTests(unittest.TestCase):
+    def test_known_message_flags_and_error_codes_stay_readable(self):
+        from log_redaction import REDACTED, redact_log
+
+        fixed = "Invalid code: invalid client or code has expired"
+        record = {"event": fixed, "revoke_tokens": True, "code": None, "error_codes": ["timeout"]}
+        self.assertEqual(redact_log(None, "warning", record), record)
+        # Only the exact message is exempt, and its other fields are not.
+        cleaned = redact_log(None, "warning", {"event": fixed, "code": "made-up-value"})
+        self.assertEqual(cleaned, {"event": fixed, "code": REDACTED})
+        cleaned = redact_log(None, "warning", {"event": "Invalid code: made-up-value"})
+        self.assertNotIn("made-up-value", str(cleaned))
+        self.assertEqual(redact_log(None, "info", {"event": ["a list"]}), {"event": ["a list"]})
+
+
 class CertifiOverlayTests(unittest.TestCase):
     def setUp(self):
         self._owned = []
