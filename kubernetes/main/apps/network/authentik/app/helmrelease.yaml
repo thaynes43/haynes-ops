@@ -56,7 +56,9 @@ spec:
         # Likewise, only workers with the wowforever Secret mount see this one.
         - authentik-wowforever-blueprints
     authentik:
-      log_level: debug # TODO info once working
+      # Not debug: the flow executor then logs each redirect, and with it a sign-in code that
+      # still works (OP1582). Requests, events and refusals are logged at info and above.
+      log_level: info
       error_reporting:
         enable: false
         send_pii: false
