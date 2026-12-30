@@ -191,7 +191,7 @@ spec:
          # its directory.
          - name: dev-env-duet-signing
            secret:
-             secretName: dev-env-duet-signing
+             secretName: dev-env-duet-signing-1
              optional: true
              items:
                - key: tls.crt
@@ -200,7 +200,7 @@ spec:
                  path: tls.key
        volumeMounts:
          - name: dev-env-duet-signing
-           mountPath: /certs/dev-env-duet-signing
+           mountPath: /certs/dev-env-duet-signing-1
            readOnly: true
          - name: studio-oidc
            mountPath: /run/secrets/studio-oidc

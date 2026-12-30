@@ -1,14 +1,20 @@
 # Removes Claude Duet's sign-in app (OP1582, dev-env DESIGN-081). NOT ACTIVE: this file is in
 # no ConfigMap. dev-env's CI applies it to a disposable Authentik.
 #
-# To use it: turn the switch off and withdraw the route first. Then list this file in
-# ../../kustomization.yaml in place of 100-dev-env-duet-oidc.yaml. Removing that file alone
-# deletes nothing in Authentik. The entries name the objects only: with !KeyOf references the
-# importer would skip a deletion. The app takes its policy binding and saved consent with it,
-# and the provider takes its codes and tokens.
+# To use it:
+# 1. Turn the switch off and withdraw the route.
+# 2. List this file in ../../kustomization.yaml in place of 100-dev-env-duet-oidc.yaml.
+#    Removing that file alone deletes nothing in Authentik.
+# 3. Wait until every worker pod runs without the old file. An older worker, or a task it
+#    queued, could create the app again. Then the app's OpenID address must answer 404, and
+#    still do so after Authentik's next hourly blueprint run.
+# 4. Remove the worker's mount and ../../../duet-signing. Then delete the key pair in
+#    Authentik, or it is imported again. The Secret stays behind: an owner deletes it. Its
+#    numbered name is never used again.
 #
-# The signing key is separate: remove the worker's mount and ../../duet-signing first, then
-# the key pair in Authentik. Otherwise Authentik imports it again.
+# The entries name the objects only: with !KeyOf references the importer would skip a
+# deletion. The app takes its policy binding and saved consent with it, and the provider
+# takes its codes and tokens.
 version: 1
 metadata:
   name: haynesnetwork - remove Claude Duet's sign-in app

@@ -93,7 +93,7 @@ entries:
     id: duet-key
     state: present
     identifiers:
-      managed: goauthentik.io/crypto/discovered/dev-env-duet-signing
+      managed: goauthentik.io/crypto/discovered/dev-env-duet-signing-1
   - model: authentik_providers_oauth2.oauth2provider
     id: duet-provider
     state: present
