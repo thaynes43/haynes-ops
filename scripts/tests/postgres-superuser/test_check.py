@@ -1,6 +1,9 @@
+from pathlib import Path
+import os
+import tempfile
 import unittest
 
-from check import documents, findings, secret_index
+from check import documents, findings, secret_index, source_objects
 
 
 EXTERNAL_SECRETS = """
@@ -147,6 +150,7 @@ spec:
 """)
         self.assertEqual(found, {
             ("global", "bootstrap", "PGPASSWORD"),
+            ("values/global/envFromSecrets/0/name", "bootstrap", "(Secret reference in values)"),
             ("controllers/main/containers/app", "unknown", "INIT_POSTGRES_SUPER_PASS"),
         })
 
@@ -178,9 +182,162 @@ spec:
             - secretRef: {name: mixed}
 """)
         self.assertEqual(found, {
-            ("job", "mixed", "POSTGRES_SUPER_USER"),
-            ("job", "mixed", "POSTGRES_SUPER_PASS"),
+            ("job", "mixed", "*"),
         })
+
+    def test_any_property_from_admin_item(self):
+        fixture = """
+kind: ExternalSecret
+metadata: {name: source, namespace: test}
+spec:
+  target:
+    template:
+      data:
+        DATABASE_CONNECTION: '{{ .APP_CREDENTIAL }}'
+  data:
+    - secretKey: APP_CREDENTIAL
+      remoteRef: {key: ordinary-app, property: CUSTOM_CONNECTION}
+---
+kind: Pod
+metadata: {name: consumer, namespace: test}
+spec:
+  containers:
+    - name: app
+      envFrom:
+        - secretRef: {name: source}
+"""
+        self.assertEqual(self.scan(fixture), set())
+        mutant = fixture.replace("key: ordinary-app", "key: cloudnative-pg")
+        self.assertEqual(self.scan(mutant), {("app", "source", "DATABASE_CONNECTION")})
+
+    def test_rewritten_admin_item_extract(self):
+        fixture = """
+kind: ExternalSecret
+metadata: {name: source, namespace: test}
+spec:
+  target:
+    template:
+      data:
+        CONNECTION: '{{ .custom }}'
+  dataFrom:
+    - extract: {key: ordinary-app}
+      rewrite:
+        - regexp: {source: '.*', target: custom}
+---
+kind: Pod
+metadata: {name: consumer, namespace: test}
+spec:
+  containers:
+    - name: app
+      env:
+        - name: CONNECTION
+          valueFrom:
+            secretKeyRef: {name: source, key: CONNECTION}
+"""
+        self.assertEqual(self.scan(fixture), set())
+        mutant = fixture.replace("key: ordinary-app", "key: cloudnative-pg")
+        self.assertEqual(self.scan(mutant), {("app", "source", "CONNECTION")})
+        opaque = mutant.replace("    template:\n      data:\n        CONNECTION: '{{ .custom }}'\n",
+                                "    template:\n      mergePolicy: Merge\n")
+        self.assertEqual(self.scan(opaque), {("app", "source", "CONNECTION")})
+
+    def test_secret_and_projected_volume_mounts(self):
+        fixture = """
+kind: Deployment
+metadata: {name: consumer, namespace: test}
+spec:
+  template:
+    spec:
+      volumes:
+        - name: raw-admin
+          secret: {secretName: postgres-admin}
+        - name: projected-admin
+          projected:
+            sources:
+              - secret:
+                  name: bootstrap
+                  items:
+                    - {key: PGPASSWORD, path: db.conf}
+        - name: host-only
+          secret:
+            secretName: bootstrap
+            items:
+              - {key: INIT_POSTGRES_HOST, path: host}
+      containers:
+        - name: app
+          volumeMounts:
+            - {name: host-only, mountPath: /host}
+      initContainers:
+        - name: init
+          volumeMounts:
+            - {name: raw-admin, mountPath: /bootstrap}
+"""
+        self.assertEqual(self.scan(fixture), set())
+        for name, secret, key in [
+            ("raw-admin", "postgres-admin", "password"),
+            ("projected-admin", "bootstrap", "PGPASSWORD"),
+        ]:
+            with self.subTest(volume=name):
+                mutant = fixture.replace("name: host-only, mountPath: /host",
+                                         f"name: {name}, mountPath: /host")
+                self.assertIn(("app", secret, key), self.scan(mutant))
+        mutant = fixture.replace("- name: init", "- name: init\n          restartPolicy: Always")
+        self.assertIn(("init", "postgres-admin", "password"), self.scan(mutant))
+
+    def test_helm_values_secret_name_outside_init(self):
+        fixture = """
+kind: HelmRelease
+metadata: {name: consumer, namespace: flux-system}
+spec:
+  targetNamespace: test
+  values:
+    extraEnvFrom: |
+      - secretRef: {name: runtime}
+    extraInitContainers:
+      - name: init
+        envFrom:
+          - secretRef: {name: bootstrap}
+"""
+        self.assertEqual(self.scan(fixture), set())
+        mutant = fixture.replace("name: runtime", "name: bootstrap")
+        self.assertEqual(self.scan(mutant), {
+            ("values/extraEnvFrom", "bootstrap", "(Secret reference in values)"),
+        })
+
+    def test_source_namespace_resolution(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP") or os.environ.get("XDG_RUNTIME_DIR")) as directory:
+            root = Path(directory)
+            app = root / "kubernetes" / "app"
+            app.mkdir(parents=True)
+            (app / "resources.yaml").write_text("""
+kind: Secret
+metadata: {name: admin, namespace: wrong}
+stringData: {SUPER_PASS: placeholder}
+---
+kind: Pod
+metadata: {name: consumer}
+spec:
+  containers:
+    - name: app
+      envFrom:
+        - secretRef: {name: admin}
+""")
+            (app / "kustomization.yaml").write_text("""
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: test
+""")
+            (app.parent / "ks.yaml").write_text("""
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: app, namespace: flux-system}
+spec:
+  path: ./kubernetes/app
+""")
+            objects = list(source_objects(root))
+            self.assertEqual(findings(objects, secret_index(objects)), [
+                ("test", "Pod", "consumer", "app", "admin", "SUPER_PASS"),
+            ])
 
 
 if __name__ == "__main__":

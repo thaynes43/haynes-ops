@@ -1,4 +1,4 @@
-"""Render the affected apps and existing postgres-init paths without a cluster."""
+"""Render the affected PostgreSQL workloads without Flux substitutions or postRenderers."""
 
 import argparse
 from io import StringIO
@@ -53,12 +53,12 @@ def chart_archive(release, sources, chart_dir):
     return archive
 
 
-def render_apps(chart_dir, output):
+def render_apps(root, chart_dir, output):
     yaml = YAML(typ="safe")
     yaml.explicit_start = True
-    app_template = yaml.load(APP_TEMPLATE)
+    app_template = yaml.load(root / APP_TEMPLATE)
     for namespace, app in APPS:
-        bundle = list(documents(run("kustomize", "build", f"kubernetes/main/apps/{namespace}/{app}")))
+        bundle = list(documents(run("kustomize", "build", str(root / "kubernetes/main/apps" / namespace / app))))
         sources = {
             (doc["kind"], doc["metadata"]["name"]): doc["spec"]
             for doc in bundle
@@ -89,5 +89,6 @@ def render_apps(chart_dir, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("chart_dir", type=Path)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
-    render_apps(args.chart_dir, sys.stdout)
+    render_apps(args.root.resolve(), args.chart_dir.resolve(), sys.stdout)

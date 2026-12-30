@@ -1,4 +1,4 @@
-"""Report PostgreSQL superuser keys delivered to regular containers."""
+"""Report PostgreSQL superuser credentials available to regular containers."""
 
 import argparse
 from collections import defaultdict
@@ -21,6 +21,9 @@ SUPERUSER_KEY = re.compile(
     r"(?<![A-Z0-9_])(?:INIT_POSTGRES_|POSTGRES_)?SUPER_(?:USER|PASS(?:WORD)?)(?![A-Z0-9_])"
 )
 CNPG_KEYS = {"username", "password", "uri", "jdbc-uri", "pgpass", "fqdn-uri", "fqdn-jdbc-uri"}
+PROVIDER_ITEM = "cloudnative-pg"
+UNKNOWN_KEYS = "*"
+ENV_VALUES = {"env", "envFrom", "envFromSecret", "envFromSecrets"}
 
 
 def documents(stream):
@@ -56,15 +59,24 @@ def source_objects(root):
         objects.extend((path, doc) for doc in read_documents(path))
 
     targets = {}
-    for _, doc in objects:
+    kustomize_namespaces = {}
+    for path, doc in objects:
         spec = doc.get("spec") or {}
-        if doc.get("kind") == "Kustomization" and doc.get("apiVersion", "").startswith("kustomize.toolkit.fluxcd.io/"):
+        if doc.get("kind") != "Kustomization":
+            continue
+        api_version = doc.get("apiVersion", "")
+        if api_version.startswith("kustomize.toolkit.fluxcd.io/"):
             if spec.get("path") and spec.get("targetNamespace"):
-                targets[root / spec["path"]] = spec["targetNamespace"]
+                targets[(root / spec["path"]).resolve()] = spec["targetNamespace"]
+        elif api_version.startswith("kustomize.config.k8s.io/") and doc.get("namespace"):
+            kustomize_namespaces[path.parent] = doc["namespace"]
 
     for path, doc in objects:
-        inherited_namespace = next((targets[p] for p in path.parents if p in targets), "default")
-        yield inherited_namespace, doc
+        flux_namespace = next((targets[p] for p in path.parents if p in targets), None)
+        local_namespace = next((kustomize_namespaces[p] for p in path.parents if p in kustomize_namespaces), None)
+        if flux_namespace or local_namespace:
+            doc = dict(doc, metadata=dict(doc.get("metadata") or {}, namespace=flux_namespace or local_namespace))
+        yield "default", doc
 
 
 def external_superuser_keys(spec):
@@ -75,20 +87,26 @@ def external_superuser_keys(spec):
         entry["secretKey"] for entry in inputs
         if SUPERUSER_KEY.search(entry["secretKey"])
         or SUPERUSER_KEY.search((entry.get("remoteRef") or {}).get("property") or "")
+        or (entry.get("remoteRef") or {}).get("key") == PROVIDER_ITEM
     }
-    extracts_superuser = any(
-        (item.get("extract") or {}).get("key") == "cloudnative-pg"
+    extracts_item = any(
+        (item.get("extract") or {}).get("key") == PROVIDER_ITEM
         for item in spec.get("dataFrom") or []
     )
-    if extracts_superuser:
-        sensitive_inputs.update({"POSTGRES_SUPER_USER", "POSTGRES_SUPER_PASS"})
 
-    # ESO copies input keys for Merge and for a template with no data template.
+    # An extract can expose any property under an arbitrary rewritten key.
+    # Track unknown keys when ESO can copy inputs or a templateFrom can use them.
     keys = set()
     if template.get("mergePolicy") == "Merge" or not (output or template.get("templateFrom")):
         keys.update(sensitive_inputs)
+        if extracts_item:
+            keys.add(UNKNOWN_KEYS)
+    if template.get("templateFrom") and (sensitive_inputs or extracts_item):
+        keys.add(UNKNOWN_KEYS)
     for key, value in output.items():
         if SUPERUSER_KEY.search(key) or SUPERUSER_KEY.search(str(value)):
+            keys.add(key)
+        elif extracts_item and "{{" in str(value):
             keys.add(key)
         elif any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", str(value)) for name in sensitive_inputs):
             keys.add(key)
@@ -100,7 +118,7 @@ def secret_index(objects):
     for inherited, doc in objects:
         kind = doc.get("kind")
         metadata = doc.get("metadata") or {}
-        namespace = metadata.get("namespace", inherited)
+        namespace = metadata.get("namespace") or inherited
         name = metadata.get("name")
         spec = doc.get("spec") or {}
         if kind == "ExternalSecret":
@@ -119,7 +137,7 @@ def secret_index(objects):
 def runtime_values(value, path=()):
     """Find container env blocks in Helm values, including inherited chart options."""
     if isinstance(value, dict):
-        if {"env", "envFrom", "envFromSecret", "envFromSecrets"} & value.keys():
+        if ENV_VALUES & value.keys():
             yield "/".join(path) or "values", value
         for key, child in value.items():
             if key in INIT_VALUES:
@@ -128,7 +146,7 @@ def runtime_values(value, path=()):
                 for name, container in entries:
                     if isinstance(container, dict) and container.get("restartPolicy") == "Always":
                         yield from runtime_values(container, (*path, key, str(name)))
-            elif key not in {"env", "envFrom", "envFromSecret", "envFromSecrets"}:
+            elif key not in ENV_VALUES:
                 yield from runtime_values(child, (*path, str(key)))
     elif isinstance(value, list):
         for index, child in enumerate(value):
@@ -136,20 +154,25 @@ def runtime_values(value, path=()):
             yield from runtime_values(child, (*path, str(name)))
 
 
-def workload_containers(doc):
+def pod_spec(doc):
     spec = doc.get("spec") or {}
     kind = doc.get("kind")
-    if kind == "HelmRelease":
-        yield from runtime_values(spec.get("values"))
     if kind not in WORKLOADS:
-        return
+        return {}
     if kind == "CronJob":
         spec = (spec.get("jobTemplate") or {}).get("spec") or {}
     if kind != "Pod":
         spec = (spec.get("template") or {}).get("spec") or {}
-    for container in (spec.get("containers") or []) + (spec.get("ephemeralContainers") or []):
+    return spec
+
+
+def workload_containers(doc):
+    if doc.get("kind") == "HelmRelease":
+        yield from runtime_values((doc.get("spec") or {}).get("values"))
+    pod = pod_spec(doc)
+    for container in (pod.get("containers") or []) + (pod.get("ephemeralContainers") or []):
         yield container["name"], container
-    for container in spec.get("initContainers") or []:
+    for container in pod.get("initContainers") or []:
         if container.get("restartPolicy") == "Always":
             yield container["name"], container
 
@@ -171,19 +194,81 @@ def secret_bindings(container, namespace, secrets):
     for var in env:
         ref = (var.get("valueFrom") or {}).get("secretKeyRef") or {}
         key, secret = ref.get("key"), ref.get("name")
-        if key and (SUPERUSER_KEY.search(key) or key in secrets.get((namespace, secret), ())):
+        sensitive = secrets.get((namespace, secret), ())
+        if key and (SUPERUSER_KEY.search(key) or key in sensitive or UNKNOWN_KEYS in sensitive):
             yield secret, key
         elif SUPERUSER_KEY.search(str(var.get("name", ""))):
             yield secret or "(direct env)", var["name"]
+
+
+def volume_bindings(container, pod, namespace, secrets):
+    mounts = {mount["name"] for mount in container.get("volumeMounts") or []}
+    for volume in pod.get("volumes") or []:
+        if volume["name"] not in mounts:
+            continue
+        if "secret" in volume:
+            refs = [(volume["secret"].get("secretName"), volume["secret"].get("items"))]
+        else:
+            refs = [(source["secret"].get("name"), source["secret"].get("items"))
+                    for source in (volume.get("projected") or {}).get("sources", [])
+                    if "secret" in source]
+        for name, items in refs:
+            keys = secrets.get((namespace, name), ())
+            if not items:
+                yield from ((name, key) for key in keys)
+            else:
+                for item in items:
+                    key = item["key"]
+                    if key in keys or UNKNOWN_KEYS in keys or SUPERUSER_KEY.search(key):
+                        yield name, key
+
+
+def runtime_value_strings(value, path=("values",)):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in INIT_VALUES:
+                entries = child.items() if isinstance(child, dict) else enumerate(child or [])
+                for name, container in entries:
+                    if isinstance(container, dict) and container.get("restartPolicy") == "Always":
+                        yield from runtime_value_strings(container, (*path, key, str(name)))
+                continue
+            yield "/".join(path), str(key)
+            yield from runtime_value_strings(child, (*path, str(key)))
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from runtime_value_strings(child, (*path, str(index)))
+    elif isinstance(value, str):
+        yield "/".join(path), value
+
+
+def value_name_bindings(values, namespace, secrets):
+    sensitive_names = sorted(
+        name for (scope, name), keys in secrets.items() if scope == namespace and name and keys
+    )
+    if not sensitive_names:
+        return
+    alternatives = "|".join(map(re.escape, sensitive_names))
+    name_pattern = re.compile(rf"(?<![\w.-])(?:{alternatives})(?![\w.-])")
+    for path, text in runtime_value_strings(values):
+        for match in name_pattern.finditer(text):
+            yield path, match.group(), "(Secret reference in values)"
 
 
 def findings(objects, secrets):
     results = set()
     for inherited, doc in objects:
         metadata = doc.get("metadata") or {}
-        namespace = metadata.get("namespace", inherited)
+        namespace = metadata.get("namespace") or inherited
+        if doc.get("kind") == "HelmRelease":
+            spec = doc.get("spec") or {}
+            namespace = spec.get("targetNamespace") or namespace
+            for path, secret, key in value_name_bindings(spec.get("values"), namespace, secrets):
+                results.add((namespace, doc["kind"], metadata["name"], path, secret, key))
+        pod = pod_spec(doc)
         for container, spec in workload_containers(doc):
-            for secret, key in secret_bindings(spec, namespace, secrets):
+            bindings = set(secret_bindings(spec, namespace, secrets))
+            bindings.update(volume_bindings(spec, pod, namespace, secrets))
+            for secret, key in bindings:
                 results.add((namespace, doc["kind"], metadata["name"], container, secret, key))
     return sorted(results)
 

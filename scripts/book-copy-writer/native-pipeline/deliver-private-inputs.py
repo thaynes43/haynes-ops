@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import importlib
 r = importlib.import_module('receive-private-inputs')
 IMAGE = 'ghcr.io/thaynes43/book-copy-writer@sha256:628e97b8dbcc83a4d7068484b516b21dde740c4dd130d54f3b030f1ee7a75601'
-HELPER_SHA = '34dd3dc3a4c18ee2818ee7fd45563c638053494f3c2cb95129bbced06cb66b07'
+HELPER_SHA = '217c9a6b1733fd3eb5438b3faff48f5f98a85e2c877dd31f5532e52599fad4f9'
 NATIVE_SHA = '67f40c064babee41cc7faba1b7b9541a0ffe65d4d0f137507248fdf5c9e8108f'
 COLLECTOR_SHA = '03f6163873b75f2bf0dc6896851b9da568d5e370ef39b56983eed64def2eb5f0'
 KEYS = {'schema','mode','manifest','helper','native_verifier','receiver','native_binding','selected_scope',
