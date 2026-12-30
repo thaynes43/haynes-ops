@@ -9,8 +9,8 @@ import sys
 
 from test_log_secrets import (
     CERT_FAILURE, CLIENT_SECRETS, CODE, CONSTRAINT, ENCODED_INVITATION, EXCEPTION,
-    INVITATION, JWT, MISSING_CODE, NESTED, PG_CONTROL, RECOVERY, REFRESH, REQUEST_ID,
-    STD_EXCEPTION, TERSE_CONSTRAINT, TERSE_MARKER,
+    INVITATION, JWT, MISSING_CODE, NESTED, PG_CONTROL, PG_OPERATIONAL, RECOVERY, REFRESH,
+    REQUEST_ID, STD_EXCEPTION, TERSE_CONSTRAINT, TERSE_MARKER,
     ProofError, require,
 )
 
@@ -46,7 +46,9 @@ def compare(phase, app, pg_stderr, pg_csv, key):
     rows = [row for row in csv.reader(csv_logs.splitlines(keepends=True)) if len(row) >= 20]
     primary = [row for row in rows if row[12] == "23514" and CONSTRAINT in row[13]]
     other_role_errors = sum(row[1] == "postgres" and PG_CONTROL == row[13] for row in rows)
+    operational = sum(row[1] == "authentik" and row[11] == "LOG" and PG_OPERATIONAL == row[13] for row in rows)
     require(other_role_errors > 0 and PG_CONTROL in pg_logs, "other role retained database error logs")
+    require(operational > 0 and PG_OPERATIONAL in pg_logs, "Authentik retained operational database logs")
     require(bool(primary) != candidate, "unexpected certificate error visibility in PostgreSQL CSV")
 
     markers = {
@@ -75,6 +77,7 @@ def compare(phase, app, pg_stderr, pg_csv, key):
     print(json.dumps({
         "phase": phase, "python": app_counts, "postgresql": pg_counts,
         "certificate_database_errors": len(primary), "other_role_database_errors": other_role_errors,
+        "authentik_operational_records": operational,
         "zero_credential_lines": zero_credential_lines,
     }, sort_keys=True))
 

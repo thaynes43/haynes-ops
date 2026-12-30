@@ -26,6 +26,7 @@ REDIRECT = "https://callback.example.invalid/auth"
 CONSTRAINT = "op1613_disposable_no_key"
 CERT_FAILURE = "Disposable certificate discovery failed"
 PG_CONTROL = "op1613_non_authentik_error"
+PG_OPERATIONAL = "op1613_authentik_operational"
 TERSE_CONSTRAINT = "op1613_terse_detail_control"
 TERSE_MARKER = "op1613-disposable-csv-row-marker"
 
@@ -131,6 +132,7 @@ def exercise_http():
 
 
 def exercise_certificate_and_exceptions():
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     from django.db import IntegrityError, connection
@@ -151,7 +153,7 @@ def exercise_certificate_and_exceptions():
     CONFIG.set("cert_discovery_dir", "/proof-certs")
     log = get_logger("op1613.worker")
     try:
-        with patch.object(CurrentTask, "get_task", return_value=None):
+        with patch.object(CurrentTask, "get_task", return_value=SimpleNamespace(info=lambda _: None)):
             certificate_discovery.fn()
     except IntegrityError as exc:
         cause = exc.__cause__
@@ -225,8 +227,9 @@ def main():
                 "SELECT current_user, current_database(), current_setting('log_min_messages'), "
                 "current_setting('log_min_error_statement'), current_setting('log_error_verbosity')"
             )
-            expected = ("fatal", "panic", "default") if sys.argv[1] == "candidate" else ("warning", "error", "default")
+            expected = ("log", "panic", "default") if sys.argv[1] == "candidate" else ("warning", "error", "default")
             require(cursor.fetchone() == ("authentik", "authentik", *expected), phase)
+            cursor.execute(f"DO $$ BEGIN RAISE LOG '{PG_OPERATIONAL}'; END $$;")
 
         phase = "http"
         exercise_http()

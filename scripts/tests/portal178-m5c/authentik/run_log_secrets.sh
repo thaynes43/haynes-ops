@@ -37,7 +37,7 @@ run_phase() {
     sleep 1
   done
   if [[ "$phase" == candidate ]]; then
-    role_settings="ALTER ROLE authentik IN DATABASE authentik SET log_min_messages = 'fatal';
+    role_settings="ALTER ROLE authentik IN DATABASE authentik SET log_min_messages = 'log';
 ALTER ROLE authentik IN DATABASE authentik SET log_min_error_statement = 'panic';"
   fi
   docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 \
@@ -66,7 +66,7 @@ SQL
     return 1
   fi
   status=0
-  docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 \
+  docker exec -i "$pg" psql -U postgres -X -v ON_ERROR_STOP=1 -f - \
     >"$scratch/$phase-control" 2>&1 <<'SQL' || status=$?
 DO $$ BEGIN RAISE EXCEPTION 'op1613_non_authentik_error'; END $$;
 SQL
@@ -81,7 +81,7 @@ ALTER ROLE authentik IN DATABASE authentik SET log_error_verbosity = 'terse';
 SQL
     status=0
     docker exec -i -e PGPASSWORD=op1613-disposable-application "$pg" \
-      psql -h 127.0.0.1 -U authentik -d authentik -X -v ON_ERROR_STOP=1 \
+      psql -h 127.0.0.1 -U authentik -d authentik -X -v ON_ERROR_STOP=1 -f - \
       >"$scratch/$phase-terse-control" 2>&1 <<'SQL' || status=$?
 CREATE TEMP TABLE op1613_terse_probe (value text CONSTRAINT op1613_terse_detail_control CHECK (false));
 INSERT INTO op1613_terse_probe VALUES ('op1613-disposable-csv-row-marker');
