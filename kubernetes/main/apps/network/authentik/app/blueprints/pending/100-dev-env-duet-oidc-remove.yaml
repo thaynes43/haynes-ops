@@ -1,0 +1,31 @@
+# Removes Claude Duet's sign-in app (OP1582, dev-env DESIGN-081). NOT ACTIVE: this file is in
+# no ConfigMap. dev-env's CI applies it to a disposable Authentik.
+#
+# To use it: turn the switch off and withdraw the route first. Then list this file in
+# ../../kustomization.yaml in place of 100-dev-env-duet-oidc.yaml. Removing that file alone
+# deletes nothing in Authentik. The entries name the objects only: with !KeyOf references the
+# importer would skip a deletion. The app takes its policy binding and saved consent with it,
+# and the provider takes its codes and tokens.
+#
+# The signing key is separate: remove the worker's mount and ../../duet-signing first, then
+# the key pair in Authentik. Otherwise Authentik imports it again.
+version: 1
+metadata:
+  name: haynesnetwork - remove Claude Duet's sign-in app
+entries:
+  - model: authentik_core.application
+    state: absent
+    identifiers:
+      slug: dev-env-duet
+  - model: authentik_providers_oauth2.oauth2provider
+    state: absent
+    identifiers:
+      name: dev-env-duet
+  - model: authentik_providers_oauth2.scopemapping
+    state: absent
+    identifiers:
+      name: dev-env-duet
+  - model: authentik_policies_expression.expressionpolicy
+    state: absent
+    identifiers:
+      name: dev-env-duet-owner-and-s256

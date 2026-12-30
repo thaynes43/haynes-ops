@@ -1,3 +1,9 @@
+# Blueprints that are not active
+
+Nothing in this directory is in a ConfigMap, so none of it reaches a worker.
+`100-dev-env-duet-oidc-remove.yaml` removes Claude Duet's sign-in app (OP1582). Its own
+comment says when and how. The rest of this page is about `40-hnet-mfa.yaml`.
+
 # PENDING — native-account MFA (PLAN-011 Phase 2, NOT ACTIVE)
 
 `40-hnet-mfa.yaml` is a **drafted, un-applied** Authentik blueprint. It is excluded from

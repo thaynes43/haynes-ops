@@ -85,14 +85,15 @@ entries:
         ):
             return {}
         return {"aud": ["dev-env-duet", "https://dev-env-duet.haynesnetwork.com/mcp"]}
-  # Duet's own signing key, from ../../duet-signing. This entry changes nothing on it. While
-  # the key is not imported yet, the entry is invalid and nothing here is created. A !Find
-  # would give a null key instead, and the app would sign with its client secret.
+  # Duet's own signing key, from ../../duet-signing. This entry changes nothing on it. It
+  # matches only a key that Authentik imported from the worker's mount, not one of the same
+  # name. While there is none, the entry is invalid and nothing here is created. A !Find would
+  # give a null key instead, and the app would sign with its client secret.
   - model: authentik_crypto.certificatekeypair
     id: duet-key
     state: present
     identifiers:
-      name: dev-env-duet-signing
+      managed: goauthentik.io/crypto/discovered/dev-env-duet-signing
   - model: authentik_providers_oauth2.oauth2provider
     id: duet-provider
     state: present
