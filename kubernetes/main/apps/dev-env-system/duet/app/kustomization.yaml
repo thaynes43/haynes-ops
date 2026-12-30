@@ -1,0 +1,30 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Every object names its namespace: one network policy is in frontend, with OpenProject.
+#
+# The off switch is in ../switch and the public route in ../route, each a Kustomization of
+# its own.
+#
+# jwks.json is the PUBLIC half of Authentik's signing key jwt-signing-key-rsa-longterm,
+# copied from any provider's public jwks URL. Rotating that key needs a change here first:
+# add the new key beside the old one, rotate, then remove the old one.
+configMapGenerator:
+  - name: dev-env-duet-jwks
+    namespace: dev-env-system
+    files: [jwks.json]
+  # Tom's standing instruction for Claude Duet (the standing_authority tool). Read on every
+  # call. Change it only by a pull request Tom approves. It holds no secret.
+  - name: dev-env-duet-authority
+    namespace: dev-env-system
+    files: [authority.txt]
+generatorOptions:
+  disableNameSuffixHash: true
+resources:
+  - ./serviceaccount.yaml
+  - ./callerpolicy.yaml
+  - ./externalsecret-openproject.yaml
+  - ./deployment.yaml
+  - ./service.yaml
+  - ./networkpolicy.yaml

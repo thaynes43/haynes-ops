@@ -1,0 +1,70 @@
+# THE PUBLIC ROUTE. Merging this publishes the name: external-dns creates the record from
+# the annotation, and the tunnel already forwards *.haynesnetwork.com to traefik-external.
+# Tom approved the name on 2026-12-30 (DESIGN-081 section 9). It merges after the denial tests
+# that need no route, with the switch off.
+#
+# Two exact paths and nothing else. The metadata path is public by design (RFC 9728): it
+# names the sign-in server and holds no secret. /mcp needs a token from Authentik.
+#
+# Two rate limits. The first counts per token: every Claude customer shares Anthropic's
+# addresses, so a limit per address alone would let a stranger use up Duet's share. The second
+# is a wide limit per address against a flood of made-up tokens. Requests arrive through the
+# tunnel, so the remote address is always cloudflared; Cloudflare sets Cf-Connecting-Ip.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: dev-env-duet
+  namespace: frontend
+  annotations:
+    external-dns.kubernetes.io/target: ingress-ext.haynesnetwork.com
+    kubernetes.io/ingress.class: traefik-external
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: Host(`dev-env-duet.haynesnetwork.com`) && Path(`/mcp`) && HeaderRegexp(`Authorization`, `.+`)
+      middlewares:
+        - name: dev-env-duet-address-rate
+        - name: dev-env-duet-rate
+      services: &duet
+        - kind: Service
+          name: dev-env-duet
+          namespace: dev-env-system
+          port: 8080
+    # Without a token there is only the first answer of a sign-in: 401 or the metadata. The
+    # limit per token would put all such callers in one bucket that a stranger can empty, and
+    # then Tom could not reconnect.
+    - kind: Rule
+      match: Host(`dev-env-duet.haynesnetwork.com`) && (Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+      middlewares:
+        - name: dev-env-duet-address-rate
+      services: *duet
+  tls:
+    secretName: certificate-haynesnetwork
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: dev-env-duet-rate
+  namespace: frontend
+spec:
+  rateLimit:
+    average: 120
+    period: 1m
+    burst: 40
+    sourceCriterion:
+      requestHeaderName: Authorization
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: dev-env-duet-address-rate
+  namespace: frontend
+spec:
+  rateLimit:
+    average: 1200
+    period: 1m
+    burst: 200
+    sourceCriterion:
+      requestHeaderName: Cf-Connecting-Ip

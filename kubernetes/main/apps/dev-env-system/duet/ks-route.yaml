@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+# THE PUBLIC ROUTE of Claude Duet's front door, on its own (dev-env DESIGN-081 section 9 step
+# 4). It is added after the front door runs switched off and refuses everyone from inside.
+# Removing this file from ../kustomization.yaml takes the name off the internet.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: &app dev-env-duet-route
+  namespace: dev-env-system
+spec:
+  commonMetadata:
+    labels:
+      app.kubernetes.io/name: *app
+  dependsOn:
+    - name: dev-env-duet
+  path: ./kubernetes/main/apps/dev-env-system/duet/route
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  wait: true
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m

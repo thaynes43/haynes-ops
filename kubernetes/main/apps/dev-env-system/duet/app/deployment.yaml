@@ -1,0 +1,188 @@
+# Claude Duet's front door (dev-env DESIGN-081, OpenProject #1582). Reachable from the
+# internet only through ../route. It accepts only access tokens that Authentik issued
+# to client dev-env-duet for Tom's account, and calls the operator API as
+# dev-env-system/dev-env-claude-duet. It holds no OAuth client secret and no static bearer.
+#
+# Turn it off, fastest first:
+# 1. switch/enabled.txt to anything but "true": 503 on every path, no restart. It has its
+#    own Kustomization without dependencies, so a broken neighbour cannot hold it back.
+# 2. Delete CallerPolicy claude-duet: the operator refuses its session calls at once.
+# 3. Remove ./duet/ks-route.yaml from ../kustomization.yaml: prune takes it off the internet.
+#    Remove ./duet/ks.yaml too, and the pod goes.
+# Coordinators already running continue. Stop those by name.
+# If git or Flux is down: disable the account's Authentik provider, or scale this to zero.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-env-duet
+  namespace: dev-env-system
+  labels:
+    app.kubernetes.io/name: dev-env-duet
+  annotations:
+    # The CA is read once, at start. The switch, keys and tokens are read when used.
+    configmap.reloader.stakater.com/reload: dev-env-api-ca
+spec:
+  # One replica: the hourly write limit is counted in memory. Recreate, so two pods never
+  # count apart.
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-duet
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dev-env-duet
+      annotations:
+        k8tz.io/inject: "false"
+    spec:
+      serviceAccountName: dev-env-claude-duet
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: ClusterFirst
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontdoor
+          # dev-env a2d4a05c (PR 1433), signed and verified by publish.yml run 52692106469.
+          image: ghcr.io/thaynes43/dev-env-frontdoor:sha-a2d4a05@sha256:173e456cc80b917c2aa92f1e9514f6d17104321680e624fcd0effc16af562883
+          imagePullPolicy: IfNotPresent
+          args:
+            - --listen=:8080
+            - --caller=claude-duet
+            - --enabled-file=/etc/dev-env-duet/switch/enabled
+            - --oauth-resource-url=https://dev-env-duet.haynesnetwork.com/mcp
+            - --oauth-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-duet/
+            - --oauth-client-id=dev-env-duet
+            - --oauth-scope=dev-env-duet
+            - --oauth-jwks-file=/etc/dev-env-duet/jwks/jwks.json
+            # SHA-256 of the Authentik ID of Tom's account, the only one accepted. The
+            # sign-in app's blueprint carries the same value.
+            - --oauth-subject-sha256=1e1d2e9d3d6f7d59251827a98250802dea327c408c4bae5ae6c3f75aaf0a661d
+            # Anthropic's published connector ranges, checked 2026-12-29. Shared by all
+            # its customers: an extra layer, never an identity.
+            - --oauth-client-ranges=160.79.104.0/21,153.61.216.0/21
+            - --tracker-token-file=/etc/dev-env-duet/tracker/token
+            - --operator-token-file=/var/run/secrets/dev-env/token
+            - --api-url=https://dev-env-operator.dev-env-system.svc.cluster.local:8443
+            - --ca-file=/etc/dev-env-duet/ca/operator-ca.crt
+            - --project=haynes-engineering
+            - --duet-authority-file=/etc/dev-env-duet/authority/authority.txt
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          # Four calls at once. The largest board item is 8 MiB: about 100 MiB in this process
+          # and 40 MiB in the opwork child for each (measured in the review of dev-env PR 1433).
+          # GOMEMLIMIT covers this process only.
+          env:
+            - name: GOMEMLIMIT
+              value: 512MiB
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          # TCP only: an unauthenticated request is 401, and 503 while switched off.
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Whole directories, not subPaths: a subPath mount never sees a later change.
+          volumeMounts:
+            - name: switch
+              mountPath: /etc/dev-env-duet/switch
+              readOnly: true
+            - name: jwks
+              mountPath: /etc/dev-env-duet/jwks
+              readOnly: true
+            - name: authority
+              mountPath: /etc/dev-env-duet/authority
+              readOnly: true
+            - name: tracker-token
+              mountPath: /etc/dev-env-duet/tracker
+              readOnly: true
+            - name: operator-token
+              mountPath: /var/run/secrets/dev-env
+              readOnly: true
+            - name: operator-ca
+              mountPath: /etc/dev-env-duet/ca
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: opwork-state
+              mountPath: /home/nonroot/.local
+      volumes:
+        # Not optional: without the switch or the keys the pod does not start.
+        - name: switch
+          configMap:
+            name: dev-env-duet-switch
+            defaultMode: 0444
+        - name: jwks
+          configMap:
+            name: dev-env-duet-jwks
+            defaultMode: 0444
+        - name: authority
+          configMap:
+            name: dev-env-duet-authority
+            defaultMode: 0444
+        - name: tracker-token
+          secret:
+            secretName: dev-env-duet-openproject
+            defaultMode: 0440
+            items:
+              - key: token
+                path: token
+        - name: operator-token
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: dev-env-operator
+                  expirationSeconds: 3600
+        - name: operator-ca
+          configMap:
+            name: dev-env-api-ca
+            defaultMode: 0444
+            items:
+              - key: ca.crt
+                path: operator-ca.crt
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 8Mi
+        - name: opwork-state
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
