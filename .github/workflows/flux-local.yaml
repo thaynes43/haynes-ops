@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       changed-files: ${{ steps.changed-files.outputs.changed_files }}
+      openproject-duet-user-files: ${{ steps.openproject-duet-user-files.outputs.changed_files }}
       dev-env-template-pins-files: ${{ steps.dev-env-template-pins-files.outputs.changed_files }}
       portal-files: ${{ steps.portal-files.outputs.changed_files }}
       studio-files: ${{ steps.studio-files.outputs.changed_files }}
@@ -40,6 +41,13 @@ jobs:
         uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
         with:
           patterns: kubernetes/**/*
+      - name: Get OpenProject Duet Job Files
+        id: openproject-duet-user-files
+        uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
+        with:
+          patterns: |
+            kubernetes/main/apps/frontend/openproject-duet-user/**
+            scripts/tests/openproject-duet-user/**
       - name: Get dev-env Template Pin Guard Files
         id: dev-env-template-pins-files
         uses: bjw-s-labs/action-changed-files@147be9638332cf68fd60714a610509d7a9360d60 # v0.7.0
@@ -510,6 +518,50 @@ jobs:
             ghcr.io/thaynes43/dev-env:2.116.1@sha256:49b866c238d0c1dfb54559dba002ad7aade0b4d86ad9368d6c290b70aa6cc7ab \
             2.116.0 qualify 2.116.1
 
+  openproject-duet-user:
+    needs: filter
+    if: ${{ needs.filter.outputs.openproject-duet-user-files != '[]' }}
+    name: Disposable OpenProject 18.0.3
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Render both Job modes and the web release pin
+        id: render
+        shell: bash
+        run: |
+          render="$RUNNER_TEMP/openproject-duet"
+          frontend=kubernetes/main/apps/frontend
+          duet="$frontend/openproject-duet-user"
+          if [[ ! -d "$duet" ]]; then
+            echo "The one-time Job was removed."
+            exit 0
+          fi
+
+          mkdir "$render"
+          cp -R "$duet/app" "$render/dry"
+          cp -R "$duet/app" "$render/real"
+          yq -i '.patches[0].path = "job-dry-run.yaml"' "$render/dry/kustomization.yaml"
+          yq -i '.patches[0].path = "job.yaml"' "$render/real/kustomization.yaml"
+          kubectl kustomize "$render/dry" | tee "$render/app.yaml" \
+            | yq -e -o=json 'select(.kind == "Job")' > "$render/dry-run-job.json"
+          yq -o=json 'select(.kind == "ConfigMap") | .data' "$render/app.yaml" \
+            | jq -er '."provision.rb"' > "$render/provision.rb"
+          kubectl kustomize "$render/real" \
+            | yq -e -o=json 'select(.kind == "Job")' > "$render/job.json"
+          kubectl kustomize "$duet" \
+            | yq -e 'select(.kind == "Kustomization" and .metadata.name == "openproject-duet-user")' >/dev/null
+          yq -o=json '.spec.values.controllers.web.containers.app' \
+            "$frontend/openproject/app/helmrelease.yaml" > "$render/web.json"
+          yq -o=json '.spec.values.controllers.cache.containers.app.image' \
+            "$frontend/openproject/app/helmrelease.yaml" > "$render/cache.json"
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Prove account, API permissions, guards, rotation and log redaction
+        if: ${{ steps.render.outputs.ready == 'true' }}
+        run: nice -n 19 python3 -I -B scripts/tests/openproject-duet-user/prove.py "$RUNNER_TEMP/openproject-duet"
+
   success:
     if: ${{ always() && github.event_name == 'pull_request' }}
     needs:
@@ -517,6 +569,7 @@ jobs:
       - test
       - diff
       - annotation-guard
+      - openproject-duet-user
       - dev-env-template-pins
       - portal-identity-guard
       - studio-release-guard
