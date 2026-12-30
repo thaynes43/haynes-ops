@@ -145,13 +145,6 @@ spec:
               - --ask-notify-window=07:00-00:00
               - --ask-notify-timezone=America/New_York
               - --ask-notify-state-configmap=dev-env-keeper-ask-notifications
-              # OP219 hold. Set the verified owner digest and a signed image that
-              # supports these flags before rollout. Bad values on that image
-              # disable Apple delivery and keep the existing Ask Pushover path.
-              - --approval-push-mode=both
-              - --approval-push-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-v2-portal/
-              - --approval-push-subject-sha256=OWNER-DIGEST-PENDING
-              - --approval-push-seed-file=/etc/dev-env-keeper/approval-push/seed
               # The ops bot's token (dev-env DESIGN-064 6.2, OpenProject 736, dev-env#1078): a second
               # mint loop for the haynes-ops-bot App, on the dev bot loop's schedule and Lease. It
               # reads the App's files from /etc/dev-env-keeper/github-ops-bot (the mount below) at
@@ -376,23 +369,6 @@ spec:
           dev-env-keeper:
             app:
               - path: /etc/dev-env-keeper/pushover
-                readOnly: true
-      # The optional file lets the keeper start with Pushover if seed production
-      # later fails. The Flux dependency waits for the first successful sync.
-      approval-push:
-        type: custom
-        volumeSpec:
-          secret:
-            secretName: dev-env-approval-push-keys
-            defaultMode: 0440
-            optional: true
-            items:
-              - key: seed
-                path: seed
-        advancedMounts:
-          dev-env-keeper:
-            app:
-              - path: /etc/dev-env-keeper/approval-push
                 readOnly: true
       # Only the main keeper can use the Kubernetes API. Project the normal
       # in-cluster token/CA/namespace path explicitly with pod automount disabled.
