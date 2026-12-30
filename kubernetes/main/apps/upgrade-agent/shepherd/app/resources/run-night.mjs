@@ -1026,13 +1026,14 @@ function owedItems(history) {
 }
 // OP1600: the lane's own merges that hold its next one (upgrade-history.mjs pilotHistoryRefusal)
 // and that no later tick settles: a person must. By the item's state, not by a recent event, so
-// the morning message says it for as long as the gate holds.
+// the morning message says it for as long as the gate holds. That includes a merge whose outcome
+// was never read (merge_unknown): nothing in the lane reads that PR again.
 export function heldItems(history) {
   return [...(history?.items || [])].flatMap(([id, { item }]) => {
     const anchor = item.rollback;
     const free = anchor ? item.state === 'done' || (item.state === 'reverted' && anchor.recovery === 'verified')
       : item.attempts.at(-1)?.actor?.kind !== 'lane' || ['needed', 'held', 'blocked', 'unknown', 'closed'].includes(item.state);
-    return free || [...rollbackStates, 'merged_unverified', 'awaiting_pin', 'in_progress', 'merge_unknown'].includes(item.state)
+    return free || [...rollbackStates, 'merged_unverified', 'awaiting_pin'].includes(item.state)
       ? [] : [{ item: id, pr: anchor?.pr ?? item.carrier?.pr ?? null, state: item.state }];
   });
 }

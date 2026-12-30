@@ -489,8 +489,8 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
 // image line that names it, or a tag (chart: version) line of the same YAML block as the
 // repository or chart line that does; for an OCIRepository, ref.tag beside its url. A tag line
 // whose image the hunk does not show has repo null: it may be this package or any other.
+const value = (line, key) => new RegExp(`^.\\s*(?:- )?(?:${key}):\\s*["']?(?:oci://)?([^\\s"'#]+)`).exec(line)?.[1];
 export function patchPins(patch, sign, repo) {
-  const value = (line, key) => new RegExp(`^.\\s*(?:- )?(?:${key}):\\s*["']?(?:oci://)?([^\\s"'#]+)`).exec(line)?.[1];
   const starts = l => l.slice(1).search(/\S/), column = l => /^.(\s*(?:- )?)/.exec(l)[1].length;
   return String(patch || '').split(/^@@.*$/m).flatMap(hunk => {
     const rows = hunk.split('\n').filter(l => (l[0] === ' ' || l[0] === sign) && /^.\s*[^\s#]/.test(l));
@@ -511,17 +511,23 @@ export function patchPins(patch, sign, repo) {
 // version, and it needs all of those files. { left: in how many places they still name the
 // update; by(have): the later merge that put have ({ tag, digest }) in its place, or null }.
 // by: of a file that lost the update's version, the newest commit that sets either version sets
-// have. null = not proved: a patch GitHub does not give, more than 10 such files or commits, or
-// a later tag line whose image its patch does not show (it may put the update back).
+// have, unless the update itself took have out. null = not proved: a patch GitHub does not give,
+// more than 10 such files or commits, a later tag line whose image its patch does not show (it
+// may put the update back), or a manifest line that sets the update's version in a form that
+// patchPins does not read (newTag:, a flow map).
 function laterPins(pkg, kind, change, ctx) {
   const repo = normRepo(pkg.name), its = p => versionMatches(p, pkg.to, kind) === true;
-  const moved = [];
+  const to = L.bareVersion(String(pkg.to ?? '').replace(/^sha256:/, '')).replace(/[^\w-]/g, '\\$&');
+  const names = new RegExp(`(?<![\\w.])v?${to}(?![\\w+-]|\\.\\d)${kind === 'tag' ? '' : `|sha256:${to}`}`);
+  const unread = l => /^\+\s*[^\s#]/.test(l) && names.test(l.replace(/\s#.*/, '')) && !names.test(value(l, 'image|tag|version') ?? '');
+  const moved = [], was = [], now = []; // was, now: what the update itself took out and set
   let left = 0, named = 0;
   for (const file of change.files || []) {
-    const pins = (c, sign) => { const patch = ctx.patchOf(c, file); return patch === null ? null : patchPins(patch, sign, repo); };
+    const pins = (c, sign) => { const patch = ctx.patchOf(c, file); return patch === null || (sign === '+' && /^kubernetes\/.*\.ya?ml$/.test(file) && patch.split('\n').some(unread)) ? null : patchPins(patch, sign, repo); };
     const set = pins(change.merge_commit, '+');
     if (!set) return null;
     if (!set.some(its)) continue;
+    was.push(...pins(change.merge_commit, '-')); now.push(...set.filter(its));
     const log = ctx.fileLog?.(file) || [], n = log.findIndex(c => c.sha === change.merge_commit);
     if (n < 0 || n > 10 || ++named > 10) return null;
     const after = log.slice(0, n).map(c => ({ ...c, plus: pins(c.sha, '+'), minus: pins(c.sha, '-')?.filter(p => p.repo && its(p)) }));
@@ -531,6 +537,7 @@ function laterPins(pkg, kind, change, ctx) {
   }
   const by = have => {
     const tagIs = p => L.bareVersion(p.tag) === L.bareVersion(have.tag), same = p => p.digest === have.digest && tagIs(p);
+    if (was.some(p => same(p) || (tagIs(p) && !now.some(tagIs)))) return null; // with any digest, when the update changed the tag
     const newest = moved.map(after => ({ after, c: after.find(c => c.plus.some(p => same(p) || its(p))) })).find(x => x.c?.plus.some(same));
     return newest ? { sha: newest.c.sha, pr: newest.c.pr, same_tag: newest.after.some(c => c.minus.some(tagIs)) } : null;
   };

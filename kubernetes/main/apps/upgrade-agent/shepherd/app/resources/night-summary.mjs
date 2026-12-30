@@ -324,8 +324,9 @@ const NOT_PROVED = 'recovery-not-proved';
 // OP1600: or a later merge replaced it before it was verified: nothing failed.
 const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed', replaced: 'replaced by a later merge' };
 // OP1600: each of them holds the lane's next merge (upgrade-history.mjs pilotHistoryRefusal). Only a
-// `resolved` event to `done` releases an escalated one; to closed or reverted it does not.
-const holdWords = state => (!state ? [] : state === 'escalated' ? ['lane held', 'resolve to done'] : [`${state}, lane still held`]);
+// `resolved` event to `done` releases an escalated one; to closed or reverted it does not. The
+// runbook ("What releases the lane") has the way out of each other state.
+const holdWords = state => (!state ? [] : state === 'escalated' ? ['lane held', 'resolve to done'] : [`${state.replaceAll('_', ' ')}, lane still held`, 'see runbook']);
 
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));

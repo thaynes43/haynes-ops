@@ -1196,7 +1196,22 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     return V.factImage({ type, packages: [p], own_image }, { hits: all.filter(x => x.w.kind !== 'CronJob'), crons: all.filter(x => x.w.kind === 'CronJob'), charts: [], runners: [] }, new Map(), c, {}, {}, { merge_commit: id(0), files });
   };
   const WHOLE = 'not-applicable', PART = 'pass', BAD = 'fail', many = (n, x) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, pin(x)]));
+  const Y = 'kubernetes/main/apps/media/web/app/helmrelease.yaml', Y2 = 'kubernetes/main/apps/media/worker/app/kustomization.yaml', noFrom = { pkg: { from: null } }, D = x => `sha256:${x.repeat(64)}`;
+  const newTag = v => `@@ -4,3 +4,3 @@\n images:\n   - name: x\n-    newTag: v3.5.1\n+    newTag: ${v}`;
   for (const [what, want, by, ...input] of [
+    // the history does not always hold the version from before the update; the update's own patch does
+    ['taken back by a person, the history without the version from before', BAD, '', { web: 'v3.5.1' }, [{ a: pin(up) }, { a: pin(['v3.5.2', 'v3.5.1']) }], noFrom],
+    ['taken back with another digest, the history without the version from before', BAD, '', { web: `v3.5.1@${D('c')}` }, [{ a: pin([`v3.5.1@${D('0')}`, 'v3.5.2']) }, { a: pin(['v3.5.2', `v3.5.1@${D('c')}`]) }], noFrom],
+    ['one of two apps taken back, the history without the version from before', BAD, '', { web: 'v3.5.1', worker: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(['v3.5.2', 'v3.5.1']) }], noFrom],
+    ['really replaced, the history without the version from before', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(on4) }], noFrom],
+    // a form that patchPins does not read is no proof; other files and comments are no place of the update
+    ['a second manifest names the update as newTag, its app moved by hand', BAD, '', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ [Y]: pin(up), [Y2]: newTag('v3.5.2') }, { [Y]: pin(on4) }]],
+    ['a later merge put the update back as a flow map', BAD, '', { web: 'v4.0.0' }, [{ [Y]: pin(up) }, { [Y]: pin(on4) }, { [Y]: `@@ -9,3 +9 @@\n-image:\n-  repository: ${repo}\n-  tag: v4.0.0\n+image: { repository: ${repo}, tag: v3.5.2 }` }]],
+    ['another version as newTag beside it', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ [Y]: pin(up), [Y2]: newTag('v3.5.2-cuda') }, { [Y]: pin(on4) }]],
+    ['a Dockerfile, a workflow and comments name the update too', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ [Y]: `${pin(up)}\n@@ -40 +40,2 @@\n+# since v3.5.2\n+  x: 1 # v3.5.2`, 'scripts/x/Dockerfile': '@@ -1 +1 @@\n-ARG V=v3.5.1\n+ARG V=v3.5.2', '.github/workflows/x.yaml': '@@ -1 +1 @@\n-  version-of-x: v3.5.1\n+  version-of-x: v3.5.2' }, { [Y]: pin(on4) }]],
+    // only a line of this image at the update's version leaves the update
+    ['moved by hand while a later merge moved another place of the image off another version', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(['v3.0.0', 'v4.0.0']) }]],
+    ['moved by hand while a later merge took out the same version of an image its patch does not show', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: '@@ -9,3 +9,2 @@\n x: 1\n-  tag: v3.5.2' }, { a: pin(['v3.0.0', 'v4.0.0']) }]],
     ['two apps in two files, one replaced', PART, 'v4.0.0', { web: 'v4.0.0', worker: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
     ['two apps in two files, both replaced', WHOLE, 'v4.0.0', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on4) }]],
     ['two apps in two files, each replaced by another version', WHOLE, 'v4.0.0,v5.0.0', { web: 'v4.0.0', worker: 'v5.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on5) }]],
@@ -1233,6 +1248,9 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const dig = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], digests), retag = lab({ web: `3.15-slim@sha256:${'c'.repeat(64)}` }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), `3.15-slim@sha256:${'c'.repeat(64)}`]) }], digests), built = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], { ...digests, own_image: true });
   ok(dig.replaced_by?.[0]?.to === 'bbbbbbb' && / aaaaaaa was replaced by bbbbbbb \(/.test(dig.detail) && retag.replaced_by?.[0]?.to === '3.15-slim' && built.replaced_by?.[0]?.to === 'a newer build' && /was replaced by a newer build \(/.test(built.detail), '1600 b: a new digest on the same tag is told by the digest, a new tag by the tag, an own image as a newer build', `${dig.detail} | ${retag.detail} | ${built.detail}`);
   ok(lab({ web: d('0') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('0')]) }], digests).class === 'wrong-image', '1600 b: the digest from before the update put back is not a replacement');
+  const nameless = { type: 'digest', pkg: { from: null, to: 'a'.repeat(7) } }, back = lab({ web: d('0') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('0')]) }], nameless), on = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], nameless);
+  ok(back.class === 'wrong-image' && on.replaced_by?.[0]?.to === 'bbbbbbb', '1600 b: nor when the history does not hold it, and a newer digest on the same tag still is one', `${back.detail} | ${on.detail}`);
+  ok(lab({ web: d('b') }, [{ [Y]: pin([d('0'), d('a')]), [Y2]: `@@ -4 +4 @@\n-    digest: ${D('0')}\n+    digest: ${D('a')}` }, { [Y]: pin([d('a'), d('b')]) }], digests).class === 'wrong-image', '1600 b: a digest in a form that is not read is no proof either');
   // two Deployments of one file: web replaced, worker on the update and down, then well
   const pair = up => {
     const w = runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v4.0.0'), dep = structuredClone(w.controllers.deployments.items.find(x => x.metadata.name === 'seerr'));
@@ -1307,13 +1325,14 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(seen(p1.doc) === '0 true 4869 escalated' && seen(resolved(p1.doc, 'escalated', 'done')) === '0 false ', '1600 d: a replaced merge holds the lane until it is resolved to done', `${seen(p1.doc)} | ${seen(resolved(p1.doc, 'escalated', 'done'))}`);
   ok(seen(resolved(p1.doc, 'escalated', 'closed')) === '0 true 4869 closed' && seen(resolved(p1.doc, 'escalated', 'reverted')) === '0 true 4869 reverted' && seen(resolved(resolved(p1.doc, 'escalated', 'reverted'), 'reverted', 'needed')) === '0 true 4869 needed', '1600 d: resolved to closed or reverted, and from there to needed, does not release it, and it is still told', [resolved(p1.doc, 'escalated', 'closed'), resolved(p1.doc, 'escalated', 'reverted'), resolved(resolved(p1.doc, 'escalated', 'reverted'), 'reverted', 'needed')].map(seen).join(' | '));
   // every state the format has: whatever the gate refuses, a person is told, or a later tick settles it
-  const anchor = { pr: 1, sha: 'a'.repeat(40), at: iso(T1) }, silent = [], settles = ['failed', 'reverting', 'reverted_unverified', 'merged_unverified', 'awaiting_pin', 'in_progress', 'merge_unknown'];
+  const anchor = { pr: 1, sha: 'a'.repeat(40), at: iso(T1) }, silent = [], settles = ['failed', 'reverting', 'reverted_unverified', 'merged_unverified', 'awaiting_pin'];
   for (const state of Object.keys(RF.machine.states)) for (const rollback of [undefined, anchor, { ...anchor, recovery: 'verified' }, { ...anchor, recovery: 'failed' }]) for (const kind of ['lane', 'person']) {
     const history = { dups: 0, errors: [], items: new Map([['i', { item: { state, rollback, attempts: [{ actor: { kind } }], carrier: { pr: 1 } } }]]) };
     const refused = !!gate(history), told = N.heldItems(history).length === 1, later_ = settles.includes(state) || (state === 'unknown' && !rollback);
     if (told ? !refused : refused && !later_) silent.push(`${state}/${rollback?.recovery ?? !!rollback}/${kind}`);
   }
   ok(!silent.length, '1600 d: for every state, what holds the lane is told to a person or settled by a later tick', silent.join(', '));
+  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

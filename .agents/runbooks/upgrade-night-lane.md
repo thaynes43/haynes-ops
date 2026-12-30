@@ -1938,10 +1938,12 @@ proof the stricter answer above stands.
   our own images `a newer build`. The update closes at once only when nothing runs it any more.
   A container, CronJob, chart release or runner set that still runs it is judged to the end
   (`N place(s) still run it`). No proof, so `wrong-image`: main names the update in more places
-  than run it (one was moved by hand); the version in place is the one from before the update
-  (someone took it back, or it never left); a later commit puts the update back; a later `tag:`
-  or `version:` line whose image its patch does not show; a patch GitHub does not give; more than
-  10 such files, or 10 such commits on one file. A recovery is never asked.
+  than run it (one was moved by hand); the version in place is the one from before the update,
+  by the history or by the lines the update's own patch took out (someone took it back, or it
+  never left); a later commit puts the update back; a later `tag:` or `version:` line whose image
+  its patch does not show; a line of a YAML file under `kubernetes/` that sets the update's
+  version in another form (`newTag:`, a flow map); a patch GitHub does not give; more than 10
+  such files, or 10 such commits on one file. A recovery is never asked.
 - **GitHub runners.** Runner pods exist only while a job runs. For a target with no
   Deployment, StatefulSet, DaemonSet or CronJob, `image` reads the HelmReleases whose
   inventory holds an `AutoscalingRunnerSet`: the version their values name for the runner
@@ -2081,11 +2083,19 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   not make.
 - **What releases the lane.** An `escalated` merge of the lane, of any class, holds every later
   merge of the lane (`pilotHistoryRefusal`) until a `resolved` event takes the item to `done`,
-  by a person or by hand. `resolved` to `closed` or to `reverted` does not release it. After
-  that, only a merge of the same update by someone else does. After a revert that did not help,
-  `done` still keeps the version remembered as reverted. No tool or lane code writes `resolved`
-  today. The morning message lists the item under `NEED YOU` every morning until it is released
-  (OP1600). A cleared drill (`drill-cleared` to `needed`) holds the lane in the same way.
+  by a person or by hand. After a revert that did not help, `done` still keeps the version
+  remembered as reverted. The morning message lists each item that holds the lane under
+  `NEED YOU`, every morning until it is released (OP1600). Today no tool and nothing in the lane
+  writes `resolved`, or the events that settle `merge unknown`: story
+  [OP1604](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604) is for
+  that. The other states that hold the lane, as the message names them:
+
+  | State | Way out |
+  |---|---|
+  | `reverted` (settled with `resolved`) | Someone other than the lane merges the same version again. Or `resolved` to `closed`, with the way out of that state. |
+  | `needed` (after `resolved` from `reverted`, or after a cleared drill) | Someone other than the lane merges the same version, or its PR closes, with the way out of `closed`. |
+  | `closed` | No event releases it. It holds the lane until the history drops it: once rotation has taken out all its events, a closed item that is not remembered as reverted is forgotten (`forgettable`), unless it is the item of the current pilot slot. The gate then opens without anyone having decided it. |
+  | `merge unknown` | Read the PR. Merged at that head: `merged`, recorded as the lane's own merge with its merge commit, and the verifier then judges it. Still open at that head: `merge-failed`. |
 
 **Budget.** Per tick at most `max_items_per_tick` (12) updates, the least recently judged
 first. No read starts once the tick has run `time_budget_seconds` (150; the Job's deadline is
@@ -2573,8 +2583,9 @@ carry. The `short_name` fact shortens the package path before capping it.
    replaced before it was verified shows there as `replaced by a later merge`. Each of these
    holds the lane's next merge, so its row comes back every morning until it is released
    (OP1600). `lane held; resolve to done` names the only step that does: a `resolved` event to
-   `done` (see "What releases the lane"). `closed, lane still held` means that a person settled
-   the item in another way, which does not release the lane.
+   `done`. `closed, lane still held; see runbook` means that the item is in another state that
+   holds the lane. "What releases the lane" above has the way out of each. A merge whose outcome
+   was never read is there as `not settled; merge unknown, lane still held; see runbook`.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target
@@ -2598,7 +2609,7 @@ item are separated by commas or semicolons. No raw explanations or bracketed des
 | Incomplete PR checks, missing PR facts | `checks pending`, `facts unreadable` |
 | Standing or current-head review hold | `standing hold`, `held by review` |
 | Owner decisions | `major`, `v1 restart window`, `prerelease`, `owner decision` |
-| A merge of the lane that a person must settle | `lane held`, `resolve to done`, `closed, lane still held`, `not settled` |
+| A merge of the lane that a person must settle | `lane held`, `resolve to done`, `closed, lane still held`, `see runbook`, `not settled` |
 | Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned`, `pin pending` |
 | History review, unknown blocked class | `needs review`, `blocked` |
 | Failed verification categories | `job failed`, `pods crashing`, `rollout failed`, `critical alert`, `wrong image`, `pods replaced`, `restarts growing`, `not ready`, `image pull failed`, `pin timed out` |
