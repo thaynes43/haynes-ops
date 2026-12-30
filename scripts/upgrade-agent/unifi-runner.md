@@ -22,6 +22,13 @@ After publishing inventory, the runner reads and validates the attempt journal
 can leave a fresh `observed_at` alongside an older `last-run.json`. Stage
 diagnostics can include a kubectl exit status or a known system error code.
 
+The Grafana page "Updates" has a UniFi section: what waits and for how many days,
+offline devices, and the version of both gateways. It reads unpoller, not this
+ConfigMap: the Role `upgrade-exporter` in `upgrade-agent` does not name
+`unifi-inventory`. So the page counts days from the hourly metric, up to a day more
+than `First seen offered`, and shows neither the age of the inventory nor the last run.
+It says "practice mode" in fixed text.
+
 The queue sorts indoor APs, outdoor APs, leaf switches, Pro Max 16/24, Pro Max 48,
 USW Aggregation, Pro Aggregation, the gateway and the cable modem. Within a tier
 it sorts by device name. The model allow list comes from OP658. The four power
@@ -59,11 +66,13 @@ attempt. With `UNIFI_LIVE_MODE: "false"`, successful pre-checks end with
 `would upgrade <device>`. The committed approvals list is empty.
 
 Tom's separate approval on OP657 is required before setting `UNIFI_LIVE_MODE` to
-`"true"` in `app/cronjob.yaml` through GitOps. Activation also requires confirming
-that the MCP server's controller credential has firmware-upgrade permission. The
-read-only controller role documented for the shared MCP server can serve inventory
-and dry runs. Any change to that credential or a separate write-capable MCP endpoint
-belongs to the OP657 activation decision.
+`"true"` in `app/cronjob.yaml` through GitOps. The same PR corrects the text above the
+UniFi numbers in `updates.json`; `scripts/tests/upgrade-exporter/run.py` fails until
+it does, but CI does not run it for a change of `cronjob.yaml` alone. Activation also
+requires confirming that the MCP server's controller credential has firmware-upgrade
+permission. The read-only controller role documented for the shared MCP server can
+serve inventory and dry runs. Any change to that credential or a separate
+write-capable MCP endpoint belongs to the OP657 activation decision.
 
 Live mode checks the offer and Plex again and records a pending attempt before
 confirmation. The gate polls up to

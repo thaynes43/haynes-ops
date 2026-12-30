@@ -615,7 +615,7 @@
       "id": 8,
       "type": "stat",
       "title": "5. Out of date",
-      "description": "Covers: the share of UniFi devices with newer firmware on offer.\n\nNot covered: a share for haynes-ops. The total number of its packages is unknown: Renovate cuts its list of packages off, and nothing else that this page can read has the total (OP595). So the number of waiting updates has nothing to be compared with.",
+      "description": "Covers: the share of UniFi devices with newer firmware on offer, and how long the oldest of these offers has waited.\n\nNot covered: a share for haynes-ops. The total number of its packages is unknown: Renovate cuts its list of packages off, and nothing else that this page can read has the total (OP595). So the number of waiting updates has nothing to be compared with.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -670,6 +670,32 @@
                 ]
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "UniFi, oldest"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "suffix: days"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "None",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
           }
         ]
       },
@@ -690,7 +716,7 @@
         "showPercentChange": false,
         "text": {
           "titleSize": 14,
-          "valueSize": 34
+          "valueSize": 26
         }
       },
       "targets": [
@@ -702,6 +728,17 @@
           "expr": "sum(max by (name) (unpoller_device_upgradable)) / count(max by (name) (unpoller_device_upgradable))",
           "refId": "A",
           "legendFormat": "UniFi devices",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max((time() - (max_over_time(timestamp(max by (name) (unpoller_device_upgradable) == 0)[90d:1h])\n  or min_over_time(timestamp(max by (name) (unpoller_device_upgradable))[90d:1h]))) / 86400\nand on (name) max by (name) (unpoller_device_upgradable) == 1)\nor 0 * count(max by (name) (unpoller_device_upgradable))",
+          "refId": "C",
+          "legendFormat": "UniFi, oldest",
           "instant": true,
           "range": false
         },
@@ -1630,7 +1667,7 @@
     {
       "id": 20,
       "type": "row",
-      "title": "Devices",
+      "title": "UniFi",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -1641,17 +1678,33 @@
       }
     },
     {
+      "id": 30,
+      "type": "text",
+      "title": "",
+      "transparent": true,
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "The nightly job does not install these updates. It is in practice mode: it only makes a list. The gateways update themselves. This page cannot see when the job last ran."
+      }
+    },
+    {
       "id": 21,
       "type": "stat",
       "title": "UniFi devices with newer firmware",
-      "description": "Covers: the access points, switches and other network devices in the UniFi controller. Firmware is installed by hand, so these wait for a person.\n\nNot covered: cameras and other UniFi Protect devices, and devices that are offline.",
+      "description": "Covers: the access points, switches and other network devices in the UniFi controller. Firmware is installed by hand, so these wait for a person.\n\nNot covered: the gateways, which have their own table, cameras and other UniFi Protect devices, and devices that are offline: nothing is offered for those.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
-        "y": 58,
+        "y": 62,
         "w": 12,
         "h": 5
       },
@@ -1692,9 +1745,9 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(max by (name) (unpoller_device_upgradable))",
+          "expr": "sum(max by (name) (unpoller_device_upgradable{type=\"uap\"}))",
           "refId": "A",
-          "legendFormat": "With newer firmware",
+          "legendFormat": "Access points",
           "instant": true,
           "range": false
         },
@@ -1703,13 +1756,429 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(max by (name) (unpoller_device_upgradable))",
+          "expr": "sum(max by (name) (unpoller_device_upgradable{type!~\"uap|udm\"}))",
           "refId": "B",
-          "legendFormat": "All devices",
+          "legendFormat": "Switches and others",
           "instant": true,
           "range": false
         }
       ]
+    },
+    {
+      "id": 31,
+      "type": "table",
+      "title": "UniFi gateways",
+      "description": "Covers: the UniFi OS version of the active gateway and of the one that stands by, and a version on offer. They update themselves, one after the other.\n\nNot covered: a standby gateway that is missing. UniFi reports the two versions apart only when they differ.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 62,
+        "w": 12,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Check"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "-",
+                        "color": "text",
+                        "index": 0
+                      },
+                      "1": {
+                        "text": "Differs",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 75
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Gateway"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Runs"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Offered"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 80
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "label_replace(\n  label_replace(0 * max by (version, available_version) (unpoller_console_info and on (name) unpoller_device_info{type=\"udm\"}), \"gateway\", \"Active\", \"\", \"\")\n  or label_replace(max by (version, available_version) (unpoller_console_info and on (name) label_join(unpoller_controller_info, \"name\", \"\", \"hostname\"))\n  unless on (version) max by (version, available_version) (unpoller_console_info and on (name) unpoller_device_info{type=\"udm\"}), \"gateway\", \"Standby\", \"\", \"\")\n  or label_replace(label_replace(0 * count(max by (version, available_version) (unpoller_console_info and on (name) unpoller_device_info{type=\"udm\"})) unless on () (max by (version, available_version) (unpoller_console_info and on (name) label_join(unpoller_controller_info, \"name\", \"\", \"hostname\"))\n  unless on (version) max by (version, available_version) (unpoller_console_info and on (name) unpoller_device_info{type=\"udm\"})), \"gateway\", \"Standby\", \"\", \"\"), \"version\", \"Same or unknown\", \"\", \"\"),\n  \"available_version\", \"None\", \"available_version\", \"\")",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "gateway": 0,
+              "version": 1,
+              "Value": 2,
+              "available_version": 3
+            },
+            "renameByName": {
+              "gateway": "Gateway",
+              "version": "Runs",
+              "Value": "Check",
+              "available_version": "Offered"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Gateway",
+                "desc": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "table",
+      "title": "UniFi firmware to install",
+      "description": "Covers: each device with newer firmware on offer, and for how many days. The count starts again when an offer goes away, also when the device is offline for a while.\n\nNot covered: the version on offer, and more than 90 days.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 67,
+        "w": 24,
+        "h": 12
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "None, or no data: see the number above",
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Device"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days waiting"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": 89.9,
+                      "to": 9999,
+                      "result": {
+                        "text": "90 or more",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(((time() - (max_over_time(timestamp(max by (name) (unpoller_device_upgradable) == 0)[90d:1h])\n  or min_over_time(timestamp(max by (name) (unpoller_device_upgradable))[90d:1h]))) / 86400\nand on (name) max by (name) (unpoller_device_upgradable) == 1)\n* on (name) group_left (version) max by (name, version) (unpoller_device_info))",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "name": 0,
+              "Value": 1,
+              "version": 2
+            },
+            "renameByName": {
+              "name": "Device",
+              "Value": "Days waiting",
+              "version": "Installed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "type": "table",
+      "title": "UniFi devices that are offline",
+      "description": "Covers: devices that the UniFi controller knows and cannot reach. Nothing is offered for them, so they are missing in the list above, however old their firmware is.\n\nNot covered: the active gateway, because the controller runs on it, and more than 90 days.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 79,
+        "w": 24,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "None, or no data: see the number above",
+          "custom": {
+            "align": "left",
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Device"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Days offline"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "range",
+                    "options": {
+                      "from": 89.9,
+                      "to": 9999,
+                      "result": {
+                        "text": "90 or more",
+                        "index": 0
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(((time() - (max_over_time(timestamp(max by (name) (unpoller_device_uptime_seconds) > 0)[90d:1h])\n  or min_over_time(timestamp(max by (name) (unpoller_device_uptime_seconds))[90d:1h]))) / 86400\nand on (name) max by (name) (unpoller_device_uptime_seconds) == 0)\n* on (name) group_left (version) max by (name, version) (unpoller_device_info))",
+          "refId": "A",
+          "legendFormat": "__auto",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "name": 0,
+              "Value": 1,
+              "version": 2
+            },
+            "renameByName": {
+              "name": "Device",
+              "Value": "Days offline",
+              "version": "Installed"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "type": "row",
+      "title": "Home Assistant",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 84,
+        "w": 24,
+        "h": 1
+      }
     },
     {
       "id": 22,
@@ -1721,9 +2190,9 @@
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 58,
-        "w": 12,
+        "x": 0,
+        "y": 85,
+        "w": 24,
         "h": 5
       },
       "fieldConfig": {
@@ -1772,97 +2241,6 @@
       ]
     },
     {
-      "id": 23,
-      "type": "table",
-      "title": "UniFi firmware to install",
-      "description": "Covers: each device with newer firmware on offer, and on how many of the last 90 days it was.\n\nNot covered: how old the installed firmware is.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 63,
-        "w": 24,
-        "h": 12
-      },
-      "fieldConfig": {
-        "defaults": {
-          "noValue": "None, or no data: see the number above",
-          "custom": {
-            "align": "left",
-            "filterable": false
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "Days waiting"
-            },
-            "properties": [
-              {
-                "id": "decimals",
-                "value": 0
-              },
-              {
-                "id": "custom.width",
-                "value": 110
-              },
-              {
-                "id": "custom.align",
-                "value": "right"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "footer": {
-          "show": false,
-          "reducer": [
-            "sum"
-          ],
-          "countRows": false,
-          "fields": ""
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sort_desc(sum_over_time(max by (name) (unpoller_device_upgradable)[90d:1d]) and on (name) unpoller_device_upgradable == 1)",
-          "refId": "A",
-          "legendFormat": "__auto",
-          "instant": true,
-          "range": false,
-          "format": "table"
-        }
-      ],
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "indexByName": {
-              "name": 0,
-              "Value": 1
-            },
-            "renameByName": {
-              "name": "Device",
-              "Value": "Days waiting"
-            }
-          }
-        }
-      ]
-    },
-    {
       "id": 24,
       "type": "row",
       "title": "Certificates and logins",
@@ -1870,7 +2248,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 75,
+        "y": 90,
         "w": 24,
         "h": 1
       }
@@ -1886,7 +2264,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 76,
+        "y": 91,
         "w": 24,
         "h": 5
       },
@@ -2029,7 +2407,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 81,
+        "y": 96,
         "w": 24,
         "h": 12
       },
@@ -2152,7 +2530,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 93,
+        "y": 108,
         "w": 24,
         "h": 1
       }
@@ -2168,7 +2546,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 94,
+        "y": 109,
         "w": 24,
         "h": 11
       },
@@ -2292,7 +2670,7 @@
       "transparent": true,
       "gridPos": {
         "x": 0,
-        "y": 105,
+        "y": 120,
         "w": 24,
         "h": 4
       },
