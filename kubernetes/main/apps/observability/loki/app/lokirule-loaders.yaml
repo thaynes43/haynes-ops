@@ -1,18 +1,18 @@
 ---
-# Are the ConfigMap loaders (k8s-sidecar) still watching? Each writes at least one line a minute
-# ("Loading incluster config..."), also when nothing changes. On 2026-11-03 the one beside Loki
-# stopped and nobody noticed for 57 days (OP1624). A stopped loader breaks nothing at once: alert
-# rules, dashboards and health checks that are added or changed later just never load.
-# Routing: a warning that goes to the phone in the daytime only (Alertmanager route
-# pushover-daytime, by alert name).
+# Are the ConfigMap loaders (k8s-sidecar) still watching? Each watch writes one line a minute
+# ("Loading incluster config..."), also when nothing changes. The loader beside Loki lost one of its
+# two watches on 2026-10-29 and the other on 2026-11-03, and nobody noticed until 2026-12-30
+# (OP1624). A stopped loader breaks nothing at once: alert rules, dashboards and health checks that
+# are added or changed later just never load.
+# Routing: warnings that go to the phone in the daytime only (Alertmanager route pushover-daytime,
+# by alert name). This file itself arrives through the loader beside Loki; if it never does,
+# LokiAlertRulesMissing (prometheusrule.yaml) says so.
 groups:
   - name: config-loaders
     rules:
       - alert: ConfigLoaderSilent
         # One absent_over_time per loader: it keeps the container label, and it also fires when a
-        # loader is gone altogether. Checked on 2026-12-30: the other three had between 1424 and
-        # 17454 lines on each day looked at since 2026-10-28, loki-sc-rules none from 2026-11-05 on.
-        # Add a line here for a new loader.
+        # loader is gone altogether. Add a line here for a new loader.
         expr: |
           absent_over_time({namespace="observability", container="loki-sc-rules"}[30m])
           or absent_over_time({namespace="observability", container="grafana-sc-dashboard"}[30m])
@@ -30,5 +30,26 @@ groups:
             What is already loaded keeps working. Look at the container's last log line and its
             restarts; if it hangs, restarting its pod loads everything again. If all four are
             named, look at log collection (Alloy) first.
+        labels:
+          severity: warning
+      - alert: ConfigLoaderHalfDead
+        # These three watch Secrets and ConfigMaps, so 60 lines in 30 minutes. With one watch dead
+        # 30 are left, and the rule above stays quiet. configmap-sidecar (Gatus) has one watch only.
+        # On the history: 60 for each loader on normal days, 30 for loki-sc-rules from 2026-10-29
+        # to 2026-11-03. `for` covers the first half hour after a start of the whole cluster.
+        expr: |
+          sum by (namespace, container) (
+            count_over_time({namespace="observability", container=~"loki-sc-rules|grafana-sc-dashboard|grafana-sc-datasources"} |= "Loading" [30m])
+          ) < 45
+        for: 30m
+        annotations:
+          summary: >-
+            The config loader {{ $labels.container }} has lost one of its two watches.
+          description: >-
+            {{ $labels.container }} (namespace observability) watches Secrets and ConfigMaps and
+            wrote {{ $value }} lines in 30 minutes instead of 60, so one of the two has stopped.
+            If it is the one for ConfigMaps, new or changed log alerts (loki-sc-rules) or Grafana
+            pages and data sources (grafana-sc-*) do not arrive. What is already loaded keeps
+            working. Restarting its pod loads everything again.
         labels:
           severity: warning
