@@ -1,8 +1,8 @@
 # The model gate of Claude Duet's sessions (dev-env DESIGN-081 section 6,
 # docs/duet-model-gate.md, OpenProject #1582). Those sessions hold no model login. Each
-# model call comes here with the pod's own operator token. The gate asks the operator
-# whether that session is live, reserves its cost, adds the API key and forwards only
-# Messages and token-count calls to api.anthropic.com.
+# model call comes here with a token of the pod's own that serves for nothing else. The gate
+# asks the operator whether that session is live, reserves its cost, adds the API key and
+# forwards only Messages and token-count calls to api.anthropic.com.
 #
 # It stops with the front door's switch (../switch), and when the operator says no or does
 # not answer. No public route and no Kubernetes API access.
@@ -115,7 +115,8 @@ spec:
       serviceAccountName: dev-env-model-gate
       automountServiceAccountToken: false
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 15
+      # The gate retries a settlement for up to 30 seconds.
+      terminationGracePeriodSeconds: 45
       dnsPolicy: ClusterFirst
       dnsConfig:
         options:
