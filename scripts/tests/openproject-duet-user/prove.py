@@ -121,6 +121,7 @@ def fixture_and_proof(render):
     check(image == f"{web['image']['repository']}:{web['image']['tag']}", "Job and web image differ")
     check(env == dry_env == web["env"], "Job and web environment differ")
     check(pod["automountServiceAccountToken"] is False, "Job mounts a service account token")
+    check(pod["enableServiceLinks"] is False, "Job gets service variables that OpenProject reads as settings")
     check(app["securityContext"] == {**web["securityContext"], "readOnlyRootFilesystem": True},
           "Job and web container security differ")
     check(job["spec"]["backoffLimit"] == 0 and pod["restartPolicy"] == "Never",
@@ -161,7 +162,8 @@ def fixture_and_proof(render):
         result = app_run(
             container["command"][1:], label=verdict, extra_env=settings, expected=None,
             extra_options=(
-                "--rm", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+                # mode=0777: a Kubernetes emptyDir has no sticky bit, and Ruby refuses that.
+                "--rm", "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m,mode=0777",
                 # Docker otherwise makes the image-declared volume writable.
                 "--tmpfs", "/var/openproject/assets:ro,nosuid,nodev,size=1m",
                 "--volume", f"{render / 'provision.rb'}:/provision/provision.rb:ro",

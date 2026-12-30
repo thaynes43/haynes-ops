@@ -20,6 +20,8 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
+      # As the web pod: OpenProject reads OPENPROJECT_* service variables as settings.
+      enableServiceLinks: false
       dnsConfig:
         options:
           - name: ndots
@@ -40,8 +42,12 @@ spec:
                 echo 'Refused: invalid API token format'
                 exit 1
               fi
-              export DUET_VERDICT_FILE
-              DUET_VERDICT_FILE=$(mktemp /tmp/duet-verdict.XXXXXX)
+              # An emptyDir is world-writable without the sticky bit. Ruby refuses such a
+              # temporary directory, so give it a private one.
+              umask 077
+              TMPDIR=$(mktemp -d /tmp/duet.XXXXXX)
+              export TMPDIR
+              export DUET_VERDICT_FILE="$TMPDIR/verdict"
               status=0
               bundle exec rails runner /provision/provision.rb >/dev/null 2>&1 || status=$?
               if [[ -s "$DUET_VERDICT_FILE" ]]; then
