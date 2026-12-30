@@ -7,9 +7,11 @@ kind: Kustomization
 # The off switch is in ../switch and the public route in ../route, each a Kustomization of
 # its own.
 #
-# jwks.json is the PUBLIC half of Authentik's signing key jwt-signing-key-rsa-longterm,
-# copied from any provider's public jwks URL. Rotating that key needs a change here first:
-# add the new key beside the old one, rotate, then remove the old one.
+# jwks.json is a PLACEHOLDER: a public key whose private half was never stored. So no token
+# can pass, whatever the switch says. Once Authentik has Duet's own key, dev-env-duet-signing,
+# its public half from Duet's jwks URL replaces this one, before the route exists. A later
+# change of that key needs a change here first: add the new key beside the old one, change it
+# in Authentik, then remove the old one.
 configMapGenerator:
   - name: dev-env-duet-jwks
     namespace: dev-env-system
