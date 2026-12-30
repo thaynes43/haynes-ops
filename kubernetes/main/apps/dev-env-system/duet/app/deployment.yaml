@@ -93,14 +93,19 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
-          # The same process and the same four opwork children as ../frontdoor.
+          # Four calls at once. The largest board item is 8 MiB: about 100 MiB in this process
+          # and 40 MiB in the opwork child for each (measured in the review of dev-env PR 1433).
+          # GOMEMLIMIT covers this process only.
+          env:
+            - name: GOMEMLIMIT
+              value: 512MiB
           resources:
             requests:
               cpu: 50m
               memory: 128Mi
             limits:
               cpu: "1"
-              memory: 512Mi
+              memory: 1Gi
           # TCP only: an unauthenticated request is 401, and 503 while switched off.
           livenessProbe:
             tcpSocket:

@@ -23,15 +23,23 @@ spec:
     - websecure
   routes:
     - kind: Rule
-      match: Host(`dev-env-duet.haynesnetwork.com`) && (Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+      match: Host(`dev-env-duet.haynesnetwork.com`) && Path(`/mcp`) && HeaderRegexp(`Authorization`, `.+`)
       middlewares:
         - name: dev-env-duet-address-rate
         - name: dev-env-duet-rate
-      services:
+      services: &duet
         - kind: Service
           name: dev-env-duet
           namespace: dev-env-system
           port: 8080
+    # Without a token there is only the first answer of a sign-in: 401 or the metadata. The
+    # limit per token would put all such callers in one bucket that a stranger can empty, and
+    # then Tom could not reconnect.
+    - kind: Rule
+      match: Host(`dev-env-duet.haynesnetwork.com`) && (Path(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`))
+      middlewares:
+        - name: dev-env-duet-address-rate
+      services: *duet
   tls:
     secretName: certificate-haynesnetwork
 ---
