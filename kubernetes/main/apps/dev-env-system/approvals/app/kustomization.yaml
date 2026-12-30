@@ -1,0 +1,18 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ./deployment.yaml
+  - ./service.yaml
+  - ./pki.yaml
+  - ./externalsecret.yaml
+# Public trust anchors. Verify and update these copies together with their
+# source pins when the issuer, database or operator CA changes.
+configMapGenerator:
+  - name: dev-env-approvals-ca
+    namespace: dev-env-approvals
+    files:
+      - issuer-ca.crt
+      - operator-ca.crt
+      - db-ca.crt

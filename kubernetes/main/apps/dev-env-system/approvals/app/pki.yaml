@@ -1,0 +1,55 @@
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dev-env-approvals-selfsigned
+  namespace: dev-env-approvals
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-env-approvals-ca
+  namespace: dev-env-approvals
+spec:
+  isCA: true
+  commonName: dev-env-approvals-ca
+  secretName: dev-env-approvals-ca
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: dev-env-approvals-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: dev-env-approvals-ca
+  namespace: dev-env-approvals
+spec:
+  ca:
+    secretName: dev-env-approvals-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: dev-env-approvals-serving
+  namespace: dev-env-approvals
+spec:
+  secretName: dev-env-approvals-tls
+  dnsNames: [approve.haynesnetwork.com]
+  duration: 2160h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages: [server auth, digital signature]
+  issuerRef:
+    name: dev-env-approvals-ca
+    kind: Issuer

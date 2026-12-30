@@ -1,0 +1,30 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dev-env-approval-phones
+  namespace: dev-env-approvals
+  annotations:
+    # Its current absence records a removal. Never restore an older copy.
+    kustomize.toolkit.fluxcd.io/prune: disabled
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ceph-filesystem
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: dev-env-approvals
+  namespace: dev-env-approvals
+spec:
+  hard:
+    pods: "3"
+    requests.cpu: 75m
+    requests.memory: 192Mi
+    limits.cpu: 600m
+    limits.memory: 768Mi
+    persistentvolumeclaims: "1"
+    requests.storage: 1Gi

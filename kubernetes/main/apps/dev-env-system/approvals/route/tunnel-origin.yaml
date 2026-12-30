@@ -1,0 +1,65 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: dev-env-approvals-origin
+  namespace: network
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: dev-env-approvals-origin
+  namespace: network
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: traefik
+    app.kubernetes.io/instance: traefik-external-network
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8445
+      protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: dev-env-approvals-origin
+  namespace: network
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: traefik
+      app.kubernetes.io/instance: traefik-external-network
+  enableDefaultDeny:
+    ingress: false
+  ingressDeny:
+    # Preserve the rest of the Traefik listeners. The approval listener
+    # accepts traffic from the tunnel's pod identity on this port only.
+    - fromEndpoints:
+        - matchExpressions:
+            - key: io.kubernetes.pod.namespace
+              operator: NotIn
+              values: [network]
+        - matchExpressions:
+            - key: io.cilium.k8s.policy.serviceaccount
+              operator: NotIn
+              values: [dev-env-approvals-origin]
+        - matchExpressions:
+            - key: app.kubernetes.io/name
+              operator: NotIn
+              values: [cloudflare-tunnel]
+      toPorts:
+        - ports: [{port: '8445', protocol: TCP}]
+    - fromEntities: [world, host, remote-node, unmanaged, ingress, init, health, kube-apiserver]
+      toPorts:
+        - ports: [{port: '8445', protocol: TCP}]
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: network
+            io.cilium.k8s.policy.serviceaccount: dev-env-approvals-origin
+            app.kubernetes.io/name: cloudflare-tunnel
+      toPorts:
+        - ports: [{port: '8445', protocol: TCP}]

@@ -1,0 +1,29 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-phone-notices
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [UPDATE, DELETE]
+        resources: [configmaps]
+  matchConditions:
+    - name: approval-notice-ledger
+      expression: request.namespace == 'dev-env-system' && request.name == 'dev-env-phone-notices'
+  validations:
+    - expression: >-
+        request.userInfo.username in ['system:serviceaccount:dev-env-system:dev-env-operator',
+                                      'system:serviceaccount:dev-env-system:dev-env-keeper']
+      message: Only the operator and keeper may change the phone notice ledger.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-phone-notices
+spec:
+  policyName: dev-env-approvals-phone-notices
+  validationActions: [Deny]

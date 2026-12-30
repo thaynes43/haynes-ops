@@ -1,0 +1,48 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-session-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE, CONNECT]
+        resources: ["*/*"]
+  matchConditions:
+    - name: session-or-summoning-account
+      # Summoned pods run in dev-agents. The checked-in summoning callers run
+      # in upgrade-agent. Update this list before adding another such namespace.
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:(dev-agents|dev-tools|upgrade-agent):[^:]+$')
+    - name: approvals-boundary
+      expression: >-
+        request.namespace == 'dev-env-approvals' ||
+        (request.resource.group == '' && request.resource.resource == 'namespaces' &&
+          (request.name == 'dev-env-approvals' ||
+           (object != null && object.metadata.name == 'dev-env-approvals'))) ||
+        (request.namespace == 'network' &&
+          ((request.resource.group == '' && request.resource.resource == 'services') ||
+           (request.resource.group == 'traefik.io' && request.resource.resource in ['ingressroutes', 'middlewares']) ||
+           (request.resource.group == 'cilium.io' && request.resource.resource == 'ciliumnetworkpolicies')) &&
+          (request.name in ['dev-env-approvals-origin', 'dev-env-approvals', 'dev-env-approvals-rate'] ||
+           (object != null && object.metadata.name in ['dev-env-approvals-origin', 'dev-env-approvals', 'dev-env-approvals-rate']))) ||
+        (request.resource.group == 'admissionregistration.k8s.io' &&
+          request.resource.resource in ['validatingadmissionpolicies', 'validatingadmissionpolicybindings'] &&
+          (request.name in ['dev-env-approvals-session-boundary', 'dev-env-approvals-flux-boundary',
+                            'dev-env-approvals-phone-notices', 'dev-env-approvals-workloads'] ||
+           (object != null && object.metadata.name in ['dev-env-approvals-session-boundary', 'dev-env-approvals-flux-boundary',
+                                                       'dev-env-approvals-phone-notices', 'dev-env-approvals-workloads'])))
+  validations:
+    - expression: 'false'
+      message: Agent and summoning service accounts cannot change or connect to approval resources.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-session-boundary
+spec:
+  policyName: dev-env-approvals-session-boundary
+  validationActions: [Deny]
