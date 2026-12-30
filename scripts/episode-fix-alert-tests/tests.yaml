@@ -1,0 +1,101 @@
+# The one-press Fix's worker, haynesnetwork-sync-episode-fix (OP1614). Time 0 is the Unix epoch, so
+# 600 in a *_time series means "at minute 10". A job starts every 2 minutes.
+rule_files: [rule.yaml]
+evaluation_interval: 30s
+tests:
+  - name: healthy, a success every 2 minutes, never fires
+    interval: 1m
+    input_series: &healthy
+      - &info {series: 'kube_cronjob_info{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '1x400'}
+      - &created {series: 'kube_cronjob_created{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '0x400'}
+      - {series: 'kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '0+60x400'}
+    promql_expr_test: &never
+      - {expr: 'count_over_time(ALERTS{alertname=~"EpisodeFix.*",alertstate="firing"}[400m])', eval_time: 400m, exp_samples: []}
+
+  # The last success was at minute 10. Every job since then fails, or none was scheduled at all, or the
+  # CronJob is suspended: the same series either way.
+  - name: no success any more, fires after an hour and a quarter and clears with the next success
+    interval: 1m
+    input_series:
+      - *info
+      - *created
+      - {series: 'kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '600x119 7200+60x100'}
+      # Each failing job's pod is young.
+      - {series: 'kube_pod_start_time{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a"}', values: '0+60x400'}
+      - {series: 'kube_pod_status_phase{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a",phase="Running"}', values: '1x400'}
+    alert_rule_test:
+      - {eval_time: 84m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
+      - eval_time: 87m
+        alertname: EpisodeFixScheduleDead
+        exp_alerts: &dead
+          - exp_labels: {severity: critical, namespace: frontend, cronjob: haynesnetwork-sync-episode-fix}
+      - {eval_time: 119m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}
+      - {eval_time: 121m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
+      - {eval_time: 119m, alertname: EpisodeFixJobStuck, exp_alerts: []}
+
+  - name: a new CronJob that never succeeds counts from its creation
+    interval: 1m
+    input_series: [*info, *created]
+    alert_rule_test:
+      - {eval_time: 74m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
+      - {eval_time: 77m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}
+
+  # A finished job from minute 12 to minute 222 (3.5 hours), the longest there can be.
+  - name: one long job is no dead schedule
+    interval: 1m
+    input_series:
+      - *info
+      - *created
+      - {series: 'kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '600x221 13320+60x178'}
+      - {series: 'kube_pod_start_time{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a"}', values: '_x12 720x400'}
+      - {series: 'kube_pod_status_phase{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a",phase="Running"}', values: '_x12 1x209 0x190'}
+    promql_expr_test: *never
+
+  # The same pod, and it hangs: nobody kills it.
+  - name: a job that hangs is excused for 4 hours and a quarter, not for ever
+    interval: 1m
+    input_series: &hangs
+      - *info
+      - *created
+      - &stopped {series: 'kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-episode-fix",pod="ksm"}', values: '600x400'}
+      - &old {series: 'kube_pod_start_time{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a"}', values: '_x12 720x400'}
+      - &running {series: 'kube_pod_status_phase{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a",phase="Running"}', values: '_x12 1x400'}
+    alert_rule_test:
+      - {eval_time: 268m, alertname: EpisodeFixJobStuck, exp_alerts: []}
+      - {eval_time: 272m, alertname: EpisodeFixJobStuck, exp_alerts: *dead}
+      - {eval_time: 272m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
+
+  # Its node is lost at minute 20: the phase stays Running, and the pod gets a deletion time.
+  - name: a pod on a lost node is no excuse
+    interval: 1m
+    input_series:
+      - *info
+      - *created
+      - *stopped
+      - *old
+      - *running
+      - {series: 'kube_pod_deletion_timestamp{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a"}', values: '_x25 1500x400'}
+    alert_rule_test:
+      - {eval_time: 87m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}
+
+  # An image that cannot be pulled: one job, active for long, its pod Pending.
+  - name: a pod that never starts is no excuse
+    interval: 1m
+    input_series:
+      - *info
+      - *created
+      - *stopped
+      - *old
+      - {series: 'kube_pod_status_phase{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a",phase="Pending"}', values: '_x12 1x400'}
+      - {series: 'kube_pod_status_phase{namespace="frontend",pod="haynesnetwork-sync-episode-fix-1-a",phase="Running"}', values: '_x12 0x400'}
+    alert_rule_test:
+      - {eval_time: 87m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}
+
+  - name: the CronJob is gone, and another one of the app does not stand in for it
+    interval: 1m
+    input_series:
+      - {series: 'kube_cronjob_info{namespace="frontend",cronjob="haynesnetwork-sync-queue-cleanup"}', values: '1x60'}
+      - {series: 'kube_cronjob_status_last_successful_time{namespace="frontend",cronjob="haynesnetwork-sync-queue-cleanup"}', values: '0x60'}
+    alert_rule_test:
+      - {eval_time: 14m, alertname: EpisodeFixScheduleDead, exp_alerts: []}
+      - {eval_time: 16m, alertname: EpisodeFixScheduleDead, exp_alerts: *dead}

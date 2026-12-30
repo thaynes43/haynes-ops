@@ -12,6 +12,9 @@
 # alerts, TrashSweepPaused and ReleaseBlockReaddSameRelease are critical (reclaim
 # stalled; a deleted release came back) and WatchlistAccountUnreadable and
 # WatchlistRegistryRunsFailing are warnings (notices that come before a page).
+# EpisodeFixNeedsPerson is critical: an episode's file may be in the wrong place, or
+# a repair is stuck. These rules read logs, so they are silent when the job that
+# writes them does not run; for the one-press Fix ./prometheusrule.yaml covers that.
 groups:
   - name: haynesnetwork-mam-governor
     rules:
@@ -192,3 +195,33 @@ groups:
           runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/017-watchlist-protection.md#6-the-run_failed-streak-8-runs-in-a-row-2-hours
         labels:
           severity: warning
+  - name: haynesnetwork-episode-fix
+    # The one-press Fix (haynesnetwork ADR-130 / DESIGN-055 D-16 decision 15). Runbook:
+    # https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+    rules:
+      - alert: EpisodeFixNeedsPerson
+        # The sync-episode-fix CronJob (every 2 minutes) logs `[episode-fix]
+        # needs_person {runId, show, episode, state, why, since}` at error level,
+        # once per run on each start, for as long as a person has to look: `overdue`
+        # (still open an hour after its 24 hours), `mark_left` (ended, and a file
+        # still has the Keep Mark), `needs_staff`, `old_file` (ended, and nobody
+        # knows where the old file is); `why` joins them with a comma. A healthy or
+        # waiting run and one that the switch holds log nothing. It reads the
+        # database, so an ended run is told until staff close it with `fix-unmark`
+        # or `fix-close`: no window can miss it. A job can take an hour and more,
+        # hence 1h: the alert does not flap then, and it ends about an hour after the
+        # run was closed. `show` is a title in our own library.
+        expr: |
+          sum by (app, runId, show, episode, state, why) (count_over_time({app="haynesnetwork", container="main"} |= "[episode-fix] needs_person" | json [1h])) > 0
+        for: 0m
+        annotations:
+          summary: >-
+            A one-press Fix needs a person: {{ $labels.show }}, {{ $labels.episode }} ({{ $labels.why }}).
+            `overdue`: it is stuck and still open; `mark_left`: a file still reads as the best quality,
+            so Sonarr upgrades nothing over it; `needs_staff`: it stopped half way, both files are
+            named in its report; `old_file`: it is not certain where the old file is. Delete nothing.
+            Read the run's report first (fix-show --run {{ $labels.runId }}), then:
+            https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+          runbook_url: https://github.com/thaynes43/haynesnetwork/blob/main/docs/ops/020-one-press-fix-supervised-run.md#9-alerts
+        labels:
+          severity: critical

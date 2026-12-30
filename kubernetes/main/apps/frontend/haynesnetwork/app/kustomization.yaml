@@ -9,6 +9,7 @@ resources:
   - ./ingressroute.yaml
   - ./mcp-consumer.yaml
   - ./middleware.yaml
+  - ./prometheusrule.yaml
 configMapGenerator:
   # The Loki ruler sidecar picks this up by label (same pattern as
   # plex/plexops/qbittorrent). Stable name: nothing references the ConfigMap,
