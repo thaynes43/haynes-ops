@@ -137,7 +137,7 @@ try {
     ok(!/[\u0000-\u001f]/.test(e.note), 'the note carries no control characters');
     ok(C.claimConfig({ night: { claim: { max_work_seconds: 10800, time_budget_seconds: 180, write: false } } }).ok && !C.claimConfig({ night: { claim: { max_work_seconds: 10800 } } }).ok && !C.claimConfig({ night: { claim: { max_work_seconds: 99999, write: true } } }).ok && !C.claimConfig({}).ok, 'night.claim is checked: write true or false, and max_work_seconds (1800..21600)');
     const rules = JSON.parse(readFileSync(join(RES, 'upgrade-rules.json'), 'utf8'));
-    ok(C.claimConfig(rules).ok && rules.night.claim.max_work_seconds === 10800 && rules.night.claim.write === true && C.claimConfig(rules).write === true, 'git ships a valid bound (10800 s) and turns claim writes on for the OP556 pilot');
+    ok(C.claimConfig(rules).ok && rules.night.claim.max_work_seconds === 10800 && rules.night.claim.write === false && C.claimConfig(rules).write === false, 'git ships a valid bound (10800 s) and keeps claim writes off');
   }
 
   section('2b. claim phase aggregate budget and one read-only snapshot (review M1)');
@@ -510,12 +510,11 @@ try {
   {
     // B: live mode, the lane's own merge, its own regression, night.claim.write off: read only
     const rulesOff = JSON.parse(readFileSync(join(RES, 'upgrade-rules.json'), 'utf8'));
-    rulesOff.night.claim.write = false;
     const workOff = C.claimConfig(rulesOff);
     const w = world({ cms: { 'upgrade-remediation-state': {} } });
-    const live = 'live' === 'live' && true && !REC.practice && workOff.ok && workOff.write; // run-night.mjs's condition, writes off
+    const live = 'live' === 'live' && true && !REC.practice && workOff.ok && workOff.write; // run-night.mjs's condition, git's settings
     const s = C.claimStep({ rec: REC, live, now: NOW, work: workOff, deps: laneDeps(w, SIG), readOnlyWhy: 'read only: night.claim.write is off until story 753 builds the revert' });
-    ok(live === false && s.outcome === 'would-claim' && !s.wrote && !s.revert_allowed && w.writes().length === 0 && /night\.claim\.write is off until story 753/.test(s.why), 'live, the lane\'s own merge, write off: nothing written, recorded as would-claim with why', JSON.stringify(s).slice(0, 300));
+    ok(live === false && s.outcome === 'would-claim' && !s.wrote && !s.revert_allowed && w.writes().length === 0 && /night\.claim\.write is off until story 753/.test(s.why), 'live, the lane\'s own merge, write off (git): nothing written, recorded as would-claim with why', JSON.stringify(s).slice(0, 300));
     const h = harness(w, ['lane_hold', SIG.sig, SIG.ids.join('\n')]);
     const c = harness(w, ['state_claim', SIG.sig, SIG.ids.join('\n')]);
     ok(h.status !== 0 && c.status === 0 && w.entry(SIG.sig)?.holder === 'triage', 'and triage is not held: it claims the regression as on main');

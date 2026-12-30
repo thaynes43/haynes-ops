@@ -160,7 +160,7 @@ const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn
   ok(!(src.match(MUTATING) || []).length, 'static: no mutating verb literal', String(src.match(MUTATING)));
   const cfg = V.verifyConfig(rules);
   ok(cfg.ok, 'config: night.verify in upgrade-rules.json is valid', cfg.why);
-  ok(cfg.practice === true && cfg.write_history_events === true, 'config: git ships practice on, and the lane\'s history events on for the OP556 pilot');
+  ok(cfg.practice === true && cfg.write_history_events === false, 'config: git ships practice on and the lane\'s history events off');
   ok(cfg.min_stable_seconds === 600 && cfg.needs_person_after_nights >= 1 && cfg.max_replacements >= 2 && cfg.prometheus_restart_slack_seconds > 0 && cfg.pin_wait_pushes === undefined, 'config: a 600 s soak, a bound in the lane\'s nights, a churn count, a Prometheus restart slack; no push count for the pin (H2)');
   ok(cfg.time_budget_seconds < 600 && cfg.max_items_per_tick <= 50 && cfg.max_range_commits <= 250, 'config: per tick the items, the commit range and the time are bounded, under the Job\'s 600s');
   ok(!V.verifyConfig(vrules({ min_stable_seconds: 1 })).ok && !V.verifyConfig(vrules({ needs_person_after_nights: 0 })).ok, 'config: a soak under 60 s or no night bound is refused');
@@ -707,8 +707,8 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const forged = V.eventsFor({ id: r.doc.events[0].item_id, pr: 4874, state: 'merged_unverified', attempt: 1, merge_commit: sha(4874) }, { verdict: 'verified', why: 'x', facts: [], other_changes: { complete: true, changes: [] } }, iso(T1), REPO);
   const p = planWith(r.doc, forged, iso(T1));
   ok(p.ok && p.events.length === 0 && p.notes.unrecorded.some(u => /did not make \(practice\)/.test(u.why)) && stateOf(p.doc, forged[0].item_id) === 'merged_unverified', 'the history refuses a verifier event on a merge the lane did not make');
-  const own = (await twice(world(), { prs: [4874], own: true, cfg: { write_history_events: false } })).b;
-  ok(own.rec(4874).verdict === 'verified' && own.events.length === 0 && own.summary.events_for_history === 0, 'the lane\'s own merge with the setting off: verified, no event');
+  const own = (await twice(world(), { prs: [4874], own: true })).b;
+  ok(own.rec(4874).verdict === 'verified' && own.events.length === 0 && own.summary.events_for_history === 0, 'the lane\'s own merge with the setting off (as git ships): verified, no event');
   const ownOn = (await twice(world(), { prs: [4874], own: true, cfg: { write_history_events: true } })).b;
   const p2 = planWith(ownOn.doc, ownOn.events, iso(T2));
   ok(ownOn.events.length === 1 && ownOn.events[0].type === 'verified' && p2.events.length === 1 && stateOf(p2.doc, ownOn.events[0].item_id) === 'done' && ownOn.events[0].evidence.checks.length >= 8, 'the lane\'s own merge with the setting on: verified recorded, the item done, the facts in evidence.checks');
