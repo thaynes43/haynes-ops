@@ -1975,8 +1975,9 @@ passed: a check already failing, flapping, missing or unreadable before the upda
 blame that update or request its revert.
 
 A failure must also be read on two ticks at least `min_stable_seconds` (600) apart. The first
-read is `not-yet`, and a pass in between starts the count again. The pilot keeps the older
-rule: one failed read, against the last sample before the merge.
+read is `not-yet`. A pass, an unreadable read, or more than 2 hours without a read (the next
+night) starts the count again. The pilot keeps the older rule: one failed read, against the
+last sample before the merge.
 
 A failure with a passing baseline still needs no other change reaching the scope under
 the existing attribution rule. A passing sample can verify despite unrelated changes.
