@@ -38,7 +38,13 @@
 #      rule). The same identity match and exemptions apply. Service writes and other
 #      CONNECT subresources are unchanged; other namespaces keep their existing rules.
 #   9. a new or changed Job or CronJob pod spec with a PVC outside the short list,
-#      a generic ephemeral volume, or nodeName set (OP1603).
+#      a generic ephemeral volume, or nodeName set (OP1603). Workloads grants can
+#      still create or patch Pods, Deployments, StatefulSets and DaemonSets with
+#      any PVC in the namespace, subject to Kubernetes field mutability. They can
+#      also create a bare Pod with nodeName set. A follow-up could extend the rule
+#      to grant Pods and apps workloads on create and pod-spec change.
+#  10. creating or deleting a PVC on the Job mount list, reserving those names
+#      for their intended claims (OP1603).
 #
 # The Kyverno policy dev-env-exec-guard checks pods/exec, pods/attach, pods/proxy and
 # pods/portforward against the target pod where Kyverno receives the request. It does
@@ -104,6 +110,9 @@ spec:
     - name: targetNamespace
       expression: >-
         variables.group == '' && variables.resource == 'namespaces' ? request.?name.orValue('') : request.?namespace.orValue('')
+    - name: pvcKey
+      expression: >-
+        request.namespace + '/' + (request.operation == 'CREATE' ? object.metadata.name : oldObject.metadata.name)
     # Namespaces where every pod is a privileged controller: no exec or attach (rule 1b).
     # The ServiceAccount and privileged-pod half of the exec rule is the Kyverno policy
     # dev-env-exec-guard, which can look the pod up.
@@ -130,10 +139,15 @@ spec:
         oldObject.spec.?template.?spec.orValue({})
     - name: podChanged
       expression: request.operation == 'CREATE' || variables.newPod != variables.oldPod
+    # The agent guard already refuses baseline CronJob template edits with the
+    # suspend-only message. Keep this check on creation and for other identities.
     - name: jobPodChanged
       expression: >-
         variables.group == 'batch' && variables.resource in ['jobs', 'cronjobs'] &&
-        variables.workload && variables.podChanged
+        variables.workload &&
+        !(variables.resource == 'cronjobs' && request.operation == 'UPDATE' &&
+          request.userInfo.username == 'system:serviceaccount:dev-agents:dev-env-agent') &&
+        variables.podChanged
     - name: newContainers
       expression: >-
         variables.newPod.?containers.orValue([]) + variables.newPod.?initContainers.orValue([]) +
@@ -298,7 +312,7 @@ spec:
         'dev-env-identity-guard: a dev-env agent may not add a Secret reference to a pod spec; refused: ' +
         variables.addedSecrets.join(', ') + ' (DESIGN-001 D-19)'
       reason: Forbidden
-    # 9. Keep the volume and nodeName checks in step with dev-env-agent-guard.
+    # 9. Batch storage and nodeName. Keep the Job checks in step with dev-env-agent-guard.
     - expression: >-
         !variables.jobPodChanged || variables.newPod.?volumes.orValue([]).all(v,
           !has(v.ephemeral) && (!has(v.persistentVolumeClaim) ||
@@ -311,6 +325,13 @@ spec:
       reason: Forbidden
     - expression: "!variables.jobPodChanged || variables.newPod.?nodeName.orValue('') == ''"
       message: "dev-env-identity-guard: Job and CronJob pod specs must leave nodeName unset (OP1603)"
+      reason: Forbidden
+    # 10. Reserve the listed PVC names even when a claim does not yet exist.
+    - expression: >-
+        !(variables.group == '' && variables.resource == 'persistentvolumeclaims' &&
+          variables.subresource == '' && request.operation in ['CREATE', 'DELETE'] &&
+          (variables.pvcKey in variables.allowedJobWritableClaims || variables.pvcKey in variables.allowedJobReadOnlyClaims))
+      message: "dev-env-identity-guard: a dev-env agent may not create or delete a PVC on the Job mount list (OP1603)"
       reason: Forbidden
     # 5. No host volumes by way of a PersistentVolume.
     - expression: >-

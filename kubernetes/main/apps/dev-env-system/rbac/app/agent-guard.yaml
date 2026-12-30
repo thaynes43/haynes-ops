@@ -102,13 +102,6 @@ spec:
     # ── Job pods ──
     - name: pod
       expression: object.spec.template.spec
-    - name: jobPod
-      expression: >-
-        variables.cronjob ? object.spec.jobTemplate.spec.template.spec : variables.pod
-    - name: jobPodChanged
-      expression: >-
-        variables.job || (variables.cronjob &&
-          variables.jobPod != oldObject.spec.jobTemplate.spec.template.spec)
     - name: containers
       expression: >-
         variables.pod.?containers.orValue([]) + variables.pod.?initContainers.orValue([]) +
@@ -199,19 +192,20 @@ spec:
         'dev-env-agent-guard: a Job created by a dev-env agent meets the Pod Security baseline; refused for ' +
         variables.podViolations.join(', ') + ' (DESIGN-001 D-19)'
       reason: Forbidden
-    # Keep the volume and nodeName checks in step with identity-guard rule 9.
+    # Keep the Job checks in step with identity-guard rule 9. CronJob edits
+    # use the suspend-only validation below.
     - expression: >-
-        !variables.jobPodChanged || variables.jobPod.?volumes.orValue([]).all(v,
+        !variables.job || variables.pod.?volumes.orValue([]).all(v,
           !has(v.ephemeral) && (!has(v.persistentVolumeClaim) ||
             (request.namespace + '/' + v.persistentVolumeClaim.claimName) in variables.allowedJobWritableClaims ||
             (v.persistentVolumeClaim.?readOnly.orValue(false) &&
               (request.namespace + '/' + v.persistentVolumeClaim.claimName) in variables.allowedJobReadOnlyClaims)))
       message: >-
-        dev-env-agent-guard: Job and CronJob pod specs may mount only listed PVCs with the required access mode;
+        dev-env-agent-guard: Job pod specs may mount only listed PVCs with the required access mode;
         generic ephemeral volumes are refused (OP1603)
       reason: Forbidden
-    - expression: "!variables.jobPodChanged || variables.jobPod.?nodeName.orValue('') == ''"
-      message: "dev-env-agent-guard: Job and CronJob pod specs must leave nodeName unset (OP1603)"
+    - expression: "!variables.job || variables.pod.?nodeName.orValue('') == ''"
+      message: "dev-env-agent-guard: Job pod specs must leave nodeName unset (OP1603)"
       reason: Forbidden
     # kubectl rollout restart: the template's restartedAt annotation and nothing else. The
     # API server itself bumps a DaemonSet's deprecated.daemonset.template.generation
