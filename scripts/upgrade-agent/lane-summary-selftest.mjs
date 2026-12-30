@@ -65,6 +65,44 @@ section('1. quiet night and modes');
   ok(pending.morning.facts.checking[0].why === 'stable', 'checking detail survives in facts');
 }
 
+section('1b. UniFi device updates that nobody installs (OP1606)');
+{
+  const day = n => new Date(LAST - n * 86400e3).toISOString();
+  const cmData = ({ waits = [21, 6], list = 0.1, run = list, live = false } = {}) => ({
+    'inventory.json': JSON.stringify([...waits.map((n, i) => ({ name: `Device ${i}`, online: true, firmwareUpdatable: true, firstSeen: day(n) })),
+      { name: 'Quiet', online: true, firmwareUpdatable: false, firstSeen: null }, { name: 'Off', online: false, firmwareUpdatable: false, firstSeen: null }]),
+    'last-run.json': JSON.stringify({ outcome: 'SKIP', reason: 'No current approval for an unattended device', at: day(run), live }), observed_at: day(list) });
+  const last = o => lines(compose({ unifi: cmData(o) }).morning.text).at(-1);
+  ok(last() === 'UniFi: 2 updates wait, oldest 21 days (practice mode)', 'updates that wait are one line, with the mode', last());
+  ok(last({ waits: [7] }) === 'UniFi: 1 update waits, oldest 7 days (practice mode)' && last({ waits: [6.9] }).startsWith('Updates'), 'from 7 days on, not before');
+  ok(last({ waits: [] }).startsWith('Updates') && last({ list: 1.9, waits: [2] }).startsWith('Updates'), 'nothing on offer and a list of last night add nothing');
+  ok(last({ waits: [3], list: 2.5 }) === 'UniFi: 1 update waits, oldest 3 days (practice mode); list is 2 days old', 'an old list is said, also with a new update');
+  ok(last({ waits: [], list: 4 }) === 'UniFi: 0 updates wait (practice mode); list is 4 days old', 'an old list without updates is not silent');
+  ok(last({ run: 5 }) === 'UniFi: 2 updates wait, oldest 21 days (practice mode); last run 5 days ago', 'a new list beside an old run says so');
+  ok(last({ live: true }) === 'UniFi: 2 updates wait, oldest 21 days' && last({ live: 'x' }).endsWith('(mode unknown)'), 'live has no label, an unreadable mode is unknown');
+  for (const [what, unifi] of [['missing', null], ['empty', {}], ['broken', { ...cmData(), 'inventory.json': '[{' }], ['without a time', { ...cmData(), observed_at: 'soon' }]])
+    ok(lines(compose({ unifi }).morning.text).at(-1) === 'UniFi: the list of device updates cannot be read', `a list that is ${what} is said, not taken for zero`);
+  const f = compose({ unifi: cmData() }).morning.facts.unifi;
+  ok(f.updates === 2 && f.offline === 1 && f.outcome === 'SKIP' && f.live === false && f.last_run_at && !JSON.stringify(f).includes('Device'), 'facts carry counts, times, mode and outcome, no device names', JSON.stringify(f));
+  ok(compose().morning.facts.unifi === undefined, 'a caller that gives no list gets no fact and no line');
+
+  // It may cost an UPGRADED line, never one above it. Try every length around the limit.
+  const need = n => Array.from({ length: n }, (_, i) => ({ pr: 5000 + i, lane: 'LANE-B-OWNER', class: 'major', package: `package-${'x'.repeat(i % 7)}-${i}` }));
+  const doc = { items: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`u${i}`, { name: `app-${i}`, to: `v1.${i}`, pr: 100 + i }])), events: Array.from({ length: 12 }, (_, i) => ev('merged', '2026-11-13T09:00:00Z', `u${i}`, 100 + i)) };
+  const above = t => lines(t).filter(l => /^- #|^NEED YOU/.test(l)).join();
+  let shown = 0, cutUpgrades = 0, left = 0;
+  const wrong = [];
+  for (let n = 0; n <= 40; n++) {
+    const plain = compose({ records: need(n), doc }).morning, both = compose({ records: need(n), doc, unifi: cmData() }).morning;
+    const has = both.text.includes('\nUniFi: ');
+    if (has) { shown++; if (both.lines_cut > plain.lines_cut) cutUpgrades++; } else left++;
+    if (above(both.text) !== above(plain.text) || both.bytes > 1000 || (!has && both.text !== plain.text)) wrong.push(n);
+  }
+  ok(!wrong.length && shown > 0 && cutUpgrades > 0 && left > 0, `0 to 40 NEED YOU rows: shown ${shown} times (${cutUpgrades} at the cost of an upgrade line), left out ${left} times, no row above it lost`, wrong.join());
+  const order = lines(compose({ records: need(1), doc, unifi: cmData() }).morning.text).map(l => l.split(':')[0]).filter(l => !l.startsWith('- '));
+  ok(order.slice(1).join() === 'NEED YOU,UniFi,UPGRADED', 'it stands between the punch list and the upgrades', order.join());
+}
+
 section('1a. work orders holding Lane A during the merge window');
 {
   const candidates = Array.from({ length: 14 }, (_, i) => ({ pr: 5000 + i, lane: 'LANE-A' }));

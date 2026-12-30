@@ -2532,7 +2532,8 @@ and the PR records. The tick supplies these inputs.
 - the history document as the history phase left it;
 - the history's own verdict;
 - `summary.claims`;
-- the pre-PR queue observed on the Renovate dashboard.
+- the pre-PR queue observed on the Renovate dashboard;
+- the UniFi job's list, `unifi-inventory`, from the ConfigMaps that the tick reads anyway.
 
 **Renovate Pending Approval (OP1230).** When composing a fresh summary, the night tick
 uses its existing GitHub reader and credential for one GET of dashboard issue #1 with
@@ -2636,7 +2637,14 @@ carry. The `short_name` fact shortens the package path before capping it.
    an open PR's owner gate, in that order. Each PR has one row across the waiting
    sections and its line keeps the other reasons it matches. Reverts show the target
    version and the recovery result.
-4. **Bottom:** `UPGRADED:`, one short package name and its newest target per line, in order
+4. One line about UniFi device updates that nobody installs (OP1606), only when one has waited
+   7 days or the list is older than 2 days: `UniFi: 10 updates wait, oldest 21 days (practice
+   mode)`. `practice mode` is the job's own mode from its last run, so a job that installs
+   nothing does not read like nothing to do. `; list is N days old` and `; last run N days ago`
+   are added from 2 days on. A list that is missing or malformed says so. The line may cost
+   `UPGRADED` lines and nothing above it: when it does not fit there, the message is the one
+   without it. Counts, times, mode and outcome are in `facts.unifi`, without device names.
+5. **Bottom:** `UPGRADED:`, one short package name and its newest target per line, in order
    of first appearance in the span. Newest is determined by merge time, including digest
    updates, rather than input order or a version-string comparison. These are activity
    counts: a target subsequently reverted in the span stays counted, with `: reverted`

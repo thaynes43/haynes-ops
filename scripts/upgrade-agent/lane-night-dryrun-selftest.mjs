@@ -1231,6 +1231,9 @@ process.exit(0);
     const r = await tick(w);
     ok(r.summary.would_merge_broad === null && blk(r, 4477).includes('unreadable: work order wo-2'), 'an unparseable work order is a blocker', blk(r, 4477));
     const w2 = baseWorld([4477]); w2.k8s.configmaps.items[0].data['wo-3'] = JSON.stringify({ status: 'claimed' });
+    const listed = new Date().toISOString();
+    w2.k8s.configmaps.items.push({ metadata: { name: 'unifi-inventory' }, data: { observed_at: listed, 'last-run.json': JSON.stringify({ outcome: 'SKIP', at: listed, live: false }),
+      'inventory.json': JSON.stringify([{ name: 'AP', online: true, firmwareUpdatable: true, firstSeen: '2026-10-01T08:15:00.000Z' }]) } });
     const held = await tick(w2);
     ok(blk(held, 4477).includes('work order claimed: wo-3'), 'a claimed work order is a blocker');
     const delivery = held.writes
@@ -1238,6 +1241,7 @@ process.exit(0);
       .map(w => JSON.parse(w.stdin))
       .find(m => m.metadata?.name === 'upgrade-orphan-report');
     ok(delivery?.data.morning_text.includes('Work order hold in 1/1 merge-window runs (last: wo-3, 1 Lane A PR)'), 'the tick passes observed work orders to morning delivery');
+    ok(/\nUniFi: 1 update waits, oldest \d+ days \(practice mode\)/.test(delivery?.data.morning_text), 'OP1606: the tick passes the UniFi list it already read to morning delivery', delivery?.data.morning_text);
   }
   {
     const summaryCopies = ({ writes }) => writes
