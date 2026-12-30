@@ -1,5 +1,5 @@
 {
- "doc": "Answers of the cluster to the reads of node_preflight.py for talosm03 on a healthy day. Recorded read-only on 2026-12-28 and trimmed to the fields the script reads: no environment, images, addresses of pods, or node.kubernetes.io tolerations. The one Plex stream in it is invented. A read that is a table is a list of lines.",
+ "doc": "Answers of the cluster to the reads of node_preflight.py for talosm03 on a healthy day. Recorded read-only on 2026-12-28 and trimmed to the fields the script reads: no environment, images, addresses of pods, or node.kubernetes.io tolerations. The one Plex stream in it is invented. A read that is a table is a list of lines. The tables show node names, as talosctl 1.14 does. The InternalIP of each node was added on 2026-12-29.",
  "recorded": 1798497955,
  "node": "talosm03",
  "reads": {
@@ -19,7 +19,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.93"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -33,7 +36,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.59"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -48,7 +54,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.10"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -62,7 +71,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.6"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -76,7 +88,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.79"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -90,7 +105,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.53"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -105,7 +123,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.77"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -120,7 +141,10 @@
        }
       },
       "spec": {},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.21"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      },
      {
       "metadata": {
@@ -128,7 +152,10 @@
        "labels": {"kubernetes.io/arch": "amd64", "kubernetes.io/hostname": "talosw04", "kubernetes.io/os": "linux", "topology.kubernetes.io/zone": "w"}
       },
       "spec": {"taints": [{"effect": "NoSchedule", "key": "haynesops.com/gpu-test", "value": "true"}]},
-      "status": {"conditions": [{"type": "Ready", "status": "True"}]}
+      "status": {
+       "addresses": [{"type": "InternalIP", "address": "192.168.40.88"}],
+       "conditions": [{"type": "Ready", "status": "True"}]
+      }
      }
     ]
    }
