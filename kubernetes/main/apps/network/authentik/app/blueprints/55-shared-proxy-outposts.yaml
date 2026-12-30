@@ -16,7 +16,7 @@ entries:
   attrs:
     config:
       authentik_host: https://authentik.haynesnetwork.com/
-      log_level: debug
+      log_level: info
       kubernetes_replicas: 1
       kubernetes_namespace: network
       kubernetes_service_type: ClusterIP
@@ -41,7 +41,7 @@ entries:
   attrs:
     config:
       authentik_host: https://authentik.haynesnetwork.com/
-      log_level: debug
+      log_level: info
       kubernetes_replicas: 1
       kubernetes_namespace: network
       kubernetes_service_type: ClusterIP
