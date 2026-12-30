@@ -9,7 +9,7 @@
 // off, one that only asks DNS and is not in `other`, one name used by two apps, an entry whose
 // definition is gone. It asks the verifier's own gatusEndpoints, so it checks what a tick would
 // read, and it prints the entry to write. Whether an HTTP check asks for another system's state
-// it cannot tell: that a person writes into `other`.
+// it cannot tell: that a person writes into `other`, as "another-system".
 //
 // `flux build --recursive --dry-run` starts at the Kustomization cluster-apps: it resolves
 // ${APP}, the shared components, patches and folders without a kustomization.yaml (traefik's
@@ -62,11 +62,13 @@ function driftOf(defs, declared) {
     if (!name.endsWith('-gatus-ep')) continue;
     const read = V.gatusEndpoints({ own: ['x/x'] }, { items: [{ metadata: { namespace: 'x', name: 'x' }, status: { inventory: { entries: [{ id: `${ns}_${name}__ConfigMap` }] } } }] }, { declared });
     byNs.set(ns, [...(byNs.get(ns) || []), ...read.names, ...read.off]);
-    const dns = names.filter(n => endpoints.some(e => e.name === n && e.dns)), other = names.filter(n => dns.includes(n) || read.other.includes(n));
-    if (read.unread.length || !same(read.names, [...on].sort()) || !same(read.off, [...off].sort()) || !same(read.other, [...other].sort())) {
-      const entry = same(names, [name.slice(0, -'-gatus-ep'.length)]) && !off.length && !other.length ? 'remove its entry' : `write "${key}": ${JSON.stringify({ names, ...(off.length ? { off } : {}), ...(other.length ? { other } : {}) })}`;
-      const said = (l, o, w) => l.map(n => `${n}${o.includes(n) ? ' (off)' : ''}${w.includes(n) ? ' (no proof)' : ''}`).join(', ');
-      out.push(`${key} declares ${said(names, off, dns)}, the verifier would read ${said([...read.names, ...read.off], read.off, read.other)}: ${entry}`);
+    // the reason dns comes from git; another-system is kept as a person wrote it
+    const other = Object.fromEntries(names.map(n => [n, endpoints.some(e => e.name === n && e.dns) ? 'dns' : read.other[n] === 'another-system' ? 'another-system' : null]).filter(([, why]) => why));
+    const sorted = o => Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1));
+    if (read.unread.length || !same(read.names, [...on].sort()) || !same(read.off, [...off].sort()) || !same(sorted(read.other), sorted(other))) {
+      const entry = same(names, [name.slice(0, -'-gatus-ep'.length)]) && !off.length && !Object.keys(other).length ? 'remove its entry' : `write "${key}": ${JSON.stringify({ names, ...(off.length ? { off } : {}), ...(Object.keys(other).length ? { other } : {}) })}`;
+      const said = (l, o, w) => l.map(n => `${n}${o.includes(n) ? ' (off)' : ''}${w[n] ? ` (${w[n]})` : ''}`).join(', ');
+      out.push(`${key} declares ${said(names, off, other)}, the verifier would read ${said([...read.names, ...read.off], read.off, read.other)}: ${entry}`);
     }
   }
   // the verifier finds a definition by the ending -gatus-ep; another ConfigMap name is fine
@@ -91,14 +93,16 @@ ok(!drift.length, `the map is what git declares (${HINT})`, drift.join('\n     '
 const at = (key, ...names) => ({ key, labelled: true, endpoints: names.map(n => ({ name: n.replace(/^[!?]/, ''), enabled: !n.startsWith('!'), dns: n.startsWith('?') })) });
 const PLAIN = 'media/plain-gatus-ep', WEB = 'home/web-gatus-ep', OFF = 'ai/quiet-gatus-ep', DNS = 'net/dash-gatus-ep';
 const clean = () => ({ defs: [at(PLAIN, 'plain'), at('media/plain-gatus-ep-external', 'plain'), at(WEB, 'web-shell', 'web-api'), at(OFF, '!quiet'), at(DNS, '?dash')],
-  map: { [WEB]: { names: ['web-shell', 'web-api'], other: ['web-api'] }, [OFF]: { names: ['quiet'], off: ['quiet'] }, [DNS]: { names: ['dash'], other: ['dash'] } } });
+  map: { [WEB]: { names: ['web-shell', 'web-api'], other: { 'web-api': 'another-system' } }, [OFF]: { names: ['quiet'], off: ['quiet'] }, [DNS]: { names: ['dash'], other: { dash: 'dns' } } } });
 ok(!driftOf(clean().defs, clean().map).length, 'no drift on a matching set', JSON.stringify(driftOf(clean().defs, clean().map)));
 for (const [what, change, key, says] of [
   ['a missing entry', c => { delete c.map[WEB]; }, WEB, `write "${WEB}": {"names":["web-shell","web-api"]}`],
-  ['a DNS question without its entry', c => { delete c.map[DNS]; }, DNS, '{"names":["dash"],"other":["dash"]}'],
-  ['a check that now only asks DNS', c => { c.defs[0] = at(PLAIN, '?plain'); }, PLAIN, '{"names":["plain"],"other":["plain"]}'],
+  ['a DNS question without its entry', c => { delete c.map[DNS]; }, DNS, '{"names":["dash"],"other":{"dash":"dns"}}'],
+  ['a DNS question with another reason', c => { c.map[DNS].other.dash = 'another-system'; }, DNS, '"other":{"dash":"dns"}}'],
+  ['a check that no longer only asks DNS', c => { c.defs[4] = at(DNS, 'dash'); }, DNS, 'remove its entry'],
+  ['a check that now only asks DNS', c => { c.defs[0] = at(PLAIN, '?plain'); }, PLAIN, '{"names":["plain"],"other":{"plain":"dns"}}'],
   ['other names in the entry', c => { c.map[WEB].names[0] = 'web'; }, WEB, 'write'],
-  ['a name the entry does not have', c => { c.defs[2] = at(WEB, 'web-shell', 'web-api', 'web-new'); }, WEB, '{"names":["web-shell","web-api","web-new"],"other":["web-api"]}'],
+  ['a name the entry does not have', c => { c.defs[2] = at(WEB, 'web-shell', 'web-api', 'web-new'); }, WEB, '{"names":["web-shell","web-api","web-new"],"other":{"web-api":"another-system"}}'],
   ['an endpoint added in an app without an entry', c => { c.defs[0] = at(PLAIN, 'plain', 'plain-web'); }, PLAIN, '{"names":["plain","plain-web"]}'],
   ['an endpoint switched off in an app without an entry', c => { c.defs[0] = at(PLAIN, '!plain'); }, PLAIN, '{"names":["plain"],"off":["plain"]}'],
   ['an endpoint switched on again', c => { c.defs[3] = at(OFF, 'quiet'); }, OFF, 'remove its entry'],

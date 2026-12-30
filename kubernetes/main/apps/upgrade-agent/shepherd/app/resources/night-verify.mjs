@@ -748,11 +748,12 @@ export function factRollout(wl, ctx) {
 // name. No app-namespace ConfigMap read (the lane has no such permission).
 //
 // OP1601: a definition that declares other names than <APP>, an endpoint that is switched off,
-// or one that proves nothing about the app (it asks only DNS, or for another system's state)
-// has an entry in night.verify.gatus_endpoints (gatus-map-selftest.mjs compares the map with
-// every definition in git): { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..], other: [..] } }.
+// or one that proves nothing about the app has an entry in night.verify.gatus_endpoints
+// (gatus-map-selftest.mjs compares the map with every definition in git):
+// { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..], other: { <name>: <key of NO_PROOF> } } }.
 // Returns why the map is invalid (a missing one too), or null.
 const GATUS_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const NO_PROOF = { dns: 'only asks DNS', 'another-system': 'checks another system' };
 export function gatusMapWhy(map) {
   const plain = o => o !== null && typeof o === 'object' && !Array.isArray(o);
   const list = l => Array.isArray(l) && new Set(l).size === l.length && l.every(n => typeof n === 'string' && GATUS_NAME.test(n));
@@ -760,14 +761,15 @@ export function gatusMapWhy(map) {
   for (const [key, v] of Object.entries(map)) {
     if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-gatus-ep$/.test(key)) return `the key ${key} is not <namespace>/<APP>-gatus-ep`;
     if (!plain(v) || Object.keys(v).some(k => !['names', 'off', 'other'].includes(k)) || !list(v.names) || !v.names.length) return `${key} has no list of distinct endpoint names`;
-    for (const k of ['off', 'other']) if (v[k] !== undefined && (!list(v[k]) || !v[k].every(n => v.names.includes(n)))) return `${key}: ${k} is not a list of its own names`;
+    if (v.off !== undefined && (!list(v.off) || !v.off.every(n => v.names.includes(n)))) return `${key}: off is not a list of its own names`;
+    if (v.other !== undefined && (!plain(v.other) || !Object.entries(v.other).every(([n, why]) => v.names.includes(n) && Object.keys(NO_PROOF).includes(why)))) return `${key}: other does not give names of its own a reason (${Object.keys(NO_PROOF).join(' or ')})`;
   }
   return null;
 }
 
 // declared: that map, or null for the name rule alone (the pilot, and "is there any check").
 export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {}) {
-  const names = new Set(), off = new Set(), other = new Set(), unread = [], mine = new Set(sc.own || []);
+  const names = new Set(), off = new Set(), other = {}, unread = [], mine = new Set(sc.own || []);
   for (const id of mine) {
     const k = ks?.items?.find(k => L.ksId(k) === id), inv = inventoryOf(k);
     // inventoryOf intentionally keeps readable entries for its other callers. Absence
@@ -782,10 +784,10 @@ export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {})
       else if (new Set(resources.map(x => `${x.ns}/${x.name}`)).size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
       const entry = declared && Object.hasOwn(declared, `${e.ns}/${e.name}`) ? declared[`${e.ns}/${e.name}`] : { names: [name] };
       for (const n of entry.names) (entry.off?.includes(n) ? off : names).add(n);
-      for (const n of entry.other || []) other.add(n);
+      Object.assign(other, entry.other);
     }
   }
-  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), other: [...other].sort(), unread };
+  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), other, unread };
 }
 
 // A raw range selector returned by an INSTANT query is a matrix of stored samples.
@@ -900,9 +902,11 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen =
   const live = n => current.some(r => r.name === n), off = mapping.off.filter(n => !live(n));
   const unchecked = off.length ? `not checked: switched off in git (${off.join(', ')})` : null;
   const names = [...mapping.names, ...mapping.off.filter(live)];
-  if (!names.length) return fact('app-check', 'not-applicable', unchecked, { not_checked: unchecked });
+  const none = why => fact('app-check', 'not-applicable', why, { not_checked: why });
+  if (!names.length) return none(unchecked);
   // A name in `other` proves nothing about the app: its parts are kept apart, and never fail.
-  const sure = [], weak = [], noProof = names.filter(n => mapping.other.includes(n));
+  const sure = [], weak = [], noProof = names.filter(n => Object.hasOwn(mapping.other, n));
+  const reasons = Object.entries(NO_PROOF).map(([k, why]) => [why, noProof.filter(n => mapping.other[n] === k)]).filter(([, l]) => l.length).map(([why, l]) => `${why} (${l.join(', ')})`).join(', ');
   const preAt = Date.parse(change.merged_at) - 1, readBefore = async () => gatusSamples(await ctx.gatus(preAt), preAt, maxAge);
   let before = pilot ? undefined : await readBefore();
   if (before === null) sure.push({ r: 'unreadable', d: 'cannot tell: Prometheus Gatus samples from before the update unreadable' });
@@ -934,10 +938,11 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen =
   // `other` that failed or is missing leaves it open, but does not hide a failure of the app's own.
   const open = l => l.filter(p => p.r === 'unreadable'), failing = sure.filter(p => p.key).map(p => p.key);
   const unread = open(sure).length || !failing.length ? [...open(sure), ...open(weak)] : [];
-  if (!unread.length && !sure.length) unread.push({ r: 'unreadable', d: 'cannot tell: this app has no other check' });
+  // no check of its own, and nothing wrong: like an app without an endpoint, never passed
+  if (!unread.length && !sure.length) return none(unchecked ? `${unchecked}, ${reasons}` : `not checked: ${reasons}`);
   const f = fold('app-check', unread.length ? unread : sure);
   // first: a detail is cut at 900 characters, and one line per series of a wide update is longer
-  const notes = [unchecked, noProof.length && `no proof, only DNS or another system's state (${noProof.join(', ')})`, failing.length > (unread.length ? 0 : 1) && `failed after the update (${failing.join(', ')})`].filter(Boolean);
+  const notes = [unchecked, reasons && `no proof: ${reasons}`, failing.length > (unread.length ? 0 : 1) && `failed after the update (${failing.join(', ')})`].filter(Boolean);
   return { ...f, detail: [...notes, f.detail].join('; ').slice(0, 900), ...(unchecked && { not_checked: unchecked }) };
 }
 
