@@ -36,12 +36,13 @@ groups:
         # These three watch Secrets and ConfigMaps, so 60 lines in 30 minutes. With one watch dead
         # 30 are left, and the rule above stays quiet. configmap-sidecar (Gatus) has one watch only.
         # On the history: 60 for each loader on normal days, 30 for loki-sc-rules from 2026-10-29
-        # to 2026-11-03. `for` covers the first half hour after a start of the whole cluster.
+        # to 2026-11-03. `for` covers a pod that was away for up to half an hour, and the start of
+        # the whole cluster.
         expr: |
           sum by (namespace, container) (
             count_over_time({namespace="observability", container=~"loki-sc-rules|grafana-sc-dashboard|grafana-sc-datasources"} |= "Loading" [30m])
           ) < 45
-        for: 30m
+        for: 45m
         annotations:
           summary: >-
             The config loader {{ $labels.container }} has lost one of its two watches.
