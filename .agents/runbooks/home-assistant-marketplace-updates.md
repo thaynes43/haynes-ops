@@ -20,7 +20,7 @@ The Grafana page "Updates" shows one total for Home Assistant. The names and ver
 | Card | 3 days after its release | no, reload the page |
 | Integration | 7 days after its release | yes, one for all of them |
 | Integration without a config entry | never: report it for removal | - |
-| Device firmware (Shelly, Z-Wave, Zigbee) | only a named batch that Tom approved, see [zwave-firmware-updates.md](zwave-firmware-updates.md) | - |
+| Device firmware | not part of this routine, and never without a named batch that Tom approved. Z-Wave end devices: [zwave-firmware-updates.md](zwave-firmware-updates.md). Zigbee has its own stories; Shelly has no procedure yet | - |
 
 An open fault that touches our options stops an update. Read the notes of every release
 in between and the newest issues of the repository first.
