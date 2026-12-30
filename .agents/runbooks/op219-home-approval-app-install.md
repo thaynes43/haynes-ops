@@ -21,8 +21,7 @@ dry_run() {
 dry_run crds/app portal/app                         # 1
 dry_run . approval-push/app network/app              # 2a
 dry_run keeper/app                                   # 2b
-dry_run operator/app                                 # 3 operator, before sign-up
-dry_run portal/app                                   # 3 portal, after operator Ready
+dry_run operator/app portal/app                      # 3
 # Only before the ledger exists and with approval to impersonate the Flux applier.
 kubectl --as=system:serviceaccount:flux-system:kustomize-controller apply --server-side --dry-run=server --force-conflicts --field-manager=kustomize-controller -f "$base/approval-push/app/ledger.yaml"
 
@@ -77,7 +76,7 @@ kubectl -n dev-env-system get ciliumnetworkpolicy dev-env-keeper -o json | jq '.
 
 ## 2b. Keeper restart window and delivery
 
-Use this window for installation, restarts and rollback. Coordinate with the keeper operator so no ceremony or manual refresh starts. Require both published generations Ready. Start shortly after observing a new Ready Codex generation with a fresh `lastRefresh` and ample `secondsLeft`. The status shows Codex access expiry and last completed refresh. It cannot show a refresh in flight or the refresh token’s lapse date.
+Use this window for installation, restarts and rollback. Coordinate with the keeper operator so no ceremony or manual refresh starts. Require both published generations Ready. The next Codex refresh is due at `expiresAt` minus the smaller of 24 hours and a third of the time from `lastRefresh` to `expiresAt`. Restart at least an hour before it. The status shows Codex access expiry and last completed refresh. It cannot show a refresh in flight or the refresh token’s lapse date.
 
 Claude status has no `lastRefresh`. Use the keeper’s timestamped `refreshed` then `ready` lines for the observed Claude generation. Estimate its lifetime from that refresh to `expiresAt`. Finish the rollout before the last third begins, with a margin for the rollout and projection lag. Hold if either timestamp cannot be matched to the current generation, either refresh is unsettled, or the window has passed. A renewing Lease confirms ownership only.
 
@@ -99,7 +98,7 @@ kubectl -n dev-env-system logs deploy/dev-env-keeper -c app --since=15m | rg 'ap
 
 ## 3. Operator, then portal sign-up
 
-Put the operator changes into an approved GitOps revision first, with the keeper’s `sealing.pub` and the same verified owner digest. For #5716, move the portal’s enrollment patch into a follow-up revision before landing the operator changes. There is no Flux dependency between these rollouts. With the operator pin, the existing `--enable-asks` starts requester closure on the first leader sweep with no separate switch. It closes each eligible leftover open info or approval Ask once. A requester proven absent needs two observations at least a minute apart, and later sweeps handle later endings.
+Set the keeper’s `sealing.pub` and VAPID public key and the same verified owner digest in #5716, then land it as one revision. There is no Flux dependency between the two rollouts. Until the operator has rolled, a sign-up attempt shows an error and saves nothing, so nobody enrolls before the checks below pass. With the operator pin, the existing `--enable-asks` starts requester closure on the first leader sweep with no separate switch. It closes each eligible leftover open info or approval Ask once. A requester proven absent needs two observations at least a minute apart, and later sweeps handle later endings.
 
 ```sh
 show_flux dev-env-operator
@@ -108,7 +107,7 @@ kubectl -n dev-env-system get pods -l app.kubernetes.io/name=dev-env-operator -o
 kubectl -n dev-env-system logs -l app.kubernetes.io/name=dev-env-operator -c app --since=15m --tail=-1 --prefix | rg 'approval push sealing key'
 ```
 
-Confirm both Ready replicas’ sealing fingerprints match the keeper. Then land the portal patch with the keeper’s VAPID public key, the exact home issuer and the same digest. Verify both portal replicas’ VAPID fingerprints before enrolling.
+Confirm both Ready replicas’ sealing fingerprints match the keeper. Verify both portal replicas’ VAPID fingerprints before enrolling.
 
 ```sh
 show_flux dev-env-v2-portal
@@ -125,7 +124,7 @@ kubectl -n dev-env-system logs deploy/dev-env-keeper -c app --since=15m | rg 'ap
 ## Rollback and seed maintenance
 
 - **3.** Empty keeper mode first in its safe window. Restore portal config to `{"enabled":true}`, then remove the operator flags, key mount, ConfigMap and its Reloader annotation. If reverting the operator pin, remove all three flags in the same revision and keep the Ask CRD.
-- **2b.** Use the same restart window. Remove all four flags and the seed mount together with any rollback to the old keeper pin. Verify Pushover and login readiness.
+- **2b.** Use the same restart window. Edit forward; do not `git revert` #5718, because that also deletes the hold script that portal CI runs. Remove all four flags and the seed mount together with any rollback to the old keeper pin. Verify Pushover and login readiness.
 - **2a.** Revert Apple egress after 2b is off. Keep the ledger, guard and seed unless Tom explicitly approves discarding them. A namespace delete waits for the ledger while the guard binds it.
 - **1.** Revert the portal approval config key and projection together with any portal pin rollback. Keep the Ask CRD so recorded closures stay valid. Verify the old board and Pushover path.
 
