@@ -2037,7 +2037,7 @@ class RegisteredInputsTest(unittest.TestCase):
         image = deployment["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, REGISTERED_PORTAL_IMAGE)
         # dev-env main 46a2dd55 (dev-env#1462, OP219), signed and verified by publish run 52812591815.
-        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-46a2dd5@sha256:53ec3b02e01d1b3cd4c7b36fe30f976487121acfc40658e0c925e87beff4ba76")
+        self.assertEqual(image, "ghcr.io/thaynes43/dev-env-portal:sha-ba4a1d8@sha256:06b4909a20a50164de5da8951ff0cf699356c4a59620207f2191252fd31cfe02")
         self.assertEqual(expand_config_files(mounted_files(deployment), self.docs), PRODUCTION_FILES)
 
     def test_public_ca_bundles_are_pinned_certificates_only(self):

@@ -4,9 +4,10 @@
 # Launch MUST remain disabled: its dispatch lock is process-local (dev-env
 # web/portal/session/launch.go); qualify cross-replica launch before enabling it.
 #
-# The binary takes no flags and reads everything from /etc/dev-env-portal
+# The Deployment uses the default entry point, which reads /etc/dev-env-portal
 # (dev-env web/portal/session/production.go, LoadProduction, after dev-env#560):
 #   config/<key>        ConfigMap dev-env-v2-portal-config, one file per key
+#   config/approval-app.json  Home app and optional enrollment settings
 #   config/claims.json  Claims page, exactly {"enabled":true,"project":"dev-env"}
 #   config/question-audit  the single project name dev-env (not JSON)
 #   secrets/OIDC_*      Secret dev-env-v2-portal-oidc (dev-env-secrets owns its ExternalSecret)
@@ -76,13 +77,15 @@ spec:
           type: RuntimeDefault
       containers:
         - name: portal
-          # Current pin: dev-env main 46a2dd55 (dev-env#1462, OP219); publish run 52812591815 signed and verified this exact digest.
+          # Current pin: dev-env main ba4a1d86 (dev-env#1466, OP219); publish run 52855554480 signed and verified this exact digest.
+          # The home approval app uses config/approval-app.json in the existing portal. The separate approval-private and approval-public commands are off here.
+          # Rollback target: sha-46a2dd5@sha256:53ec3b02e01d1b3cd4c7b36fe30f976487121acfc40658e0c925e87beff4ba76.
+          # Was dev-env main 46a2dd55 (dev-env#1462, OP219); publish run 52812591815 signed and verified that digest.
           # Approve on the page of one request saves the answer in one tap, for access requests too (Tom, 2026-12-30). A finished page says so first and, seen again after 5 seconds, opens the list of open requests.
           # Rollback target: sha-7fcb975@sha256:6b4b6a2f5c5cb9694535e07305862104197ad828ca63392db7491a49fe2fe6bb.
           # Was dev-env main 7fcb975f (dev-env#1396 and dev-env#1459, OP219); publish run 52789479245 signed and verified that digest.
           # An Ask push opens one request with Approve and Deny at the bottom, not the full board. The old ?ask= link of every push forwards to it, so the keeper stays as it is.
           # After an answer on the board, the page of that one request shows the receipt.
-          # The image also holds the phone approval app (dev-env#1438, #1447, #1454). It starts only with the approval-private or approval-public argument, and this Deployment sets none.
           # Its rollback target was sha-2a6dd17@sha256:7a24f64f149a82bfe2df376ddb8839f099e71c6f3a32701609c80f23d331da05.
           # Was dev-env main 2a6dd173 (dev-env#1388, OP1547, and dev-env#1394, OP219); publish run 52623228012 signed and verified that digest.
           # The page of one open session gains a "Resources" part: requested, configured and actual CPU and memory, the /tmp cap and free HOME.
@@ -98,7 +101,7 @@ spec:
           # Since ce5a6eb the portal binary also gains the shared session-status types the 2.116.1 operator already serves and dependency bumps; web/portal itself changed only in tests.
           # Its rollback target was sha-ce5a6eb@sha256:2e8362e96a52fa41121e80a9fac0126fdf2d958cc7ae1ae4d77a8f543b99e367.
           # Was source dev-env#1266 ce5a6eb9 (OP945), which returns users to the selected Ask after sign-in; publish run 45639703227.
-          image: ghcr.io/thaynes43/dev-env-portal:sha-46a2dd5@sha256:53ec3b02e01d1b3cd4c7b36fe30f976487121acfc40658e0c925e87beff4ba76
+          image: ghcr.io/thaynes43/dev-env-portal:sha-ba4a1d8@sha256:06b4909a20a50164de5da8951ff0cf699356c4a59620207f2191252fd31cfe02
           imagePullPolicy: IfNotPresent
           ports:
             - name: https
