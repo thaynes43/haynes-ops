@@ -8,10 +8,8 @@
 # `talos-level`, `talos-service`, `talos-time` — plus our `extraTags`
 # (`hostname`, `cluster`). We relabel and push to the in-cluster Loki.
 #
-# Kernel/kmsg logs (port 6050) are NOT captured yet: that needs the
-# `talos.logging.kernel=` *kernel arg*, which under UKI means an Omni
-# per-machine kernelArgs image rebuild + reboot. See
-# .agents/reference/talos-log-shipping.md for that follow-up.
+# Kernel logs arrive on the same port as the service `kernel`, the boot command line
+# included.
 data_dir: /vector-data-dir
 
 api:
@@ -50,6 +48,10 @@ transforms:
         if err == null { .timestamp = parsed }
         del(."talos-time")
       }
+      # A node's kernel prints its command line at boot, and that holds the Omni join token.
+      # Mask it in every field before anything is stored (OP1557).
+      # Test: scripts/tests/vector-mask/test.yaml
+      . = redact(., filters: [r'(?i)jointoken(=|%3D)[^\s&"\x27]+'])
 
   # SELinux on the nodes only reports (permissive): each time a program opens a path without
   # a label, the kernel writes about six audit lines, and nothing is blocked. On 2026-12-29
