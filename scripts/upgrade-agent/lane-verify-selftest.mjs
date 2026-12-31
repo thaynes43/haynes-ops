@@ -58,6 +58,7 @@ const V = await import(join(RES, 'night-verify.mjs'));
 const M = await import(join(RES, 'night-merge.mjs'));
 const N = await import(join(RES, 'run-night.mjs'));
 const S = await import(join(RES, 'night-summary.mjs'));
+const R = await import(join(RES, 'night-release.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261113.json'), 'utf8'));
 const fz = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261230.json'), 'utf8'));
@@ -970,6 +971,44 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const w5 = base(); w5.runs = {};
   const r5 = await run2(w5, [src]);
   ok(r5.rec(9101).verdict === 'not-yet' && /the run of .* could not be read/.test(factOf(r5.rec(9101), 'pin').detail), 'N1: the build unreadable keeps it awaiting (never failed), saying so', r5.rec(9101).why);
+
+  // OP1604: a held merge of our own image is released by the facts of the image that main pins; the
+  // versions inside it (python here) are the word of the file
+  const AT = d => `${img.image}:0.2.0@sha256:${d}`, DEV = 'audio-authoring-tool', LATER = '2026-11-13T06:00:00Z';
+  const free = async (w, views_ = [src, pin], { app_check = 'none', rules: other } = {}) => { for (const x of w.pods.dev.pods.items) x.status.conditions[0].lastTransitionTime ??= iso(T1 - 1200e3);
+    return (await tick(w, { prs: views_.map(v => v.number), onlyPrs: [], views: views_, deps: { release: ctx => R.releaseFacts({ entry: { merge_commit: S, runs: [{ name: 'python', version: '3.14.1' }], app_check }, merged: src.mergedAt, digest: false, decision: { sha: w.source.status.artifact.revision.slice(10), at: iso(T1 - 3600e3) } }, other ? { ...ctx, rules: other(ctx.rules) } : ctx) } })).release; };
+  const UNSEEN = 'our own image: the versions inside it were not checked', fine = await free(pinned());
+  ok(fine?.ok && fine.notes.join('|') === `the app has no check of its own, so the lane did not check that it answers|${UNSEEN}` && /^pin: pass \(pinned by #9102 /.test(fine.checks[0]) && fine.checks.some(c => /^image: pass \(1 container\(s\) in dev\/audio-authoring run ghcr\.io\/thaynes43\/audio-authoring d4d4d4d/.test(c)) && ['applied', 'helmreleases', 'rollout', 'pods', 'alerts', 'stable'].every(f => fine.checks.some(c => c.startsWith(`${f}: pass (`))),
+    'OP1604 own image: every fact of the pinned image passes, and what was not checked is said', JSON.stringify(fine));
+  const newerPin = await free(w6n, [src, pin, pin2]);
+  ok(newerPin?.ok && newerPin.checks.some(c => /^image: pass \(.*was replaced by a newer build/.test(c)), 'OP1604 own image: a later pin of a newer build is as good', JSON.stringify(newerPin));
+  // the facts follow one pin: a second own image of the merge, and a build that is not known as good, are said
+  const twoImages = pinned(); twoImages.extraCommits[0].files.push('scripts/blender-authoring/Dockerfile');
+  const blender = rules.own_images.find(x => x.id === 'blender-authoring');
+  twoImages.oldCommits.push({ sha: 'ba'.repeat(20), at: '2026-10-01T05:00:00Z', subject: 'feat: the other app', pr: 8002, files: [...blender.pins], patches: Object.fromEntries(blender.pins.map(f => [f, `@@ -0,0 +1,3 @@\n+image:\n+  repository: ${blender.image}\n+  tag: 0.1.1@sha256:${'1'.repeat(64)}`])) });
+  const TWO = 'it changed more than one of our own images (audio-authoring, blender-authoring): only the first pin found was checked', LATE = 'its own build is not known to have succeeded, so the pin can carry an older one', two = await free(twoImages);
+  ok(two?.ok && two.notes.includes(TWO) && two.notes.includes(UNSEEN) && !fine.notes.some(x => x === TWO || x === LATE), 'OP1604 own image: a merge that changed two of them says that one pin was checked, and only then', JSON.stringify(two));
+  for (const [name, edit] of [['failed', w => { w.runs[S][0].conclusion = 'failure'; }], ['is still running', w => { w.runs[S][0].status = 'in_progress'; }], ['cannot be read', w => { w.runs = {}; }]]) {
+    const w = pinned(); edit(w); const r = await free(w);
+    ok(r?.ok ? r.notes.includes(LATE) : /^pin: /.test(r?.why), `OP1604 own image: a pin although the build of the merge ${name}: said, or no release`, JSON.stringify(r));
+  }
+  // a CronJob of it: names the same build as the pods, and its newest Job since the merge ran that build
+  const job = (d, made = LATER, cond = 'Complete') => ({ metadata: { name: `${DEV}-1`, namespace: 'dev', creationTimestamp: made, ownerReferences: [{ kind: 'CronJob', name: DEV }] }, spec: { template: { spec: { containers: [{ name: 'tool', image: AT(d) }] } } }, status: { completionTime: made, conditions: [{ type: cond, status: 'True' }] } });
+  const cron = (named, jobs, edit = () => {}, w = pinned()) => { w.pods.dev.cronjobs = { items: [{ metadata: { name: DEV, namespace: 'dev' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: AT(named) }] } } } } }, status: {} }] }; w.pods.dev.jobs = { items: jobs };
+    hrOf(w, 'dev/audio-authoring').status.inventory.entries.push({ id: `dev_${DEV}_batch_CronJob`, v: 'v1' }); edit(w); return w; };
+  const only = w => { hrOf(w, 'dev/audio-authoring').status.inventory.entries = [{ id: `dev_${DEV}_batch_CronJob`, v: 'v1' }]; };
+  const beside = await free(cron(D, [job(D)])), lone = await free(cron(D, [job(D)], only)), foreign = await free(cron(D, [], w => { w.pods.dev.cronjobs.items[0].spec.jobTemplate.spec.template.spec.containers[0].image = 'ghcr.io/thaynes43/blender-authoring:0.1.1'; }));
+  ok([beside, lone].every(r => r?.ok && r.checks.some(c => /^exercised: pass \(/.test(c))) && foreign?.ok && !foreign.checks.some(c => /^exercised/.test(c)), 'OP1604 own image: with a CronJob that ran the new build, beside its Deployment or alone; one of another image is not asked', JSON.stringify([beside, lone, foreign]));
+  const failLog = pinned(); failLog.fail = { log: true }; const failPin = pinned(); failPin.fail = { commit: P };
+  const young = pinned(); for (const x of young.pods.dev.pods.items) x.status.conditions[0].lastTransitionTime = iso(T1 - 60e3);
+  const redHr = pinned(); Object.assign(hrOf(redHr, 'dev/audio-authoring').status.conditions[0], { status: 'False', reason: 'UpgradeFailed', lastTransitionTime: '2026-10-01T00:00:00Z' });
+  for (const [name, r, re] of [['main does not pin the new build yet', await free(base(), [src]), /^pin: waiting \(awaiting the digest pin of audio-authoring: the build finished at /], ['the history of the pin cannot be read', await free(failLog), /^pin: unreadable /], ['what the pin changed cannot be read', await free(failPin), /^pin: unreadable \(the files of b2b2b2b2, the pin\)$/],
+    ['the old build runs', await free(w6f), /^image: fail /], ['its pod is Ready for a minute only', await free(young), /^stable: waiting /], ['its HelmRelease failed', await free(redHr), /^helmreleases: /], ['the file does not say that it has no check of its own', await free(pinned(), [src, pin], { app_check: null }), /^app-check: the app has no check of its own, and the file /],
+    ['the rules know no pin for it', await free(pinned(), [src, pin], { rules: r => ({ ...r, own_images: r.own_images.map(o => ({ ...o, pin_automerge: false })) }) }), /^applied: unreadable /],
+    ['its CronJob has not run since the merge', await free(cron(D, [])), /^exercised: waiting /], ['its CronJob ran the old build only', await free(cron(D, [job('a'.repeat(64))])), /^exercised: waiting /], ['its CronJob ran only before the merge', await free(cron(D, [job(D, '2026-11-13T04:00:00Z')])), /^exercised: waiting /], ['its CronJob failed', await free(cron(D, [job(D, LATER, 'Failed')])), /^exercised: unreadable /],
+    ['its CronJob is suspended', await free(cron(D, [job(D)], w => { w.pods.dev.cronjobs.items[0].spec.suspend = true; })), /^exercised: unreadable \(.*is suspended: no run comes until someone resumes it/], ['its CronJob names another build than its pods run', await free(cron('1'.repeat(64), [job('1'.repeat(64))])), /^image: waiting \(CronJob dev\/audio-authoring-tool names .*, not what its pods run\)$/],
+    ['it is a CronJob alone and names the old build', await free(cron('1'.repeat(64), [job('1'.repeat(64))], only)), /^image: fail /]])
+    ok(r?.ok === false && re.test(r.why), `OP1604 own image: no release while ${name}`, JSON.stringify(r));
 }
 
 // ── 7. practice never reaches the history ─────────────────────────────────────────────
@@ -1570,7 +1609,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     if (told ? !refused : refused && !later_) silent.push(`${state}/${rollback?.recovery ?? !!rollback}/${kind}`);
   }
   ok(!silent.length, '1600 d: for every state, what holds the lane is told to a person or settled by a later tick', silent.join(', '));
-  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
+  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\)\.map\(x => \(\{ \.\.\.x, release: R\?\.releaseState\(rel, x\) \}\)\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
 }
 
 // ── 14. story 1605: something shared broke, and an unrelated app was just updated ──────────
@@ -1579,7 +1618,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 // 2026-11-09 it has its own real samples, on 2026-12-25 it plays `as`, an app that really failed.
 {
   const outages = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/gatus-outages.json'), 'utf8')).outages;
-  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {}, minute = i => i * 15 }) => {
+  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {}, minute = i => i * 15, keep = m => m }) => {
     const { first, failed } = outages[day], t0 = Date.parse(first), start = Date.parse(`${day}T${at}Z`), shift = T1 - start, hhmm = t => iso(t).slice(11, 16);
     const asId = fg.definitions.find(d => as && d.names.includes(as.split('_')[1]))?.ks, out = { path: [], events: [], lines: [] };
     let prev = null, doc = null;
@@ -1596,7 +1635,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
       };
       edit(w, when, now);
       const r = await tick(w, { prs: [pr], own, now, prev, doc, cfg: { write_history_events: true, ...cfg } });
-      prev = r.memory; doc = r.doc; out.items = JSON.parse(r.memory).items; out.now = now; out.rec = r.rec(pr); out.table = r.table; out.events.push(...r.events.map(e => e.type)); out.lines.push(V.verifyLine(r.summary));
+      prev = keep(r.memory, i); doc = r.doc; out.items = JSON.parse(r.memory).items; out.now = now; out.rec = r.rec(pr); out.table = r.table; out.events.push(...r.events.map(e => e.type)); out.lines.push(V.verifyLine(r.summary));
       out.path.push(`${when} ${out.rec.verdict}`);
       (out.recs ||= {})[when] = out.rec;
       if (out.rec.final) break;
@@ -1735,6 +1774,13 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(breaks.path.at(-1) === '13:00 not-yet' && morning(breaks) === 'CHECKING: | - #4869 seerr: held: 4 other apps were down too', '1605: the morning message names an update that is held at the end of the night', morning(breaks));
   const asked1 = await night({ ...late, pr: 4873, gatus: allFrom('12:20') });
   ok(/^NEED YOU: \| - #4873 traefik: held: \d\d other apps were down too; open 1 night$/.test(morning(asked1)), '1605: the morning message says why it asks about a shared part', morning(asked1));
+
+  // the review of 12393e66a (OP1604): a practice item given up while it is held names what failed; a record without its pods' rows does not stop the tick
+  const heldUp = await night({ ...late, n: 4, own: false, check: from('12:20'), gatus: (key, when) => (four4.includes(key.split('_')[1]) && when >= '12:20' ? false : null), cfg: { needs_person_after_nights: 1, needs_person_min_ticks: 3 } });
+  ok(heldUp.rec.gave_up && heldUp.table.includes(': GIVEN UP, NEEDS A PERSON: not-ready; NOT-YET at ') && morning(heldUp) === 'NEED YOU: | - #4869 seerr: not ready; held: 4 other apps were down too; open 1 night; checks abandoned', '1631 c: an item given up while it is held: the table and the message name what failed', `${said(heldUp)}\n${morning(heldUp)}`);
+  const bald = (m, i) => { const x = JSON.parse(m); if (!i) for (const r of Object.values(x.items)) r.baseline = { at: r.baseline.at }; return JSON.stringify(x); };
+  const rowless = await night({ ...crash25, own: false, keep: bald }).catch(e => ({ path: [String(e)], rec: {} }));
+  ok(rowless.recs?.['14:32']?.facts.some(f => f.held === 'crash-loop') && rowless.rec.verdict === 'verified', '1631 a: a held failure and a record without the rows of its pods: the tick goes on, and they are recorded again', said(rowless));
 
   // f. Prometheus or Gatus down: nobody can tell
   for (const [what, o] of [['Prometheus gives no answer', { edit: (w, when) => { CRASH('12:20', '23:59')(w, when); if (when >= '12:20') w.gatusUnreadable = true; } }], ['Gatus had no samples for ten minutes', { edit: CRASH('12:20', '23:59'), gatus: (k, when) => (when >= '12:20' && when < '12:30' ? 'none' : null) }]]) {
@@ -1961,8 +2007,165 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(Buffer.byteLength(cf.text) <= 9000 && kept80.includes('open') && kept80.includes('n79') && !kept80.includes('n00') && cf.counts.trimmed > 0 && !cf.counts.trimmed_open && crammed.items.n79.compacted && crammed.items.n79.unchecked && crammed.items.open.compacted && crammed.items.open.blind === 3 && crammed.items.open.pin.build.state === 'failure',
     '1631 e: when even the named ones do not fit, the oldest of them goes, never an open one; that one keeps what is known of its pin', `${Buffer.byteLength(cf.text)} ${kept80} ${JSON.stringify(cf.counts)}`);
 
+  // the review of 12393e66a (OP1604)
+  // a. the list of finished items is cut first; one whose record is still there is not judged again
+  const cut = { ...JSON.parse(quiet.r.memory), since: '2026-11-01T00:00:00.000Z', done: {} };
+  for (const [name, m, n] of [['the list of finished items was cut', cut, 0], ['neither the list nor the record is left', { ...cut, items: {} }, 1]]) {
+    const next = await tick(fly(noOwner), { ...F, onlyPrs: null, cfg: { ...C3, practice: true }, now: D1 + DAY + Q, prev: JSON.stringify(m), doc: quiet.r.doc });
+    ok(next.summary.candidates === n && next.summary.evaluated.length === n && (n || next.rec(5339).verdict_at === quiet.rec.verdict_at && next.rec(5339).item in JSON.parse(next.memory).done), `1631 a: ${name}: ${n} to judge`, JSON.stringify([next.summary.candidates, next.summary.evaluated, next.summary.why_not]));
+  }
+  // ... but the lane's own merge is, until the history has its verdict: the write may have failed
+  const ownAll = { ...F, own: true, onlyPrs: null, cfg: { write_history_events: true } }, own1 = await tick(fly(), ownAll), own2 = await tick(fly(), { ...ownAll, now: D1 + Q, prev: own1.memory, doc: own1.doc }), own3 = await tick(fly(), { ...ownAll, now: D1 + 2 * Q, prev: own2.memory, doc: own1.doc });
+  ok(own2.rec(5339).final && [own2, own3].every(r => r.summary.evaluated.join() === '5339' && r.events.map(e => e.type).join() === 'verified'), '1631 a: the lane\'s own merge is judged again while the history has no verdict of it', JSON.stringify([own2.summary.evaluated, own3.summary.evaluated, own3.events.map(e => e.type)]));
+  // b. a failed build counts until a later build is pinned: this one carried the change
+  const unseen = edit => hand({ head: at(12), edit: w => { w.runs[S0][0].conclusion = 'failure'; w.pods.dev.pods.items[0].spec.containers[0].image = 'x/y:1'; w.pods.dev.pods.items[0].status.containerStatuses[0].imageID = 'x/y:1'; edit?.(w); } });
+  const P = { ...O, prs: [9101, 9102], onlyPrs: [9101], views: [src, renovate] }, repaired = await giveUp(unseen(), P), lost = await giveUp([broken(), unseen(), unseen(w => { w.fail = { log: true }; })], P);
+  ok(repaired.rec.pin.state === 'merged' && repaired.rec.pin.build.state === 'failure' && repaired.rec.unchecked && !repaired.rec.needs_person && !repaired.rec.known && /, 1 could not be checked/.test(repaired.said) && !/build failed/.test(repaired.said), '1631 b: a failed build, a later one is pinned and healthy, and no container shows the image: nobody is asked', `${repaired.rec.why}\n${repaired.said}`);
+  ok(lost.rec.gave_up && lost.rec.needs_person && lost.rec.known === 'build failed', '1631 b: ... but it counts again when the pin cannot be read any more', lost.rec.why);
+  // c. what is known to have failed is in the words of an item given up, also when the last reads do not say it
+  for (const [name, x] of [['on the last read', trouble.find(t => t[0] === 'a failed build')[1]], ['before the last reads', await giveUp([broken(), broken(), dark({ runs: {} })], O)]]) ok(/: GIVEN UP, NEEDS A PERSON: build failed; (NOT-YET|CANNOT-TELL) at /.test(x.r.table) && x.said.includes('NEED YOU:\n- #9101 python: build failed; open 2 nights; checks abandoned'), `1631 c: a build that failed, seen ${name}: the table and the message name it`, `${x.rec.why}\n${x.said}`);
+  ok(trouble.filter(([n]) => n !== 'a failed build').every(([, x]) => !x.rec.known && !/build failed/.test(x.said)), '1631 c: no failure is named where none is known');
+  // d. a shortened record still says which merge it is of, and whether that is a revert
+  const short2 = { items: Object.fromEntries([filled('r', { recovery: true, merge_commit: S0, known: 'build failed', final: false }, 9000)]), done: {} }; V.fitMemory(short2, { max_items_kept: 9, max_state_bytes: 9000 }, () => true, () => '');
+  ok(short2.items.r.compacted && short2.items.r.recovery === true && short2.items.r.merge_commit === S0 && short2.items.r.known === 'build failed', '1631 d: a shortened record keeps recovery, merge_commit and what failed', JSON.stringify(short2.items.r));
+
   const mine = await giveUp(fly(noOwner), { ...F, own: true });
   ok(!mine.rec.gave_up && !mine.rec.unchecked && mine.rec.needs_person && / 1 need you,/.test(mine.said), '1631 c: the lane\'s own merge always asks', mine.said);
+}
+
+// ── 16. the facts behind a release of the lane (OP1604, night-release.mjs releaseFacts) ──────
+// The same reads and facts as a verdict, but nothing is excused: not what was broken before the
+// merge, not a failure seen once, not an outage of other apps. seerr (#4869) is the held merge.
+{
+  const D0 = T1 - 3600e3, DECIDED = 'c5'.repeat(20), NAME = 'ghcr.io/seerr-team/seerr', PR = 4869, MERGE = sha(PR), src = views([PR])[0];
+  const seerr = w => podsIn(w, 'media', 'seerr-')[0];
+  // healthy, Ready for 20 minutes, and Flux has applied the commit with the decision
+  const good = (edit = () => {}, more) => { const w = later(world(), { sha: DECIDED, at: iso(D0), subject: 'chore: release', pr: 9100, files: [R.RELEASE_PATH] }, ...(more ? [more] : []));
+    for (const p of podsIn(w, 'media', 'seerr-')) for (const c of p.status.conditions) c.lastTransitionTime = iso(T1 - 1200e3);
+    edit(w); return w; };
+  const ask = async (w, o = {}, t = {}) => { const { decision, merged, digest, ...entry } = { merged: src.mergedAt, merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }], ...o };
+    return (await tick(w, { prs: [PR], onlyPrs: [], ...t, deps: { release: ctx => R.releaseFacts({ entry, merged, digest, decision: decision ?? { sha: DECIDED, at: iso(D0) } }, ctx) } })).release; };
+  const runs = version => w => { const p = seerr(w); p.spec.containers[0].image = `${NAME}:${version}`; for (const c of p.status.containerStatuses) c.image = `${NAME}:${version}`; };
+  const all = ['applied', 'helmreleases', 'rollout', 'pods', 'alerts', 'image', 'stable', 'app-check'];
+
+  const fine = await ask(good());
+  ok(fine?.ok && fine.why === null && fine.notes.length === 0 && fine.checks.map(c => c.split(':')[0]).join() === all.join() && fine.checks.every(c => /: pass \(/.test(c)), 'OP1604: a healthy app passes every fact', JSON.stringify(fine));
+  const back = await ask(good(runs('v3.5.1')), { runs: [{ name: NAME, version: 'v3.5.1' }] }), newer = await ask(good(runs('v3.6.0')), { runs: [{ name: NAME, version: 'v3.6.0' }] });
+  ok(back.ok && newer.ok, 'OP1604: also when it runs the old version again, or a later one, and the file says so', JSON.stringify([back.why, newer.why]));
+
+  const older = '2026-10-01T00:00:00Z', alert = o => w => w.alerts.data.alerts.push({ labels: { alertname: 'SeerrDown', severity: 'critical', namespace: 'media', pod: seerr(w).metadata.name, ...o }, state: 'firing', activeAt: '2026-11-05T00:00:00Z' });
+  const CRASH = { waiting: { reason: 'CrashLoopBackOff' } }, dep = w => w.controllers.deployments.items.find(o => o.metadata.name === 'seerr');
+  for (const [name, edit, re, o, t] of [
+    ['the file names a version it does not run', () => {}, /^image: (waiting|fail) /, { runs: [{ name: NAME, version: 'v3.5.1' }] }], ['it runs another one than the file says', runs('v3.5.1'), /^image: /],
+    ['Flux has not applied the decision yet', w => { for (const k of w.ks.items) k.status.lastAppliedRevision = `main@sha1:${MERGE}`; }, /^applied: waiting /], ['its Kustomization failed long before the merge', w => { const k = ksOf(w, 'media/seerr'); Object.assign(k.status.conditions.find(c => c.type === 'Ready'), { status: 'False', reason: 'BuildFailed', lastTransitionTime: older }); }, /^applied: /],
+    ['the Kustomizations cannot be read', w => { w.fail = { ks: true }; }, /^applied: unreadable /], ['the HelmReleases cannot be read', w => { w.fail = { hr: true }; }, /^applied: unreadable /], ['what the merge changed cannot be read', w => { w.fail = { commit: MERGE }; }, /^applied: unreadable \(the files of a588e236\)$/, { }, { views: [{ ...src, files: undefined }] }],
+    ['its HelmRelease failed', w => { Object.assign(hrOf(w, 'media/seerr').status.conditions.find(c => c.type === 'Ready'), { status: 'False', reason: 'UpgradeFailed', lastTransitionTime: older }); }, /^helmreleases: /], ['its rollout is not complete', w => { dep(w).status.updatedReplicas = 0; }, /^rollout: /], ['its controllers cannot be read', w => { w.fail = { deployments: true }; }, /^rollout: unreadable |^workloads: unreadable /],
+    ['other controllers cannot be read, so its workloads are not all known', w => { w.fail = { statefulsets: true }; }, /^workloads: unreadable \(.*statefulsets/],
+    ['a crash loop, first seen now', w => { const c = seerr(w).status.containerStatuses[0]; c.state = CRASH; c.restartCount = 9; c.ready = false; }, /^(rollout|pods): /], ['its pods cannot be read', w => { w.fail = { pods: true }; }, /: unreadable /],
+    ['a critical alert from long before the merge', alert(), /^alerts: fail .*SeerrDown/], ['the alerts cannot be read', w => { w.alertsUnreadable = true; }, /^alerts: unreadable /], ['its check is red', w => { w.gatusFailed = true; }, /^app-check: (waiting|unreadable) .*Gatus internal_seerr failed/], ['its check was red before the decision and is red now', w => { w.gatusFailed = true; w.gatusBeforeFailed = true; }, /^app-check: unreadable .*failed/],
+    ['its check cannot be read', w => { w.gatusUnreadable = true; }, /^app-check: unreadable /], ['its check has no fresh sample', w => { w.gatusAgeMs = 1300e3; }, /^app-check: unreadable /], ['its check has no series', w => { w.gatusNames = ['other']; }, /^app-check: unreadable /],
+    ['its pod is Ready for 599 seconds', w => { seerr(w).status.conditions[0].lastTransitionTime = iso(T1 - 599e3); }, /^stable: waiting \(its pods are Ready since 2026-11-13T12:50:01\.000Z, 600 s asked for\)$/], ['nobody knows since when its pod is Ready', w => { delete seerr(w).status.conditions[0].lastTransitionTime; }, /^stable: unreadable /]]) {
+    const r = await ask(good(edit), o, t);
+    ok(r?.ok === false && re.test(r.why), `OP1604: no release while ${name}`, JSON.stringify(r));
+  }
+  const nowhere = await ask(good(), { merge_commit: sha(4871), runs: [{ name: 'anthropics/claude-code-action', version: 'v1.0.275' }] });
+  ok(!nowhere.ok && /^applied: unreadable /.test(nowhere.why), 'OP1604: nor for an update that reaches nothing in the cluster', JSON.stringify(nowhere));
+  ok((await ask(good(w => { seerr(w).status.conditions[0].lastTransitionTime = iso(T1 - 600e3); }))).ok, 'OP1604: Ready for exactly 600 seconds is long enough');
+
+  const held = (fact, app_check) => ['pass', 'not-applicable', 'waiting', 'unreadable', 'fail', undefined].map(result => (R.blocks({ fact, result }, { app_check }) ? 1 : 0)).join('');
+  ok(['applied', 'image'].every(f => held(f, 'none') === '011111') && ['helmreleases', 'rollout', 'pods', 'alerts', 'stable'].every(f => held(f) === '001111') && held('app-check') === '011111' && held('app-check', 'none') === '001111', 'OP1604: only a pass counts for applied and image; not applicable is enough for the others, for the app check only when the file says so');
+
+  // an app without a check of its own: the file has to say so, and then the event says it too
+  const NONE = 'the app has no check of its own, so the lane did not check that it answers';
+  for (const [name, edit, cfg] of [['no endpoint at all', w => { for (const o of [ksOf(w, 'media/seerr'), hrOf(w, 'media/seerr')]) if (o.status?.inventory) o.status.inventory.entries = o.status.inventory.entries.filter(e => !/gatus-ep/.test(e.id)); }],
+    ['a check that is switched off', w => { w.gatusNames = ['other']; }, { gatus_endpoints: { 'media/seerr-gatus-ep': { names: ['seerr'], off: ['seerr'] } } }]]) {
+    const r = await ask(good(edit), {}, { cfg }), said = await ask(good(edit), { app_check: 'none' }, { cfg });
+    ok(!r.ok && /^app-check: the app has no check of its own, and the file does not say "app_check": "none" \(/.test(r.why), `OP1604: ${name}: no release unless the file says it`, JSON.stringify(r));
+    ok(said.ok && said.notes.join() === NONE && said.checks.some(c => /^app-check: not-applicable \(/.test(c)), `OP1604: ${name}: with it the release says what was not checked`, JSON.stringify(said));
+  }
+  for (const [name, edit] of [['red', w => { w.gatusFailed = true; }], ['unreadable', w => { w.gatusUnreadable = true; }]]) ok(!(await ask(good(edit), { app_check: 'none' })).ok, `OP1604: "app_check": "none" does not excuse a check that is ${name}`);
+  const mixed = await ask(good(), {}, { cfg: { gatus_endpoints: { 'media/seerr-gatus-ep': { names: ['seerr', 'quiet'], off: ['quiet'] } } } });
+  ok(mixed.ok && mixed.notes.join() === 'not checked: switched off in git (quiet)', 'OP1604: one check passed and another is switched off: released, and the second is named', JSON.stringify(mixed));
+  ok((await ask(good(), { app_check: 'none' })).notes.length === 0, 'OP1604: nor does it say so when the check was read and passed');
+
+  // a chart update is proved by its HelmRelease; that none of its pods runs is said
+  const chart = zero => good(w => { const own = podsIn(w, 'network', 'traefik-'); for (const p of own) for (const c of p.status.conditions) c.lastTransitionTime = iso(T1 - 1200e3);
+    if (!zero) return; w.pods.network.pods.items = w.pods.network.pods.items.filter(p => !own.includes(p));
+    for (const c of w.controllers.deployments.items.filter(c => c.metadata.name.startsWith('traefik-'))) { c.spec.replicas = 0; for (const k of ['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas']) c.status[k] = 0; } });
+  const CHART = { merge_commit: sha(4873), runs: [{ name: 'ghcr.io/traefik/helm/traefik', version: 'v42.4.0' }], app_check: 'none' }, up = await ask(chart(false), CHART), idle = await ask(chart(true), CHART);
+  ok(up.ok && idle.ok && up.notes.join() === NONE && idle.notes.join() === `${NONE},no pod of it runs (zero replicas)`, 'OP1604: a chart update, and one of an app that is scaled to zero', JSON.stringify([up, idle]));
+  // ... whose CronJobs name no version of the chart: their runs are not read, and the event and the log say so
+  const timed = w => { hrOf(w, 'network/traefik-external').status.inventory.entries.push({ id: 'network_traefik-tool_batch_CronJob', v: 'v1' }); w.pods.network.cronjobs = { items: [{ metadata: { name: 'traefik-tool', namespace: 'network' }, spec: { suspend: true, schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: 'docker.io/library/busybox:1' }] } } } } }, status: {} }] }; return w; };
+  const UNREAD = 'a chart update: the runs of its CronJobs were not read', withCron = await ask(timed(chart(false)), CHART), other = await ask(good(w => { hrOf(w, 'media/seerr').status.inventory.entries.push({ id: 'media_seerr-side_batch_CronJob', v: 'v1' }); }));
+  ok(withCron.ok && withCron.notes.join('|') === `${NONE}|${UNREAD}` && !withCron.checks.some(c => /^exercised/.test(c)) && !up.notes.includes(UNREAD) && other.ok && other.notes.length === 0, 'OP1604: a chart update of an app with a CronJob says that no run of it was read, and only then', JSON.stringify([withCron, other]));
+  // ... not when the update names the image of the CronJob too: then its runs are read
+  const mixed2 = await ask((w => { const cj = w.pods.network.cronjobs.items[0]; cj.spec.suspend = false; w.pods.network.jobs = { items: [{ metadata: { name: 'traefik-tool-1', namespace: 'network', creationTimestamp: '2026-11-13T12:00:00Z', ownerReferences: [{ kind: 'CronJob', name: 'traefik-tool' }] }, spec: cj.spec.jobTemplate.spec, status: { conditions: [{ type: 'Complete', status: 'True' }] } }] }; return w; })(timed(chart(false))), { ...CHART, runs: [...CHART.runs, { name: 'docker.io/library/busybox', version: '1' }] });
+  ok(mixed2.ok && mixed2.notes.join('|') === NONE && mixed2.checks.some(c => /^exercised: pass /.test(c)), 'OP1604: ... not when the update names the image of that CronJob too', JSON.stringify(mixed2));
+  // a merge that changes an app and the source of one of our own images: the app is what it changed in the cluster
+  const wide2 = await ask(good(() => {}, { sha: 'b7'.repeat(20), at: '2026-11-13T12:30:00Z', subject: 'chore: two', pr: 9107, files: ['kubernetes/main/apps/media/seerr/app/helmrelease.yaml', 'scripts/audio-authoring/Dockerfile'] }), { merge_commit: 'b7'.repeat(20) });
+  ok(wide2.ok && wide2.notes.join('|') === 'it changed the source of our own images (audio-authoring): not checked' && !wide2.checks.some(c => /^pin/.test(c)), 'OP1604: a merge that changes an app and one of our own images is judged by the app, and says so', JSON.stringify(wide2));
+  const plan = { item: `renovate-pr:${'1'.repeat(24)}`, pr: 4873, status: 'check', entry: { item: `renovate-pr:${'1'.repeat(24)}`, pr: 4873, reason: 'healthy', evidence: 'https://example.com/note', ...CHART }, decision: { sha: DECIDED, at: iso(D0), by: { kind: 'hand', login: 'haynes-dev-bot[bot]' }, pr: 9100 }, attempt: 1, drill: false, back: false, digest: false };
+  const told = R.decideRelease(plan, withCron, { repo: REPO, at: iso(T1), mode: 'dryrun', write: true }), { event: ofChart, ...rest } = told;
+  ok(ofChart.reason === `released through #9100: healthy; ${NONE}; ${UNREAD}` && R.releaseLines({ ...rest, status: 'written' })[0].includes(`; ${UNREAD}; `), 'OP1604: ... in the reason of the event and in the log line', JSON.stringify([ofChart.reason, R.releaseLines({ ...rest, status: 'written' })]));
+
+  // other apps are down: something shared may be broken, and one app's green says little
+  const many = more => good(w => { w.ks.items.push(...checked(checkedIds.filter(id => !ksOf(w, id)))); w.gatusAt = (to, s) => minutes(to, s, 0, more); });
+  const calm = await ask(many(() => '1')), storm = await ask(many((key, name, t) => (['comfyui', 'studio', 'outline', 'grafana'].includes(name) && t > T1 - 600e3 ? '0' : '1')));
+  ok(calm.ok && !storm.ok && /^outside: waiting \(4 other apps failed together at .*: something shared may be down\)$/.test(storm.why), 'OP1604: no release while other apps fail together', JSON.stringify([calm.why, storm.why]));
+  const hole = await ask(many((key, name, t) => (t > T1 - 1500e3 && t < T1 - 900e3 ? null : '1')));
+  ok(!hole.ok && /^outside: unreadable \(no Gatus sample between /.test(hole.why), 'OP1604: nor while that cannot be read', JSON.stringify(hole.why));
+
+  // a CronJob of the same image: it names the version, and the newest Job of that version since the held
+  // merge (03:11:56Z) succeeded. None yet, one that failed, a suspended one: nobody knows if it works
+  const ran = (made, cond, version = 'v3.5.2') => ({ metadata: { name: `seerr-tool-${made.slice(8, 13)}`, namespace: 'media', creationTimestamp: made, ownerReferences: [{ kind: 'CronJob', name: 'seerr-tool' }] }, spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } },
+    status: { ...(cond === 'Complete' && { completionTime: iso(Date.parse(made) + 14e3) }), conditions: cond ? [{ type: cond, status: 'True', ...(cond === 'Failed' && { reason: 'BackoffLimitExceeded' }) }] : [] } });
+  const tool = (version, jobs = [], edit = () => {}) => good(w => { w.pods.media.cronjobs = { items: [{ metadata: { name: 'seerr-tool', namespace: 'media' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } } } }, status: { lastSuccessfulTime: jobs.map(x => x.status.completionTime).filter(Boolean).sort().at(-1) } }] };
+    w.pods.media.jobs = { items: jobs }; hrOf(w, 'media/seerr').status.inventory.entries.push({ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }); edit(w); });
+  const OLD = '2026-11-13T03:00:00Z', A = '2026-11-13T05:00:00Z', B = '2026-11-13T06:00:00Z', C = '2026-11-13T07:00:00Z', done = ran(A, 'Complete');
+  const cron = await ask(tool('v3.4.0', [done])), cronOk = await ask(tool('v3.5.2', [done]));
+  ok(!cron.ok && /^image: waiting \(CronJob media\/seerr-tool names .*v3\.4\.0, not v3\.5\.2\)$/.test(cron.why) && cronOk.ok && cronOk.checks.some(c => /^exercised: pass \(a CronJob counts by its newest Job since the held merge: CronJob media\/seerr-tool: Job seerr-tool-13T05 /.test(c)), 'OP1604: nor while a CronJob of it names another version', JSON.stringify([cron.why, cronOk.why]));
+  // the same for an app that is a CronJob and nothing else; app_check "none" excuses none of it
+  const alone = w => { hrOf(w, 'media/seerr').status.inventory.entries = [{ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }]; const k = ksOf(w, 'media/seerr'); k.status.inventory.entries = k.status.inventory.entries.filter(e => !/gatus-ep/.test(e.id)); };
+  const NEVER = 'no Job from the new template since the merge';
+  for (const [name, jobs, re, edit = () => {}] of [['has not run since the merge', [], new RegExp(`waiting \\(.*${NEVER}`)], ['ran only before the merge', [ran(OLD, 'Complete')], new RegExp(`waiting \\(.*${NEVER}`)], ['ran since the merge with another version only', [ran(A, 'Complete', 'v3.5.1')], new RegExp(`waiting \\(.*${NEVER}`)], ['is running for the first time', [ran(A)], /waiting \(.*seerr-tool-13T05 from the new template is running/],
+    ['failed three times', [ran(A, 'Failed'), ran(B, 'Failed'), ran(C, 'Failed')], /unreadable \(.*seerr-tool-13T07 from the new template failed/], ['failed, and worked until the merge', [ran(OLD, 'Complete', 'v3.5.1'), ran(A, 'Failed')], /fail \(.*seerr-tool-13T05 from the new template failed/], ['failed the last time', [done, ran(B, 'Failed')], /unreadable \(.*seerr-tool-13T06 from the new template failed/],
+    ['is suspended, also after a success', [done], /unreadable \(.*is suspended/, w => { w.pods.media.cronjobs.items[0].spec.suspend = true; }], ['has Jobs that cannot be read', [done], /unreadable \(.*Jobs in media/, w => { w.fail = { jobs: true }; }]]) {
+    const beside = await ask(tool('v3.5.2', jobs, edit)), only = await ask(tool('v3.5.2', jobs, w => { alone(w); edit(w); }), { app_check: 'none' });
+    ok([beside, only].every(r => r?.ok === false && r.why.startsWith('exercised: ') && re.test(r.why)), `OP1604: no release while its CronJob ${name}, beside a healthy Deployment or alone`, JSON.stringify([beside, only]));
+  }
+  const again = [ran(A, 'Failed'), ran(B, 'Complete')], [healed, lone] = [await ask(tool('v3.5.2', again)), await ask(tool('v3.5.2', again, alone), { app_check: 'none' })];
+  ok(healed.ok && lone.ok && lone.notes[0] === NONE, 'OP1604: a later Job that succeeded is enough', JSON.stringify([healed.why, lone]));
+  // taken back: a Job of the old version from before the held merge proves nothing about now
+  const OLDV = { runs: [{ name: NAME, version: 'v3.5.1' }] }, returned = jobs => ask(tool('v3.5.1', [ran(OLD, 'Complete', 'v3.5.1'), ran(A, 'Failed'), ...jobs], runs('v3.5.1')), OLDV);
+  const [stale, works, broken] = [await returned([]), await returned([ran(B, 'Complete', 'v3.5.1')]), await returned([ran(B, 'Failed', 'v3.5.1')])];
+  ok(!stale.ok && new RegExp(`^exercised: waiting \\(.*${NEVER}`).test(stale.why) && works.ok && !broken.ok && /^exercised: unreadable \(.*13T06 from the new template failed/.test(broken.why), 'OP1604: after a revert the old version must have run again since the held merge, and a failure of it holds the release', JSON.stringify([stale.why, works.why, broken.why]));
+  ok(/^exercised: waiting /.test((await ask(tool('v3.5.2', [done]), { merged: undefined })).why), 'OP1604: without the time of the held merge no Job counts');
+
+  // one version written in two ways (#4872, #5002): the places that say v3.5.0 run v3.5, and none of -ls1 does
+  const spelt = (a, b, c = b) => tool(b, [ran(A, 'Complete', b)], w => { runs(a)(w); const p = seerr(w); p.spec.containers.push({ name: 'second', image: `${NAME}:${c}` }); p.status.containerStatuses.push({ ...p.status.containerStatuses[0], name: 'second', image: `${NAME}:${c}` }); });
+  const asked2 = version => ({ runs: [{ name: NAME, version }] }), both = [await ask(spelt('v3.5', 'v3.5.0'), asked2('v3.5')), await ask(spelt('v3.5', 'v3.5.0'), asked2('v3.5.0')), await ask(spelt('v3.5.0', 'v3.5'), asked2('3.5'))];
+  const not = [await ask(spelt('v3.5', 'v3.5.0-ls1'), asked2('v3.5')), await ask(spelt('v3.5', 'v3.5.0', 'v3.5.0-ls1'), asked2('v3.5')), await ask(spelt('v3.5', 'v3.5.0', 'v3'), asked2('v3.5'))];
+  ok(both.every(r => r.ok) && not.every(r => !r.ok && /^image: /.test(r.why)), 'OP1604: v3.5 and v3.5.0 are one version for the pods, the CronJobs and their Jobs, and no other spelling is', JSON.stringify([...both, ...not].map(r => r.why)));
+
+  // a digest: the tag beside it says nothing, for the pods and for the CronJob and its Jobs
+  const [D1, D2] = ['7'.repeat(64), '8'.repeat(64)], AT = d => `v3.5.2@sha256:${d}`, pinned = (jobs = [ran(A, 'Complete', AT(D1))], named = D1) => tool(AT(named), jobs, w => { runs(AT(D1))(w); for (const c of seerr(w).status.containerStatuses) c.imageID = `${NAME}@sha256:${D1}`; });
+  const digest = (version, w = pinned()) => ask(w, { digest: true, runs: [{ name: NAME, version }] });
+  const [byDigest, byTag, wrong, cronOff, jobOff] = [await digest(D1.slice(0, 7)), await digest('v3.5.2'), await digest(D2), await digest(D1, pinned(undefined, D2)), await digest(D1, pinned([ran(A, 'Complete', AT(D2))]))];
+  ok(byDigest.ok && [byTag, wrong, cronOff].every(r => !r.ok && /^image: /.test(r.why)) && /^image: unreadable /.test(byTag.why) && !jobOff.ok && /^exercised: waiting /.test(jobOff.why), 'OP1604: for an update of a digest only the digest counts', JSON.stringify([byDigest, byTag, wrong, cronOff, jobOff].map(r => r.why)));
+
+  // the verdicts of the same tick are the same with and without the question
+  const strip = r => JSON.stringify([r.memory, r.table, r.events, r.summary.evaluated, r.summary.deferred]), plain = await tick(good(), { prs: PRS }), asked = await tick(good(), { prs: PRS, deps: { release: async () => ({ ok: true, x: 1 }) } });
+  ok(strip(plain) === strip(asked) && !('release' in plain) && asked.release.x === 1, 'OP1604: the question changes no verdict of the tick');
+  const threw = await tick(good(), { prs: PRS, deps: { release: () => { throw new Error('boom'); } } });
+  ok(strip(threw) === strip(plain) && threw.release.ok === false && threw.release.why === 'the check failed: boom', 'OP1604: nor does an error in it', JSON.stringify(threw.release));
+  // the time budget: used before the Flux objects are read, by the verdicts before it, or between two of its own reads
+  const spent = async (onlyPrs, slow) => { let t = T1; const w = good(), f = fake(w), json = gjOf(w); let own = false;
+    const r = await V.verifyPhase({ rules: vrules({}), run: f.run, repo: REPO, now: T1, startedAt: T1, clock: () => t, onlyPrs, deps: { doc: V.docOf(views([PR]), { repo: REPO, rules, at: iso(T1), actor: null }), alertSubject: N.alertSubject,
+      getJson: async url => { if (slow(own)) t = T1 + 151e3; return json(url); }, release: ctx => { own = true; return R.releaseFacts({ entry: { merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }] }, decision: { sha: DECIDED, at: iso(D0) } }, ctx); } } });
+    return r.release; };
+  const [inTime, before, within] = [await spent([PR], () => false), await spent([PR], own => !own), await spent([], () => true)];
+  ok(inTime.ok && [before, within].every(r => r.ok === false && r.why === 'the time budget (150 s of the tick) was used') && (await ask(good(), {}, { startedAt: T1 - 151e3 })) === undefined, 'OP1604: no facts once the time budget is used', JSON.stringify([inTime.why, before, within]));
+  ok((await ask(good(), {}, { cfg: { min_stable_seconds: 1 } })) === undefined, 'OP1604: nor with a broken configuration of the verifier');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

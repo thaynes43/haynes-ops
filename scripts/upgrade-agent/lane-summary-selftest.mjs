@@ -410,7 +410,7 @@ section('4. reverts and fixed section order');
 section('4a. a failed merge that stays in place, and the pilot of the night (OP556)');
 {
   const items = { k: { name: 'ghcr.io/home-operations/kromgo', to: '1.0.1', pr: 5617 } };
-  const held = (state = 'escalated') => [{ item: 'k', pr: 5617, state }], RELEASE = '; lane held; resolve to done';
+  const held = (state = 'escalated') => [{ item: 'k', pr: 5617, state }], RELEASE = '; lane held; needs release file';
   const gaveUp = (cls, o = {}, when = '2026-11-13T06:00:00Z') => compose({ mode: 'live', doc: { events: [ev('escalated', when, 'k', 5617, { class: cls })], items }, held: held(), ...o }).morning.text;
   for (const [cls, words] of [['revert-time-box', ': the lane ran out of time'], ['cannot-tell-which-change', ': cause unclear'], ['revert-pr-closed', ': its revert PR was closed'], ['revert-write-denied', ': GitHub refused the revert'], ['new-class', '']]) {
     const t = gaveUp(cls);
@@ -420,6 +420,11 @@ section('4a. a failed merge that stays in place, and the pilot of the night (OP5
   ok(gaveUp('revert-time-box', {}, '2026-10-01T06:00:00Z') === gaveUp('revert-time-box'), 'OP1600: one given up long before the message\'s span is said every morning, for as long as it holds the lane');
   ok(lines(compose({ mode: 'live', doc: { events: [], items }, held: held() }).morning.text)[2] === `- #5617 kromgo: not settled${RELEASE}`, 'OP1600: and when its event has left the history');
   ok(gaveUp('replaced', { held: held('closed') }).includes('- #5617 kromgo: replaced by a later merge; closed, lane still held; see runbook'), 'OP1600: closed by a person, which does not release the lane', gaveUp('replaced', { held: held('closed') }));
+  // OP1604: what became of the reviewed file that releases it
+  const filed = (release, state) => lines(gaveUp('replaced', { held: [{ ...held(state)[0], release }] }))[2];
+  ok(filed('refused') === '- #5617 kromgo: replaced by a later merge; lane held; release refused' && filed('waits') === '- #5617 kromgo: replaced by a later merge; lane held; release waits' && filed(undefined) === `- #5617 kromgo: replaced by a later merge${RELEASE}`,
+    'OP1604: the file is missing, was refused, or waits for a fact', JSON.stringify([filed('refused'), filed('waits'), filed(undefined)]));
+  ok(filed('waits', 'merge_unknown').endsWith('merge unknown, lane still held; see runbook'), 'OP1604: a file releases no other state');
   const unread = compose({ mode: 'live', doc: { events: [], items }, held: held('merge_unknown') }).morning.text;
   ok(lines(unread)[0].includes(' 1 need you') && lines(unread)[2] === '- #5617 kromgo: not settled; merge unknown, lane still held; see runbook', 'OP1600: a merge whose outcome was never read is said too', unread);
   const twice = compose({ mode: 'live', held: held(), doc: { events: [ev('escalated', '2026-11-13T05:00:00Z', 'k', 5617, { class: 'replaced' }), ev('escalated', '2026-11-13T06:00:00Z', 'k', 5617, { class: 'revert-time-box' })], items } }).morning.text;
@@ -470,8 +475,8 @@ section('4b. an update that a later merge replaced (OP1600)');
   ok(!('replaced' in compose({ verify: { k: gone({ verdict_at: '2026-11-11T06:00:00Z' }) } }).morning.facts) && !('replaced' in compose().morning.facts), 'one from before the message\'s span is not repeated, and a night without one has no new field');
   const ownOne = (now, prev = '2026-11-12T10:45:00.000Z') => compose({ now, prevText: JSON.stringify({ ...PREV, composed_at: prev }), mode: 'live', held: [{ item: 'k', pr: 5166, state: 'escalated' }], doc: { events: [...events, ev('escalated', '2026-11-13T08:00:00Z', 'k', 5166, { class: 'replaced' })], items }, verify: { k: gone({ practice: false }) } }).morning.text;
   const own = ownOne(at('2026-11-13T10:45:04Z')), next = ownOne(at('2026-11-14T10:45:04Z'), '2026-11-13T10:45:04.000Z');
-  ok(lines(own)[0].includes('0 reverted, 0 failed verification, 1 need you') && own.includes('NEED YOU:\n- #5166 openproject: replaced by a later merge; lane held; resolve to done') && !/NOT taken back|FAILED|close/.test(own), 'the lane\'s own one names the step that releases the lane, and is not called failed', own);
-  ok(lines(next)[0].startsWith('Updates 14 Nov') && lines(next)[0].includes('1 need you') && lines(next).slice(1).join('\n') === 'NEED YOU:\n- #5166 openproject: replaced by a later merge; lane held; resolve to done', 'and the second morning says it again', next);
+  ok(lines(own)[0].includes('0 reverted, 0 failed verification, 1 need you') && own.includes('NEED YOU:\n- #5166 openproject: replaced by a later merge; lane held; needs release file') && !/NOT taken back|FAILED|close/.test(own), 'the lane\'s own one names the step that releases the lane, and is not called failed', own);
+  ok(lines(next)[0].startsWith('Updates 14 Nov') && lines(next)[0].includes('1 need you') && lines(next).slice(1).join('\n') === 'NEED YOU:\n- #5166 openproject: replaced by a later merge; lane held; needs release file', 'and the second morning says it again', next);
   const built = compose({ doc: { events, items }, verify: { k: gone({ replaced_by: [{ name: pkg, to: 'a newer build', pr: 5643 }] }) } }).morning.text;
   ok(built.endsWith('- openproject 17.9.12-slim: replaced by a newer build'), 'an own image: a newer build', built);
   const many = Array.from({ length: 60 }, (_, n) => ({ id: `m${n}`, pr: 6000 + n }));

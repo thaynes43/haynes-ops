@@ -1034,7 +1034,7 @@ async function holdShared(rec, sharedPart, sc, ctx, since) {
     Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
     if (found[0].apps) rec.others_down = found[0].apps.length;
     if (sharedPart || when.some(Boolean)) rec.ask_now = true;
-    if (!when.includes(null) || !rec.baseline) continue;
+    if (!when.includes(null) || !rec.baseline?.pods) continue;
     // keep which pods were Ready before, so that one not Ready for good is charged after the hold; forget their
     // restarts and last state, so that nothing that happened during the hold is
     rec.baseline = { ...rec.baseline, held: true, pods: Object.fromEntries(Object.entries(rec.baseline.pods).map(([uid, p]) => [uid, { ...p, restarts: {} }])) };
@@ -1231,7 +1231,7 @@ export function eventsFor(cand, rec, at, repo) {
   if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'verified', from: cand.state, to: 'done', reason, evidence })];
   if (rec.verdict === 'failed' && rec.attribution === 'own-regression') return [H.makeEvent({ ...base, type: 'verification-failed', from: cand.state, to: 'failed', class: rec.failing[0].class, reason, evidence })];
   if (rec.verdict === 'failed') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'cannot-tell-which-change', reason, evidence })];
-  // no revert is owed, but it holds the lane until a person's `resolved` to `done`: the format has
+  // no revert is owed, but it holds the lane until a `resolved` to `done` (OP1604): the format has
   // no edge from merged to replaced
   if (rec.verdict === 'replaced') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'replaced', reason, evidence })];
   if (rec.verdict === 'not-yet' && rec.pin?.state === 'awaiting' && cand.state === 'merged_unverified') return [H.makeEvent({ ...base, type: 'awaiting-pin', from: cand.state, to: 'awaiting_pin', reason, evidence })];
@@ -1253,7 +1253,7 @@ export function checkEvents(item, events) {
 // own: the merge was the lane's (the merged event's actor). Practice: anyone else's, merged at
 // or after `since`. A merge whose merged event rotated out (no merge commit) is skipped. type:
 // the update type the history recorded (H1: digest or tag).
-const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
+export const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
 const memoryKey = c => c.recovery ? `${c.id}/${c.merge_commit}` : c.id;
 export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
   const st = H.replay(doc);
@@ -1567,15 +1567,20 @@ function finish(rec, cand, ctx) {
   // its pin's history could not be read), every other fact passed or waits for that one, and no
   // failed build is known: nothing about it is known to be wrong, so it is given up without asking
   // anybody. That must have been so on half the ticks asked for, in a row (rec.blind): one read
-  // that fails on the last tick must not hide what the ticks before it knew.
-  const blind = !cand.own && v.verdict === 'cannot-tell' && rec.pin?.build?.state !== 'failure' && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
+  // that fails on the last tick must not hide what the ticks before it knew. A failed build
+  // counts only until a pin is merged: a later build carried the change.
+  const broken = rec.pin?.build?.state === 'failure' && rec.pin.state !== 'merged';
+  const blind = !cand.own && v.verdict === 'cannot-tell' && !broken && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
     || (f.result === 'unreadable' && (f.fact === 'pin' || (f.fact === 'image' && f.detail.split('; ').every(d => d.startsWith('no running container')))))) ? (prior.blind || 0) + 1 : 0;
   if (blind) rec.blind = blind;
   const unchecked = rec.needs_person && blind >= minTicks / 2;
   if (rec.needs_person) rec.why = `${unchecked ? 'COULD NOT BE CHECKED' : 'NEEDS A PERSON'}: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
-  if (rec.needs_person && !cand.own) { rec.gave_up = true; rec.final = true; }
+  if (rec.needs_person && !cand.own) {
+    rec.gave_up = true; rec.final = true;
+    rec.known = uniq([broken && 'build failed', ...rec.facts.map(f => f.held)].filter(Boolean)).join(', ') || undefined;
+  }
   if (unchecked) { rec.unchecked = true; rec.needs_person = false; }
   const evs = eventsFor(cand, rec, iso(ctx.now), ctx.repo);
   rec.would_write = checkEvents(cand.item, evs);
@@ -1585,7 +1590,7 @@ function finish(rec, cand, ctx) {
 
 // THE PHASE, once per tick: read the history's candidates, the facts they need, judge each.
 // deps: { alertSubject (run-night.mjs), nsFacts(ns) (the tick's cache), ks, hr, source (when the
-// tick already read them), records (the tick's open-PR lane records: open pin PRs), prom
+// tick already read them), records (the tick's open-PR lane records: open pin PRs), release (OP1604), prom
 // (Prometheus base URL), getJson (tests), doc (a history document: the CLI) }. Returns
 // { summary, memory (the next data.verify, or null to keep the last), table, events (the lane's
 // own merges' events, only when night.verify.write_history_events is true) }.
@@ -1632,7 +1637,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const listed = !!onlyPrs || (cfg.practice && !!mem.since);
   const cands = candidatesOf(doc, { since: mem.since, practice: cfg.practice && !!mem.since, onlyPrs });
   const isFinal = c => !!mem.done?.[memoryKey(c)] || mem.items?.[memoryKey(c)]?.final === true;
-  const all = cands.list.filter(c => onlyPrs || c.own || !mem.done?.[memoryKey(c)]);
+  const all = cands.list.filter(c => onlyPrs || c.own || !isFinal(c));
   sum.candidates = all.length;
   if (cands.skipped.length) sum.skipped = cands.skipped.slice(0, 10);
   // the fair order: the least recently judged first, then the oldest merge
@@ -1641,7 +1646,8 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const pick = order.slice(0, cfg.max_items_per_tick);
   sum.deferred = order.slice(cfg.max_items_per_tick).map(c => c.pr);
   const docItems = H.replay(doc);
-  if (pick.length) {
+  let released;
+  if (pick.length || deps.release) {
     // the reads every candidate shares, each behind the time budget (L1)
     const need = what => { if (left() > 0) return true; sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) was used before ${what}`; return false; };
     if (!need('reading the Flux objects')) return stop('reading the Flux objects');
@@ -1725,13 +1731,13 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const prevFiles = new Map(Object.entries(mem.items || {}).map(([id, r]) => [id, Array.isArray(r.files) ? r.files : null]));
     const earlierOf = c => cands.list.filter(x => x.id !== c.id && Date.parse(x.merged_at) < Date.parse(c.merged_at) && !isFinal(x))
       .map(x => ({ sha: x.merge_commit, pr: x.pr, at: x.merged_at, verdict: mem.items?.[memoryKey(x)]?.verdict ?? null, files: filesBySha.get(x.merge_commit) ?? prevFiles.get(memoryKey(x)) ?? null }));
+    const shared = { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }), openRecords: deps.records || [] };
     for (const c of pick) {
       if (left() <= 0) { sum.deferred.push(c.pr); sum.stopped = sum.stopped || `the time budget (${cfg.time_budget_seconds} s of the tick) was used; the rest is judged next tick`; continue; }
       const prev = mem.items?.[memoryKey(c)] || null;
       budgetHit = false;
       const files = filesOf(c);
-      const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }),
-        openRecords: deps.records || [], earlier: earlierOf(c), prior: prev });
+      const rec = await judge({ ...c, files }, { ...shared, earlier: earlierOf(c), prior: prev });
       // a record judged while the budget ran out is not kept: its reads failed for want of time
       if (budgetHit) { sum.deferred.push(c.pr); sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) ran out while #${c.pr} was judged; its last record is kept, the rest is judged next tick`; break; }
       if (!rec.files && Array.isArray(prev?.files)) rec.files = prev.files;
@@ -1740,6 +1746,11 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
       sum.evaluated.push(c.pr);
     }
     for (const c of pick) if (!sum.evaluated.includes(c.pr) && !sum.deferred.includes(c.pr)) sum.deferred.push(c.pr);
+    // OP1604: asked last, over the same reads and budget; an error in there costs no verdict above
+    if (deps.release) {
+      try { released = await deps.release(shared); } catch (e) { released = { ok: false, why: `the check failed: ${M.publicDetail(e.message)}` }; }
+      if (left() <= 0) released = { ok: false, why: `the time budget (${cfg.time_budget_seconds} s of the tick) was used` };
+    }
     sum.range = range ? (range.complete ? { base: short(range.base), commits: range.commits.length } : { why: range.why }) : null;
   }
   // the verdicts, the events, the memory kept
@@ -1789,6 +1800,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   result.table = result.memory === null ? null : Buffer.byteLength(table) <= cfg.max_state_bytes ? table : `${Buffer.from(table).subarray(0, cfg.max_state_bytes - 80).toString('utf8').replace(/\n[^\n]*$/, '')}\n… (cut at ${cfg.max_state_bytes} bytes; data.verify has every record)`;
   result.events = ev;
   result.records = mem.items;
+  if (deps.release) result.release = released;
   return result;
 }
 
@@ -1817,8 +1829,8 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf, says = () => false) {
   for (const id of [...finals(), ...opens()]) {
     if (!over()) break;
     const r = mem.items[id];
-    mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
-      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, unchecked: r.unchecked, blind: r.blind, pin: r.pin, attribution: r.attribution, failing: r.failing, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
+    mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, merge_commit: r.merge_commit, recovery: r.recovery, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
+      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, known: r.known, unchecked: r.unchecked, blind: r.blind, pin: r.pin, attribution: r.attribution, failing: r.failing, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
     counts.compacted++; text = JSON.stringify(mem);
   }
   for (const id of byAge(Object.keys(mem.done))) { if (!over()) break; delete mem.done[id]; counts.done_trimmed++; text = JSON.stringify(mem); }
@@ -1832,7 +1844,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf, says = () => false) {
 export function tableOf(mem, now = Date.now()) {
   const lines = [];
   for (const r of Object.values(mem.items || {}).sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at)))) {
-    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.unchecked ? 'GIVEN UP, COULD NOT BE CHECKED: ' : r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
+    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.unchecked ? 'GIVEN UP, COULD NOT BE CHECKED: ' : r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${r.known ? `${r.known}; ` : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
     const sm = r.mem?.stable || {};
     const counts = [...Object.entries(sm.moves || {}).map(([k, n]) => `${k} moved ${n}x`), ...Object.entries(sm.replaced || {}).map(([k, n]) => `${k} replaced ${n}x`)].join(', ');
     if (!r.final || r.gave_up) lines.push(`  ${r.gave_up ? 'given up' : 'open'}: ${r.verdict} since ${r.verdict_since ?? r.first_at ?? '?'}; judged on ${r.ticks ?? 1} tick(s) over ${(r.nights || []).length} night(s) (${(r.nights || []).join(', ')})${counts ? `; pods ${counts}` : ''}${r.baseline?.at ? `; pods recorded at ${r.baseline.at} (${ago(now, r.baseline.at)} ago)` : ''}`);

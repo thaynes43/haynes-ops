@@ -250,14 +250,21 @@ When an edge applies to the lane, it can also limit which lanes the item may be 
 | `recovery-verified` | reverted_unverified to reverted | lane, hand | attempt | 753 |
 | `recovery-failed` | reverted_unverified to escalated | lane, hand | attempt, class, reason | 753, 554 |
 | `escalated` | merge_unknown, merged_unverified, awaiting_pin, failed, reverting to escalated | lane | attempt, class, reason | 553, 753, 754 |
-| `resolved` | escalated to done, reverted or closed | hand, person | attempt, reason | 554 |
+| `resolved` | escalated to done, reverted or closed | hand, person | attempt, reason; class `taken-back` (OP1604, only to done) | 554, 1604 |
 | `resolved` | reverted to needed or closed (releases a remembered version, for example after a revert that was not the version's fault) | person only | attempt, reason | 753 |
 | `drill-cleared` | reverted to needed, only when the current attempt is a drill | lane, hand | attempt, drill | 753 |
 
 Only `resolved` to `done` releases the lane from an escalated merge of its own. After `resolved`
 to `closed` or `reverted` the item still holds the lane's next merge (`pilotHistoryRefusal`,
 OP1600); a `closed` one does so until rotation forgets it. The way out of each state is in the
-night lane runbook, "What releases the lane". No tool writes `resolved` today (OP1604).
+night lane runbook, "What releases the lane". The lane writes that one event itself, in dry run only,
+from a reviewed file in git (`night-release.json`, OP1604): `actor` is who merged the decision, `at` is
+when it was merged, `recorded_at` is when the lane wrote the event, `recorded_by` is `lane`,
+`evidence.url` is the note and `evidence.checks` are the facts it read. One of them is `exercised`: each
+CronJob of the image succeeded with its newest Job since the held merge. With the class `taken-back` (the
+app runs the version from before, or another that is not newer) the item stays remembered as reverted, and
+no event clears that. A revert by hand that merged before `at` is not recorded after the event; for
+`taken-back` it is one that merged before `recorded_at`. Nothing writes the other `resolved` edges.
 
 **Attempts.** An attempt opens with `merge-attempted`, with a `merged` that someone else
 made, or with `drill-requested`. Each of these adds an entry to `attempts[]` with the next

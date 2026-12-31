@@ -240,6 +240,11 @@ const rulesNoRamp = { ...rules, path_classes: rules.path_classes.filter(p => p.i
   rk.files = ['kubernetes/main/apps/storage/rook-ceph/rook-ceph/app/helmrelease.yaml'];
   expectLane('any rook-ceph bump needs the embedded-Ceph check (agent; rules without the ramp class)', rk, 'LANE-B-AGENT', 'rule-agent', rulesNoRamp);
   expectLane('a merger-own path (shepherd toolchain) is EXCLUDED', fact(4336), 'EXCLUDED', 'merger-own-path');
+  // OP1604: the file that releases the lane from a held merge. By anyone but Renovate it is no candidate either
+  for (const author of ['app/renovate', 'app/haynes-dev-bot', 'app/haynes-ops-bot', 'someone']) for (const file of ['night-release.json', 'night-release.mjs']) {
+    const f = { ...fact(4336), number: 9100, author, files: [`kubernetes/main/apps/upgrade-agent/shepherd/app/resources/${file}`] };
+    expectLane(`OP1604: ${file} in a PR by ${author} is EXCLUDED`, f, 'EXCLUDED', author === 'app/renovate' ? 'merger-own-path' : 'not-renovate');
+  }
   expectLane('a workflow file is EXCLUDED', fact(4384), 'EXCLUDED', 'workflow-file');
   const re = fact(4477); re.files = ['.renovate/holds.json5'];
   expectLane('Renovate config is EXCLUDED', re, 'EXCLUDED', 'renovate-config');

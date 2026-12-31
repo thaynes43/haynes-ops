@@ -1467,6 +1467,13 @@ async function tick() {
   const windowOpen = t => inWindow(t, night.timezone, night.merge_window_local.first, night.merge_window_local.last);
   const pilotOpen = M.pilotWindow(windowOpen);
 
+  // OP1604: a reviewed file in git may release the lane from one merge; a bad one stops nothing else
+  let R = null, rel = null;
+  try {
+    R = await import('./night-release.mjs');
+    rel = R.planRelease({ text: readFileSync(join(HERE, 'night-release.json'), 'utf8'), history, doc: savedHistory?.doc, repo: REPO, run, now, rules, paused: hold });
+  } catch (e) { rel = { status: 'unreadable', why: M.publicDetail(e.message) }; }
+
   // Judge earlier merges before selecting an upgrade. Rollback work can span ticks
   // while CI or recovery runs, so the history takes priority over the ordinary queue.
   let V = null, ver;
@@ -1476,7 +1483,7 @@ async function tick() {
     ver = await V.verifyPhase({ rules: verifyRules, run, repo: REPO, now, clock, startedAt: now, prevText: stateCm?.data?.verify ?? null,
       recoveryLive: MODE === 'live', deps: { alertSubject, nsFacts, prom: PROM, records,
         ...(settleFacts ? { controllers: settleFacts.controllers } : {}), ...(cf.ks ? { ks: cf.ks } : {}), ...(cf.hr ? { hr: cf.hr } : {}),
-        ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}) } });
+        ...(settleFacts && settleFacts.source !== undefined ? { source: settleFacts.source } : {}), ...(rel.status === 'check' ? { release: ctx => R.releaseFacts(rel, ctx) } : {}) } });
   } catch (e) { ver = { summary: { error: `${V ? '' : 'night-verify.mjs did not load: '}${M.publicDetail(e.message)}` }, memory: null, table: null, events: [] }; }
   let C = null, claimDeps = null, rollback = null;
   const claims = [];
@@ -1601,9 +1608,13 @@ async function tick() {
   // evidence that the ledger's prior open carriers have all left the queue.
   const openPrs = control.pause && history ? [...new Set([...history.items.values()]
     .filter(s => H.OPEN.includes(s.item.state)).map(s => s.item.carrier?.pr).filter(Number.isInteger))] : nums;
+  if (rel.status === 'check') {
+    try { rel = R.decideRelease(rel, ver.release ?? null, { repo: REPO, at, mode: MODE, write: WRITE_STATE, unread: ver.summary.error ?? ver.summary.why_not }); }
+    catch (e) { rel = { item: rel.item, pr: rel.pr, status: 'waits', why: `the check failed: ${M.publicDetail(e.message)}` }; }
+  }
   try {
     hist = H.historyPhase({ rules, run, env: childEnv, repo: REPO, at, records, openPrs,
-      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents, clock, startedAt: now,
+      verdict: rollback ? null : verdict, write: WRITE_STATE, verifyEvents: [...verifyEvents, ...(rel.event ? [rel.event] : [])], clock, startedAt: now,
       reconcilePilot: MODE === 'live' && WRITE_STATE && night.verify.write_history_events === true });
   } catch (e) { hist = { summary: { error: M.publicDetail(e.message), written: false, write: 'failed' }, terminals: [] }; }
   if (rollback && MODE === 'live' && revertEvents.length && !['written', 'not-needed'].includes(hist.summary.write) && !hist.summary.written) {
@@ -1611,6 +1622,12 @@ async function tick() {
     summary.revert.outcome = 'revert owed, cannot write history';
   }
   const replay = hist.ctx?.doc ? H.replay(hist.ctx.doc) : history;
+  try {
+    rel = R?.settleRelease(rel, hist) ?? rel;
+    const holding = R && replay && !replay.errors.length ? R.releasable(replay, hist.ctx?.doc ?? savedHistory.doc) : [];
+    for (const l of R ? R.releaseLines(rel, holding) : [`release: FILE UNREADABLE: ${rel.why}; nothing written`]) log(`upgrade-night ${MODE}: ${l}`);
+  } catch (e) { log(`ERROR upgrade-night ${MODE}: release: ${M.publicDetail(e.message)}`); }
+  if (rel.status !== 'none') summary.release = { status: rel.status, pr: rel.pr, item: rel.item, why: rel.why };
   if (replay && !replay.errors.length) summary.owed_work.outstanding = owedItems(replay);
   if (C && claimDeps && rules.night.claim.write && MODE === 'live' && WRITE_STATE) {
     if (replay && !replay.errors.length) {
@@ -1754,7 +1771,7 @@ async function tick() {
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
         workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
-        owed: summary.owed_work.outstanding, held: heldItems(replay), pilotNight, unifi: cm('unifi-inventory')?.data ?? null,
+        owed: summary.owed_work.outstanding, held: heldItems(replay).map(x => ({ ...x, release: R?.releaseState(rel, x) })), pilotNight, unifi: cm('unifi-inventory')?.data ?? null,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';

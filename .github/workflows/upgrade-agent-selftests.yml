@@ -91,7 +91,9 @@ jobs:
           node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs
           node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-claim.mjs
           node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-summary.mjs
+          node --check kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-release.mjs
           jq -e . kubernetes/main/apps/upgrade-agent/shepherd/app/resources/upgrade-rules.json > /dev/null
+          jq -e . kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-release.json > /dev/null
       - name: Classifier, rules and check-map drift
         run: nice -n 19 node scripts/upgrade-agent/lane-classify-selftest.mjs
       - name: Dry-run tick against stubs
