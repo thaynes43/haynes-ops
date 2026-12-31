@@ -5,7 +5,10 @@ import re
 from pathlib import Path
 
 SYSTEM = Path(__file__).resolve().parents[3] / "kubernetes/main/apps/dev-env-system"
-OLD_TAG = re.compile(r"""^\s*(?:tag|image):\s*['"]?(?:\S+:)?sha-(?:b113a50|a2d4a05)(?=[@'"\s]|$)""", re.M)
+# Images read to know every approval-push flag. An older keeper exits on an unknown
+# flag, so a new pin that keeps the flags is added here after the same reading.
+QUALIFIED = {"sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5"}
+TAG = re.compile(r"""repository:\s*['"]?ghcr\.io/thaynes43/dev-env-operator['"]?\s*\n\s*tag:\s*['"]?([^'"\s]+)""")
 ARG = re.compile(r"""^\s*-\s*['"]?(--approval-push-[^'"\s]+)""", re.M)
 
 
@@ -13,16 +16,27 @@ def manifest_text(path):
     return "\n".join(line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if not line.lstrip().startswith("#"))
 
 
-errors = []
+errors, digests = [], {}
 for component in ("keeper", "operator"):
     manifest = manifest_text(SYSTEM / component / "app/helmrelease.yaml")
     args = ARG.findall(manifest)
-    if args and OLD_TAG.search(manifest):
-        errors.append(f"{component} uses approval-push flags with an old image tag. Use the signed OP219 image.")
-    if component == "keeper" and any(arg.startswith("--approval-push-mode=") and arg != "--approval-push-mode=" for arg in args):
-        digests = [arg.partition("=")[2] for arg in args if arg.startswith("--approval-push-subject-sha256=")]
-        if len(digests) != 1 or not re.fullmatch(r"[0-9a-f]{64}", digests[0]):
-            errors.append("Set the owner-verified lowercase SHA-256 digest before enabling the keeper.")
+    if not args:
+        continue
+    if any("=" not in arg for arg in args):
+        errors.append(f"Write each approval-push flag of the {component} as --name=value.")
+    tags = TAG.findall(manifest)
+    if len(tags) != 1 or tags[0] not in QUALIFIED:
+        errors.append(f"{component} uses approval-push flags with an image not qualified for them.")
+    digests[component] = [arg.partition("=")[2] for arg in args if arg.startswith("--approval-push-subject-sha256=")]
+for path in (SYSTEM / "portal/app").glob("*.yaml"):
+    found = re.findall(r'"subjectSha256"\s*:\s*"([^"]*)"', manifest_text(path))
+    if found:
+        digests.setdefault("portal", []).extend(found)
+for component, values in digests.items():
+    if len(values) != 1 or not re.fullmatch(r"[0-9a-f]{64}", values[0]):
+        errors.append(f"Set one owner-verified lowercase SHA-256 digest in {component}.")
+if len({value for values in digests.values() for value in values}) > 1:
+    errors.append("The owner digest differs between keeper, operator and portal.")
 
 for component in ("operator", "portal"):
     for path in sorted((SYSTEM / component).rglob("*")):
