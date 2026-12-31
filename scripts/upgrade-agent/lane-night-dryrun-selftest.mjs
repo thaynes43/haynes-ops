@@ -474,14 +474,14 @@ ok(threw, 'runReadOnly throws before running a refused command');
     merge_step: { pr: 4662, verdict: 'refused', chosen: false, merge_call: 'not reached (dry-run)' },
     owed_work: { paused: false, control: 'open', outstanding: [], revert: null }, activity: null,
     pilot: { blockers: [`token github_pat_${'A'.repeat(30)} and cookie: s=1 at 192.168.1.20 ${'x'.repeat(400)}`] },
-    verify: { candidates: 2, evaluated: [1, 2], verdicts: { verified: [1], failed: [], 'not-yet': [2], 'cannot-tell': [] }, needs_person: [] },
+    verify: { candidates: 2, evaluated: [1, 2], verdicts: { verified: [1], failed: [], 'not-yet': [2], 'cannot-tell': [], replaced: [3] }, needs_person: [] },
     history: { write: 'not-needed', written: false, events: 0 },
     github_writes: 3, github_writes_by_kind: { records: 2, retries: 1, mirrors: 0, rollback: 0 }, counts: { 'LANE-A': 1, BLOCKED: 2 },
   };
   const line = N.tickEvidence(hostile, { state: 'written', exit: 0 });
   let j = null; try { j = JSON.parse(line); } catch {}
   ok(j?.schema === N.TICK_SCHEMA && !line.includes('\n') && j.mode === 'dryrun' && j.window?.open === true && j.would_merge === null && j.would_merge_broad === 4662 &&
-    j.merge_step?.verdict === 'refused' && j.merge_step.pr === 4662 && j.owed_work?.outstanding === 0 && j.verifier?.verified === 1 && j.verifier.not_yet === 1 &&
+    j.merge_step?.verdict === 'refused' && j.merge_step.pr === 4662 && j.owed_work?.outstanding === 0 && j.verifier?.verified === 1 && j.verifier.not_yet === 1 && j.verifier.replaced === 1 &&
     j.history?.write === 'not-needed' && j.github_writes === 3 && j.state === 'written' && j.exit === 0 && j.counts?.BLOCKED === 2,
   'OP1544: the evidence line is one JSON object with mode, window, would-merge, merge step, owed work, verifier counts, history and writes', line);
   ok(!leak.test(line) && /\[redacted\]/.test(line) && /\[url\]/.test(line) && /\[address\]/.test(line), 'OP1544: the evidence line carries no token, header, URL or address', line);
@@ -489,7 +489,7 @@ ok(threw, 'runReadOnly throws before running a refused command');
   const refused = JSON.parse(N.tickEvidence({ mode: 'live', merge_step: { pr: 7, verdict: 'refused', pr_refusals: ['merge state BLOCKED', 'second'], lane_refusals: ['F4 a Job that can merge is running', 'second'] } })).merge_step;
   ok(refused.pr_refusal === 'merge state BLOCKED' && refused.lane_refusal === 'F4 a Job that can merge is running' && j.merge_step.pr_refusal === null && j.merge_step.lane_refusal === null, 'OP1544: a merge step that refuses gives its first reason of each kind in the line', JSON.stringify(refused));
   const unknown = JSON.parse(N.tickEvidence({ mode: 'dryrun', verify: { verdicts: {} }, pilot_shadow_lane: { error: 'x' } }));
-  ok(['evaluated', 'verified', 'failed', 'not_yet', 'cannot_tell', 'needs_person', 'candidates'].every(k => unknown.verifier[k] === null) && unknown.owed_work.outstanding === null && unknown.pilot_shadow.checked === null && unknown.pilot_shadow.unchecked === null && unknown.github_writes === null,
+  ok(['evaluated', 'verified', 'failed', 'not_yet', 'cannot_tell', 'replaced', 'needs_person', 'candidates'].every(k => unknown.verifier[k] === null) && unknown.owed_work.outstanding === null && unknown.pilot_shadow.checked === null && unknown.pilot_shadow.unchecked === null && unknown.github_writes === null,
     'OP1544: a count the tick does not have reads null, never 0', JSON.stringify(unknown));
   ok(JSON.stringify(j.github_writes_by_kind) === '{"records":2,"retries":1,"mirrors":0,"rollback":0}' &&
     Object.values(j.github_writes_by_kind).reduce((a, b) => a + b, 0) === j.github_writes, 'OP1544: the writes by kind add up to the total');
@@ -1779,11 +1779,12 @@ process.exit(0);
     ok([...History.replay(failedNight.doc).items.values()].find(s => s.item.rollback)?.item.state === 'failed' && /need you/.test(JSON.parse(failedNight.morning).text), 'OP556: the failure is recorded 15 minutes after the merge', JSON.parse(failedNight.morning).text);
     ok(/ 1 failed verification, 1 need you/.test(JSON.parse(failedNight.morning).text) && JSON.parse(failedNight.morning).text.includes(`NEED YOU:\n- #${PILOT_PR} `) && /: failed, NOT taken back yet\n/.test(JSON.parse(failedNight.morning).text),
       'OP556: a failure that is still in place when a run ends needs the reader, by name', JSON.parse(failedNight.morning).text);
-    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT);
+    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT), nextDay = await after({ ...failedNight, doc: docNow() }, LIMIT + 1440);
     ok(before.begun && before.state !== 'escalated', 'OP556: one second before the 3 hours are over the revert still begins', `${before.state} ${JSON.stringify(before.revert)}`);
     ok(!over.begun && over.r.merges.length === 0 && over.state === 'escalated' && over.last.type === 'escalated' && over.last.class === 'revert-time-box' && over.revert.outcome === 'night stopped: revert needs a person',
       'OP556: 3 hours after the recorded failure the lane gives the revert up and says so', `${over.state} ${JSON.stringify(over.revert)}`);
-    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time; lane held; resolve to done\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+    ok(/^Updates 3 Nov/.test(nextDay.text) && nextDay.state === 'escalated' && nextDay.text.includes(': failed, NOT taken back: the lane ran out of time; lane held; resolve to done'), 'OP1600: and so does the message of the next day, while it holds the lane', `${nextDay.state} ${nextDay.text}`);
 
     // a night on which the pilot does not merge: one line in the morning message with the last
     // reason from the pilot's time, although the later runs say "outside the merge window"

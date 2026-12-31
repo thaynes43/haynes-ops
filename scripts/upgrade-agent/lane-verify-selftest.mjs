@@ -28,7 +28,10 @@
 //      sidecars), and a test for each mutation the review found surviving;
 //  10. the image and version readers;
 //  11. story 878: pruning must not turn a stale success (or no old Job) into proof that
-//      the last run before the merge succeeded; long or overlapping runs stay unknown.
+//      the last run before the merge succeeded; long or overlapping runs stay unknown;
+//  12. story 1600, on the real objects of 2026-12-30 (fixtures/verify-20261230.json): a failure
+//      older than the merge, a version a later merge on main replaced, and runner pods that
+//      exist only while a job runs are not charged to an update; each has its counter-tests.
 //
 // Usage: node scripts/upgrade-agent/lane-verify-selftest.mjs
 // Requires: node 24. No network, no cluster access.
@@ -40,10 +43,12 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources');
 const L = await import(join(RES, 'lane-classify.mjs'));
 const H = await import(join(RES, 'upgrade-history.mjs'));
+const RF = await import(join(RES, 'record-format.mjs'));
 const V = await import(join(RES, 'night-verify.mjs'));
 const N = await import(join(RES, 'run-night.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261113.json'), 'utf8'));
+const fz = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261230.json'), 'utf8'));
 const controllers755 = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/controllers-755.json'), 'utf8'));
 const REPO = 'thaynes43/haynes-ops';
 
@@ -83,7 +88,8 @@ function serve(w, cmd, argv) {
       commits: after.map(c => ({ sha: c.sha, parents: [{ sha: '0'.repeat(40) }], commit: { committer: { date: c.at }, message: `${c.subject}${c.pr ? ` (#${c.pr})` : ''}` }, author: { login: c.author }, committer: { login: 'web-flow' } })) };
   }
   if ((m = /compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})/.exec(a))) { const i = idx(m[1]), j = idx(m[2]); return i < 0 || j < 0 ? null : { status: j === i ? 'identical' : j > i ? 'ahead' : 'behind' }; }
-  if ((m = /repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})$/.exec(argv.at(-1)))) { const c = list.find(x => x.sha === m[1]); return c ? { sha: c.sha, files: c.files.map(filename => ({ filename })) } : null; }
+  if ((m = /repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})$/.exec(argv.at(-1)))) { const c = list.find(x => x.sha === m[1]); return c ? { sha: c.sha, files: c.files.map(filename => ({ filename, patch: (c.patches ?? w.merge)?.[filename] })) } : null; }
+  if ((m = /commits\?sha=([0-9a-f]{40})&path=([^&]+)&per_page=30$/.exec(a))) return w.fail?.log ? null : list.slice(0, idx(m[1]) + 1).filter(c => c.files.includes(decodeURIComponent(m[2]))).reverse().map(c => ({ sha: c.sha, commit: { message: `${c.subject}${c.pr ? ` (#${c.pr})` : ''}` } }));
   if (/commits\?sha=main&path=/.test(a)) return w.installed === undefined ? null : [w.installed.map(x => ({ sha: x.sha, commit: { committer: { date: x.at } } }))];
   if ((m = /actions\/runs\?head_sha=([0-9a-f]{40})/.exec(a))) return w.runs?.[m[1]] === undefined ? null : { workflow_runs: w.runs[m[1]] };
   if (argv[0] === 'pr' && argv[1] === 'view' && argv.includes('commits')) { const d = w.prHead?.[argv[2]]; return d ? { commits: [{ committedDate: '2026-01-01T00:00:00Z' }, { committedDate: d }] } : null; }
@@ -146,6 +152,24 @@ const planWith = (doc, verifyEvents, at) => H.planHistory({ doc: { ...doc, meta:
   scan: { ok: true, list: [], reverts: [], github_count: 0, window: { since: at, until: at }, query: 'q', repo: REPO }, backfilling: false, renovateAuthors: rules.renovate_pr_authors, verifyEvents });
 const stateOf = (doc, id) => H.replay(doc).items.get(id)?.item.state ?? null;
 const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn(w, ns, prefix)) p.spec.nodeName = node; };
+
+// story 1600: commits on main after the update, which Flux fetched and applied
+const later = (w, ...commits) => {
+  w.extraCommits = [...(w.extraCommits || []), ...commits];
+  const revision = `main@sha1:${commits.at(-1).sha}`;
+  w.source.status.artifact.revision = revision;
+  for (const k of w.ks.items) { k.status.lastAppliedRevision = revision; k.status.lastAttemptedRevision = revision; }
+  return w;
+};
+// story 1600: the real failed Kustomization and its Job, as a part of the target dir (<ns>/<app>)
+const withOlder = (w, dir, edit = () => {}) => {
+  const { ks: k, job: j } = structuredClone(fz.older), revision = w.source.status.artifact.revision;
+  k.spec.path = `./kubernetes/main/apps/${dir}/audit`; delete k.spec.dependsOn;
+  k.status.lastAttemptedRevision = revision; k.status.history[0].metadata.revision = revision; k.status.history[0].lastReconciled = iso(T1 - 60e3);
+  w.pods['dev-env-system'] = { pods: { items: [] }, cronjobs: { items: [] }, jobs: { items: [j] } };
+  w.ks.items.push(k); edit(k, j, w);
+  return w;
+};
 
 // ── 1. static ───────────────────────────────────────────────────────────────
 {
@@ -217,6 +241,19 @@ const placePods = (w, ns, prefix, node = 'talosw01') => { for (const p of podsIn
   const wrongRecovery = (await twice(wrong, { prs: [pr], doc: recoveryDoc, cfg })).b;
   ok(!wrongRecovery.events.some(e => e.type === 'recovery-verified') && factOf(wrongRecovery.rec(pr), 'image').result !== 'pass',
     'OP753 recovery cannot pass while the newer image remains installed', wrongRecovery.rec(pr)?.why);
+  // story 1600: neither new answer excuses a recovery
+  const mergedAt = Date.parse(d.merged_at ?? views([pr])[0].mergedAt);
+  const stillSick = withOlder(structuredClone(w), 'ai/wyoming-protocol/piper', (k, j) => { k.status.history[0].firstReconciled = iso(mergedAt + 60e3); j.status.conditions[1].lastTransitionTime = iso(mergedAt + 50e3); });
+  const sick = (await twice(stillSick, { prs: [pr], doc: recoveryDoc, cfg })).b;
+  ok(factOf(sick.rec(pr), 'applied').class === 'not-applied' && !sick.events.some(e => e.type === 'recovery-verified'),
+    '1600 a: a failure that began between the merge and its revert is not older for the recovery', sick.rec(pr)?.why);
+  const file = views([pr])[0].files[0].path;
+  const moved = later(structuredClone(w), { sha: '8'.repeat(40), at: iso(T1 - 30e3), subject: 'chore: piper 9.9.9', pr: 6001, files: [file],
+    patches: { [file]: `@@ -1,3 +1,3 @@\n repository: rhasspy/wyoming-piper\n-tag: ${from}\n+tag: 9.9.9\n x: y` } });
+  for (const pod of podsIn(moved, 'ai', 'piper-')) for (const c of pod.spec.containers) c.image = 'rhasspy/wyoming-piper:9.9.9';
+  const over = (await twice(moved, { prs: [pr], doc: recoveryDoc, cfg })).b;
+  ok(factOf(over.rec(pr), 'image').class === 'wrong-image' && over.rec(pr).verdict === 'failed' && !over.events.some(e => e.type === 'recovery-verified'),
+    '1600 b: a recovery is never called replaced', over.rec(pr)?.why);
 }
 
 // ── 2. the real night of 2026-11-13 ──────────────────────────────────────────────
@@ -683,6 +720,13 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   // N1: after the pin merged, its rollout can fail; before it, nothing does
   const w6f = pinned(); for (const pp of w6f.pods.dev.pods.items) { pp.spec.containers[0].image = `ghcr.io/thaynes43/audio-authoring:0.2.0@sha256:${'1'.repeat(64)}`; pp.status.containerStatuses[0].imageID = `ghcr.io/thaynes43/audio-authoring@sha256:${'1'.repeat(64)}`; }
   ok((await run2(w6f, [src, pin])).rec(9101).failing?.[0]?.class === 'wrong-image', 'N1: after the pin merged its rollout fails (the old digest runs)');
+  // OP1600: a later pin of a newer build in its place
+  const D2 = 'e5'.repeat(32), P2 = 'f6'.repeat(20), pin2 = pinOf(9109, P2, '2026-11-13T06:20:00Z', D2), pins = (x, y) => ({ [img.pins[0]]: `@@ -20,5 +20,5 @@\n             image:\n               repository: ghcr.io/thaynes43/audio-authoring\n-              tag: 0.2.0@sha256:${x}\n+              tag: 0.2.0@sha256:${y}` });
+  const w6n = later(pinned(), { sha: P2, at: pin2.mergedAt, subject: pin2.title, pr: 9109, author: 'renovate[bot]', files: [img.pins[0]], patches: pins(D, D2) });
+  w6n.extraCommits[1].patches = pins('a'.repeat(64), D);
+  for (const pp of w6n.pods.dev.pods.items) { pp.spec.containers[0].image = `ghcr.io/thaynes43/audio-authoring:0.2.0@sha256:${D2}`; pp.status.containerStatuses[0].imageID = `ghcr.io/thaynes43/audio-authoring@sha256:${D2}`; }
+  const r6n = (await run2(w6n, [src, pin, pin2])).rec(9101);
+  ok(r6n.verdict === 'replaced' && r6n.replaced_by?.[0]?.to === 'a newer build' && r6n.replaced_by[0].pr === 9109, 'own image (OP1600): a later pin replaced it, told as a newer build and not by its unchanged tag', `${r6n.verdict} ${factOf(r6n, 'image').detail}`);
   const w7 = base(); w7.runs[S][0].conclusion = 'cancelled';
   const r7 = await run2(w7, [src]);
   ok(r7.rec(9101).verdict === 'not-yet' && /the build .* ended cancelled \(a later build may carry the change\)/.test(factOf(r7.rec(9101), 'pin').detail) && r7.rec(9101).pin.state === 'awaiting (build failed)', 'N1: a cancelled build is not a failure: awaiting the pin, with the reason', r7.rec(9101).why);
@@ -870,6 +914,21 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(withRunning.verdict === 'failed' && withRunning.attribution === 'own-regression', '878: a newer running Job does not hide a proven finished failure', withRunning.why);
   const m1d = await tick(cjWorld([], 'ghcr.io/example/backup-tool:1.0.0'), { prs: [9300], views: [cjView] });
   ok(m1d.rec(9300).verdict === 'failed' && m1d.rec(9300).failing[0].class === 'wrong-image', 'M5: a CronJob template naming another version does not pass', m1d.rec(9300).why);
+  // OP1600: one of two CronJobs replaced by a later merge: the run of the other one still decides
+  const twoCrons = (cond, second = '1.1.0') => {
+    const img = 'ghcr.io/example/backup-tool', f = 'kubernetes/main/apps/media/backup-tool/app/cronjob.yaml', hunk = (x, y) => `@@ -9 +9 @@\n-  image: ${img}:${x}\n+  image: ${img}:${y}`;
+    const other = (o, name) => { const x = structuredClone(o); x.metadata.name = name; return x; };
+    const jobs = [job('backup-tool-old', '2026-11-12T08:00:00Z', 'Complete', `${img}:1.0.0`), job('backup-tool-new', '2026-11-13T08:00:00Z', cond)].map(j => { j.metadata.ownerReferences[0].name = 'backup-two'; return j; });
+    const w = cjWorld(jobs, `${img}:2.0.0`), one = w.pods.media.cronjobs.items[0], two = other(one, 'backup-two'); two.spec.jobTemplate.spec.template.spec.containers[0].image = `${img}:${second}`;
+    w.pods.media.cronjobs.items.push(two); ksOf(w, 'media/backup-tool').status.inventory.entries.push({ id: 'media_backup-two_batch_CronJob', v: 'v1' });
+    w.extraCommits[0].patches = { [f]: `${hunk('1.0.0', '1.1.0')}\n${hunk('1.0.0', '1.1.0')}` };
+    return later(w, { sha: 'ba'.repeat(20), at: '2026-11-13T07:00:00Z', subject: 'feat: 2.0.0', pr: 9301, files: [f], patches: { [f]: hunk('1.1.0', '2.0.0') } });
+  };
+  const cronsOf = async (...a) => (await tick(twoCrons(...a), { prs: [9300], views: [cjView] })).rec(9300);
+  const cBad = await cronsOf('Failed'), cGood = await cronsOf('Complete'), cHand = await cronsOf('Complete', '2.0.0');
+  ok(cBad.verdict === 'failed' && cBad.failing[0].class === 'job-failed' && cBad.attribution === 'cannot-tell-which-change' && !/CronJob media\/backup-tool:/.test(factOf(cBad, 'exercised').detail), 'OP1600: one CronJob replaced, the other one failed its run on the update: failed', cBad.why);
+  ok(cGood.verdict === 'replaced' && factOf(cGood, 'exercised').result === 'pass' && /backup-two/.test(factOf(cGood, 'exercised').detail), 'OP1600: one CronJob replaced, the other one ran well: closed after it was judged', `${cGood.verdict} ${factOf(cGood, 'exercised').detail}`);
+  ok(cHand.failing?.[0]?.class === 'wrong-image', 'OP1600: the other CronJob moved by hand while main still names the update: a wrong image', cHand.why);
   const wj = cjWorld([]); wj.fail = { jobs: true };
   ok((await tick(wj, { prs: [9300], views: [cjView] })).rec(9300).verdict === 'cannot-tell', 'M1: Jobs unreadable is cannot tell');
   // M2: two reads must be at least min_stable_seconds apart
@@ -979,6 +1038,301 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(V.versionMatches({ tag: null }, '1.0.0') === null && V.versionMatches({ tag: '1.0.0' }, null) === null, 'versionMatches: no tag or no version is cannot tell');
   ok(V.inventoryOf({ status: {} }) === null && V.inventoryOf({ status: { inventory: { entries: [{ id: 'media_seerr_apps_Deployment' }, { id: '_x_rbac.authorization.k8s.io_ClusterRole' }] } } }).map(e => `${e.ns}/${e.name}/${e.group}/${e.kind}`).join() === 'media/seerr/apps/Deployment,/x/rbac.authorization.k8s.io/ClusterRole', 'inventoryOf: Flux ids, cluster-scoped ones too');
   ok(V.buildOf(null, 'x') === null && V.buildOf([], 'x').state === 'none' && V.buildOf([{ path: 'x', status: 'completed', conclusion: 'success', created_at: '1', updated_at: '2026-01-01T00:00:00Z' }], 'x').state === 'success', 'buildOf: the build run for a commit');
+}
+
+// ── 12. story 1600: older failures, versions a later merge replaced, idle runners ────────────
+{
+  const OWN = { own: true, cfg: { write_history_events: true } };
+  const reverts = r => r.events.some(e => e.type === 'verification-failed');
+  // a. #5523: a Kustomization of the target that failed long before the merge
+  const seerr = 'media/seerr', a0 = await twice(withOlder(world(), seerr), { prs: [4869], ...OWN });
+  const a1 = a0.b.rec(4869), said = factOf(a1, 'applied');
+  ok(a1.verdict === 'verified' && !reverts(a0.a) && !reverts(a0.b), '1600 a: a Kustomization that failed before the merge for the same reason does not fail the update', a1.why);
+  ok(said.result === 'pass' && /^failing since before the merge: Kustomization dev-env-system\/dev-env-h7-metadata-audit: the same manifests failed the same health check since 2026-10-13T21:06:38Z \(Job dev-env-system\/dev-env-h7-metadata-audit-1013a, failed at 2026-10-13T21:06:34Z\); media\/seerr applied/.test(said.detail), '1600 a: the applied fact names the older failure first', said.detail);
+  const after = '2026-11-13T03:30:00Z', real = fz.older.ks.status.history[0];
+  const names = (k, list) => { for (const c of k.status.conditions) c.message = c.message.replace(/\[.*\]/, `[${list}]`); };
+  const jobText = "Job/dev-env-system/dev-env-h7-metadata-audit-1013a status: 'Failed'";
+  for (const [what, edit] of [
+    ['began failing after the merge', (k, j) => { k.status.history[0].firstReconciled = after; j.status.conditions[1].lastTransitionTime = after; }],
+    ['has new manifests since the merge', k => { k.status.history = [{ ...k.status.history[0], digest: `sha256:${'1'.repeat(64)}`, firstReconciled: after }, { ...real, lastReconciled: '2026-11-13T03:00:00Z' }]; }],
+    ['fails for another reason since the merge', k => { k.status.history = [{ ...k.status.history[0], lastReconciledStatus: 'ReconciliationFailed', firstReconciled: after }, { ...real, lastReconciled: '2026-11-13T03:00:00Z' }]; for (const c of k.status.conditions) if (c.status === 'False') c.reason = 'ReconciliationFailed'; }],
+    ['fails before the health check, which the history does not record', k => { for (const c of k.status.conditions) if (c.status === 'False') c.reason = 'BuildFailed'; }],
+    ['fails to apply since long ago, not in its health check', k => { k.status.history[0].lastReconciledStatus = 'ReconciliationFailed'; for (const c of k.status.conditions) if (c.status === 'False') c.reason = 'ReconciliationFailed'; }],
+    ['was healthy in between', k => { k.status.history.push({ ...real, lastReconciledStatus: 'ReconciliationSucceeded', lastReconciled: after }); }],
+    ['was last recorded at another revision than the attempted one', k => { k.status.history[0].metadata.revision = `main@sha1:${'2'.repeat(40)}`; }],
+    ['has a second failing part', k => names(k, `${jobText}, Deployment/media/seerr status: 'InProgress'`)],
+    ['names no failing part', k => names(k, '')],
+    ['names something else than a Job', k => names(k, "Deployment/media/seerr status: 'Failed'")],
+    ['has its Job made again after the merge', (k, j) => { j.status.conditions[1].lastTransitionTime = after; }],
+    ['has a Job that is gone', (k, j, w) => { w.pods['dev-env-system'].jobs.items = []; }],
+    ['has no history', k => { delete k.status.history; }],
+  ]) {
+    const r = await twice(withOlder(world(), seerr, edit), { prs: [4869], ...OWN });
+    const rec = r.b.rec(4869);
+    ok(rec.verdict === 'failed' && rec.failing[0].class === 'not-applied' && rec.attribution === 'own-regression' && reverts(r.b), `1600 a: a Kustomization that ${what} still fails the update`, rec.why);
+  }
+  // proved, but not to the end: cannot tell, and nothing is owed
+  const second = { apiVersion: 'batch/v1', kind: 'Job', name: 'two', namespace: 'dev-env-system' };
+  const alsoFailed = (k, j, w) => { const b = structuredClone(j); b.metadata.name = 'two'; b.status.conditions[1].lastTransitionTime = after; w.pods['dev-env-system'].jobs.items.push(b); k.spec.healthChecks.push(second); };
+  for (const [what, says, edit] of [
+    ['the Jobs cannot be read on either tick', /when Job dev-env-system\/dev-env-h7-metadata-audit-1013a failed \(Jobs in dev-env-system could not be read\)/, (k, j, w) => { w.fail = { jobs: true }; }],
+    ['its health check also reads a Job that it does not name, which failed after the merge', /whether anything else of it fails/, alsoFailed],
+    ['its health check also reads a Deployment', /whether anything else of it fails/, k => { k.spec.healthChecks.push({ ...second, kind: 'Deployment' }); }],
+    ['its health check waits for everything it applies', /whether anything else of it fails/, k => { k.spec.wait = true; }],
+    ['its health check also reads another kind of the Job\'s name', /whether anything else of it fails/, k => { k.spec.healthChecks.push({ ...k.spec.healthChecks[0], kind: 'Deployment' }); }],
+    ['it lists no health check any more', /whether anything else of it fails/, k => { delete k.spec.healthChecks; }],
+  ]) {
+    const r = await twice(withOlder(world(), seerr, edit), { prs: [4869], ...OWN }), rec = r.b.rec(4869), f = factOf(rec, 'applied');
+    ok(rec.verdict === 'cannot-tell' && f.result === 'unreadable' && says.test(f.detail) && !r.a.events.length && !r.b.events.length, `1600 a: cannot tell, and no revert, when ${what}`, `${rec.verdict} ${f.detail}`);
+  }
+  const both = withOlder(world(), seerr), own = ksOf(both, seerr);
+  own.status.lastAppliedRevision = `main@sha1:${fx.oldest_commit.sha}`; own.status.conditions = [{ type: 'Ready', status: 'False', reason: 'ReconciliationFailed', message: 'dry-run failed' }];
+  const bothRec = (await twice(both, { prs: [4869] })).b.rec(4869);
+  ok(bothRec.verdict === 'failed' && /Kustomization media\/seerr attempted/.test(bothRec.why + factOf(bothRec, 'applied').detail), '1600 a: an older failure does not hide a new one beside it', factOf(bothRec, 'applied').detail);
+
+  // b. #5166: a later merge on main put another version in place
+  const file = 'kubernetes/main/apps/media/seerr/app/helmrelease.yaml', repo = 'ghcr.io/seerr-team/seerr', to = views([4869])[0].body.match(/→ `([^`]+)`/)?.[1] ?? 'v3.5.2';
+  const bump = (x, y) => `@@ -20,6 +20,7 @@ spec:\n           app:\n             image:\n               repository: ${repo}\n-              tag: ${x}\n+              # why\n+              tag: ${y}\n             env:`;
+  const c = (n, patch, more = {}) => ({ sha: String(n).repeat(40), at: iso(T1 - 3600e3 + n * 60e3), subject: `feat: change ${n}`, pr: 9000 + n, files: [file], patches: { [file]: patch }, ...more });
+  const runs = (w, version) => { w.merge = { [file]: bump('v3.5.1', to) }; for (const p of podsIn(w, 'media', 'seerr-')) p.spec.containers[0].image = `${repo}:${version}`; return w; };
+  const b1 = await tick(runs(later(world(), c(5, bump(to, 'v4.0.0')), c(6, '@@ -40,3 +40,3 @@\n-  replicas: 0\n+  replicas: 1')), 'v4.0.0'), { prs: [4869], ...OWN });
+  const r1 = b1.rec(4869), i1 = factOf(r1, 'image');
+  ok(r1.verdict === 'replaced' && r1.final && !r1.needs_person && i1.result === 'not-applicable' && !i1.class && new RegExp(`${to} was replaced by v4\\.0\\.0 \\(55555555 #9005, a later merge on main\\)`).test(i1.detail), '1600 b: a version that a later merge on main replaced closes as replaced', `${r1.verdict} ${i1.detail}`);
+  ok(r1.replaced_by?.[0]?.to === 'v4.0.0' && r1.replaced_by?.[0]?.pr === 9005 && b1.summary.verdicts.replaced?.includes(4869) && !b1.summary.verdicts.failed.length && /replaced #4869/.test(V.verifyLine(b1.summary)) && /REPLACED at/.test(b1.table), '1600 b: the record, the count, the line and the table say replaced', V.verifyLine(b1.summary));
+  const p1 = planWith(b1.doc, b1.events, iso(T1));
+  ok(b1.events.length === 1 && b1.events[0].type === 'escalated' && b1.events[0].class === 'replaced' && p1.ok && stateOf(p1.doc, b1.events[0].item_id) === 'escalated', '1600 b: on the lane\'s own merge it is a legal event for a person, never a failed one, so no revert is owed', JSON.stringify(b1.events));
+  const practised = () => { const w = runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v4.0.0'); w.installed = [{ sha: '9'.repeat(40), at: '2026-11-13T03:00:00Z' }]; return w; };
+  const first = await tick(practised(), { prs: [4869], onlyPrs: null }), again = await tick(practised(), { prs: [4869], onlyPrs: null, now: T2, prev: first.memory });
+  ok(first.rec(4869).verdict === 'replaced' && first.rec(4869).practice && first.events.length === 0 && !again.summary.evaluated.includes(4869) && again.summary.kept_final === 1, '1600 b: a replaced practice merge is closed: no event, and the next tick does not judge it again', JSON.stringify([again.summary.evaluated, again.summary.kept_final]));
+  for (const [what, w] of [
+    ['no later merge set it', runs(later(world(), c(5, '@@ -40,3 +40,3 @@\n-  replicas: 0\n+  replicas: 1')), 'v4.0.0')],
+    ['the later merge set another version than the running one', runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v3.9.9')],
+    ['the app never left the version before the update', runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v3.5.1')],
+    ['a person took the update back: the later merge set the version before it', runs(later(world(), c(5, bump(to, 'v3.5.1'))), 'v3.5.1')],
+    ['main put the update back in a patch that shows no repository', runs(later(world(), c(5, bump(to, 'v4.0.0')), c(6, `@@ -24,3 +24,3 @@\n               # a long comment\n-              tag: v4.0.0\n+              tag: ${to}\n             env:`)), 'v4.0.0')],
+    ['main put the update back in a patch that shows only another image', runs(later(world(), c(5, bump(to, 'v4.0.0')), c(6, `@@ -20,7 +20,7 @@\n           side:\n             image:\n               repository: ghcr.io/example/other\n           app:\n             image:\n-              tag: v4.0.0\n+              tag: ${to}`)), 'v4.0.0')],
+    ['the patch of the update itself cannot be read', Object.assign(runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v4.0.0'), { merge: {} })],
+    ['main put the update back after the later merge', runs(later(world(), c(5, bump(to, 'v4.0.0')), c(6, bump('v4.0.0', to))), 'v4.0.0')],
+    ['the later merge did not take the update\'s version out', runs(later(world(), c(5, bump('v1.0.0', 'v4.0.0'))), 'v4.0.0')],
+    ['the later merge changed another image', runs(later(world(), c(5, bump(to, 'v4.0.0').replace(repo, 'ghcr.io/example/other'))), 'v4.0.0')],
+    ['the later merge pinned another digest', runs(later(world(), c(5, bump(to, `v4.0.0@sha256:${'a'.repeat(64)}`))), `v4.0.0@sha256:${'b'.repeat(64)}`)],
+    ['the newest later merge cannot be read', runs(later(world(), c(5, bump(to, 'v4.0.0')), c(6, undefined)), 'v4.0.0')],
+    ['more than 10 later merges changed the file', runs(later(world(), c(5, bump(to, 'v4.0.0')), ...Array.from({ length: 10 }, (_, i) => c(i % 10, '@@ -40 +40 @@\n-  a: 0\n+  a: 1', { sha: `${i}e`.repeat(20) }))), 'v4.0.0')],
+    ['GitHub gives no patch', runs(later(world(), c(5, undefined)), 'v4.0.0')],
+    ['GitHub does not answer', runs(Object.assign(later(world(), c(5, bump(to, 'v4.0.0'))), { fail: { log: true } }), 'v4.0.0')],
+    ['the later merge changed another file', runs(later(world(), c(5, bump(to, 'v4.0.0'), { files: ['kubernetes/main/apps/media/seerr/app/other.yaml'], patches: { 'kubernetes/main/apps/media/seerr/app/other.yaml': bump(to, 'v4.0.0') } })), 'v4.0.0')],
+  ]) {
+    const r = (await tick(w, { prs: [4869], ...OWN })).rec(4869);
+    ok(r.verdict === 'failed' && r.failing.some(f => f.class === 'wrong-image') && !r.replaced_by, `1600 b: a wrong image still fails when ${what}`, r.why);
+  }
+  const unfetched = runs(world(), 'v4.0.0'); unfetched.extraCommits = [c(5, bump(to, 'v4.0.0'))];
+  ok((await tick(unfetched, { prs: [4869] })).rec(4869).failing?.[0]?.class === 'wrong-image', '1600 b: a later merge that Flux does not have yet replaced nothing');
+  const alone = await tick(runs(world(), 'v3.5.1'), { prs: [4869], ...OWN });
+  ok(alone.rec(4869).attribution === 'own-regression' && reverts(alone), '1600 b: a wrong image with no later merge behind it still starts the revert');
+  const crash = runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v4.0.0');
+  for (const p of podsIn(crash, 'media', 'seerr-')) { p.metadata.creationTimestamp = iso(T1 - 1800e3); Object.assign(p.status.containerStatuses[0], { ready: false, restartCount: 9, state: { waiting: { reason: 'CrashLoopBackOff' } } }); }
+  const cr = await tick(crash, { prs: [4869], ...OWN });
+  ok(cr.rec(4869).verdict === 'failed' && cr.rec(4869).attribution === 'cannot-tell-which-change' && !reverts(cr), '1600 b: a crash loop of the newer version is still said, and never reverts the older update', cr.rec(4869).why);
+  // a chart that a later merge replaced, through the OCIRepository's tag
+  const cfile = views([4873])[0].files[0].path, chartName = V.candidatesOf(V.docOf(views([4873]), { repo: REPO, rules, at: iso(T1) }), { practice: true, since: 0 }).list[0].packages[0].name;
+  const oci = (x, y) => ({ [cfile]: `@@ -8,5 +8,5 @@ spec:\n   ref:\n-    tag: ${x}\n+    tag: ${y}\n   url: oci://${chartName}` });
+  const charted = () => Object.assign(later(world(), { ...c(5), files: [cfile], patches: oci('42.4.0', '43.0.0') }), { merge: oci('42.3.0', '42.4.0') });
+  const move = (w, released = () => '43.0.0', source = () => '43.0.0') => { w.charts = []; for (const h of w.hr.items.filter(x => x.status.history?.[0]?.chartName === 'traefik')) {
+    const external = /external/.test(h.metadata.name);
+    h.status.history[0].chartVersion = released(external);
+    w.charts.push({ metadata: { name: h.spec.chartRef?.name ?? `${h.metadata.namespace}-${h.metadata.name}`, namespace: h.spec.chartRef?.namespace ?? h.metadata.namespace, generation: 1 }, status: { observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True' }], artifact: { revision: `${source(external)}@sha256:${'a'.repeat(64)}` } } });
+  } return w; };
+  const chartOf = async w => (await tick(w, { prs: [4873] })).rec(4873), ch = await chartOf(move(charted()));
+  ok(ch.verdict === 'replaced' && ch.replaced_by?.[0]?.to === '43.0.0', '1600 b: a chart that a later merge replaced closes as replaced', `${ch.why} ${factOf(ch, 'image').detail}`);
+  const stale = await chartOf(move(charted(), () => '42.3.0'));
+  ok(stale.failing?.[0]?.class === 'wrong-image' && !stale.replaced_by, '1600 b: releases still on the chart from before the update are a wrong image, though the source moved on', factOf(stale, 'image').detail);
+  const one = external => (external ? '43.0.0' : '42.4.0'), half = await chartOf(move(charted(), one, one));
+  ok(!half.final && factOf(half, 'image').result === 'pass' && factOf(half, 'image').replaced_by?.[0]?.to === '43.0.0' && /traefik-internal runs chart traefik 42\.4\.0/.test(factOf(half, 'image').detail), '1600 b: one of two releases replaced: the other one is judged on', `${half.verdict} ${factOf(half, 'image').detail}`);
+  ok((await tick(move(world()), { prs: [4873] })).rec(4873).failing?.[0]?.class === 'wrong-image', '1600 b: a chart on another version with no later merge behind it still fails');
+  const behind = await chartOf(move(charted(), () => '43.0.0', () => '44.0.0'));
+  ok(behind.failing?.[0]?.class === 'wrong-image' && !behind.replaced_by, '1600 b: a release that does not run what its source has now is no proof, whatever put its chart there', factOf(behind, 'image').detail);
+
+  // the real patches of #5643 and #5647
+  const R = fz.replaced, patch = R.later[1].patch, count = sign => Object.entries(Object.groupBy(V.patchPins(patch, sign, V.normRepo(R.package)), x => x.tag)).map(([t, l]) => `${t} x${l.length}`).join();
+  ok(count('+') === '18.0.3-slim x4' && count('-') === '17.9.12-slim x3', '1600 b: the real patch of #5643 is read, through a comment line between repository and tag', `${count('+')} ${count('-')}`);
+  ok(V.patchPins('@@ -1 +1 @@\n chart: traefik\n-version: 42.4.0\n+version: "43.0.0" # note', '+', 'traefik')[0].tag === '43.0.0' && V.patchPins('@@ -1 +1 @@\n-  - image: a/b:1\n+  - image: a/b:2', '+', 'a/b')[0].tag === '2' && V.patchPins('@@ -1 +1 @@\n+tag: 2', '+', 'a/b')[0].repo === null, '1600 b: a chart version and an image line are read; a tag whose image is not shown belongs to nobody');
+  const tied = lines => V.patchPins(`@@ -1 +1 @@\n${lines}`, '+', 'a/b').map(x => x.repo ?? 'nobody').join() || 'another';
+  for (const [what, lines, whose] of [
+    ['of its own block', ' image:\n   repository: a/b\n+  tag: 2', 'a/b'],
+    ['of another hunk', ' repository: a/b\n-tag: 1\n@@ -9 +9 @@\n+tag: 2', 'nobody'],
+    ['of the block above', ' one:\n   repository: a/b\n two:\n+  tag: 2', 'nobody'],
+    ['of the list entry above', ' - repository: a/b\n+- tag: 2', 'nobody'],
+    ['of its own list entry, below the tag', ' - tag: 1\n   repository: c/d\n+- tag: 2\n   repository: a/b', 'a/b'],
+    ['of another image in its own block', ' - repository: a/b\n   tag: 1\n - repository: c/d\n+  tag: 2', 'another'],
+    ['outside its block', ' url: a/b\n image:\n+  tag: 2', 'nobody'],
+  ]) ok(tied(lines) === whose, `1600 b: a tag belongs to the image ${what}`, tied(lines));
+  const ref = V.parseImage(R.running), w5166 = { kind: 'Deployment', ns: 'frontend', name: 'openproject-web' };
+  const log = [...R.later.map(x => ({ sha: x.sha, pr: x.pr })), { sha: R.merge_commit, pr: 5166 }];
+  const ctx = (o = {}) => ({ now: T1, cfg: { min_stable_seconds: 600 }, fileLog: f => (f === R.file ? log : null), patchOf: sha => (sha === R.merge_commit ? R.merge_patch : R.later.find(x => x.sha === sha)?.patch ?? null), pods: () => null, ...o });
+  const cand = { type: 'patch', packages: [{ name: R.package, to: R.to }] };
+  const u = (pkgs, hits) => ({ hits, crons: [], charts: [], runners: [], pkgs });
+  const at = { merge_commit: R.merge_commit, files: [R.file] }, hit = { pkg: cand.packages[0], w: w5166, pod: 'openproject-web-1', container: 'app', image: R.running, ...ref };
+  const kept = { ...hit, container: 'before-upgrade', image: `${R.package}:${R.to}`, ...V.parseImage(`${R.package}:${R.to}`) };
+  const f5166 = V.factImage(cand, u(cand.packages, [hit, kept]), new Map(), ctx(), {}, {}, at);
+  ok(f5166.result === 'pass' && f5166.replaced_by?.[0]?.pr === 5643 && /17\.9\.12-slim was replaced by 18\.0\.3-slim \(73f1e85b #5643, a later merge on main\); 1 place\(s\) still run it/.test(f5166.detail), '1600 b: the real case #5166 is replaced by #5643, but for one init container, which is judged on', f5166.detail);
+  ok(V.factImage(cand, u(cand.packages, [hit]), new Map(), ctx(), {}, {}, at).class === 'wrong-image', '1600 b: the same without that container: main names the update in a place that does not run it');
+  ok(V.factImage(cand, u(cand.packages, [hit, kept]), new Map(), ctx({ patchOf: sha => (sha === R.later[1].sha ? null : sha === R.merge_commit ? R.merge_patch : R.later[0].patch) }), {}, {}, at).class === 'wrong-image'
+    && V.factImage(cand, u(cand.packages, [hit, kept]), new Map(), ctx(), {}, {}, null).class === 'wrong-image', '1600 b: the same facts without the proof, or without the question, are a wrong image');
+  // two packages: one replaced, the other judged as ever
+  const two = { type: 'patch', packages: [cand.packages[0], { name: 'docker.io/example/other', to: '2.0.0' }] };
+  const other = tag => ({ pkg: two.packages[1], w: w5166, pod: 'p', container: 'x', image: `docker.io/example/other:${tag}`, repo: 'example/other', tag, digest: null });
+  const good = V.factImage(two, u(two.packages, [hit, kept, other('2.0.0')]), new Map(), ctx(), {}, {}, at), wrong = V.factImage(two, u(two.packages, [hit, kept, other('1.0.0')]), new Map(), ctx(), {}, {}, at);
+  const F = (fact, result) => ({ fact, result, detail: 'd' }), none = { complete: true, changes: [] };
+  ok(good.result === 'pass' && V.verdictOf([good, F('stable', 'waiting')], none).verdict === 'not-yet' && V.verdictOf([good, F('stable', 'unreadable')], none).verdict === 'cannot-tell' && V.verdictOf([good, F('stable', 'pass')], none).verdict === 'replaced', '1600 b: with one of two packages replaced the rest is judged to the end, and it is never verified');
+  const wv = V.verdictOf([wrong], none);
+  ok(wrong.result === 'fail' && wrong.class === 'wrong-image' && wv.verdict === 'failed' && wv.attribution === 'cannot-tell-which-change', '1600 b: a wrong second package fails, and a replaced update is never its own regression', wv.why);
+
+  // one update in several places. commits: { file: patch }, the merge first, then the later ones
+  const pin = (...pairs) => pairs.map(([x, y]) => `@@ -9,4 +9,4 @@\n image:\n   repository: ${repo}\n-  tag: ${x}\n+  tag: ${y}`).join('\n'), up = ['v3.5.1', 'v3.5.2'], on4 = ['v3.5.2', 'v4.0.0'], on5 = ['v3.5.2', 'v5.0.0'];
+  const lab = (places, commits, { type = 'patch', pkg = {}, files = Object.keys(commits[0]), own_image } = {}) => {
+    const p = { name: repo, from: 'v3.5.1', to: 'v3.5.2', ...pkg }, id = i => String(i).repeat(40);
+    const all = Object.entries(places).map(([name, tag]) => ({ pkg: p, w: { kind: /^cron/.test(name) ? 'CronJob' : 'Deployment', ns: 'media', name }, cj: {}, pod: `${name}-1`, container: 'app', image: `${repo}:${tag}`, ...V.parseImage(`${repo}:${tag}`) }));
+    const c = { now: T1, cfg: { min_stable_seconds: 600 }, patchOf: (sha, f) => commits[Number(sha[0])]?.[f] ?? null, fileLog: f => commits.map((x, i) => ({ sha: id(i), pr: 100 + i, has: f in x })).filter(x => x.has).reverse() };
+    return V.factImage({ type, packages: [p], own_image }, { hits: all.filter(x => x.w.kind !== 'CronJob'), crons: all.filter(x => x.w.kind === 'CronJob'), charts: [], runners: [] }, new Map(), c, {}, {}, { merge_commit: id(0), files });
+  };
+  const WHOLE = 'not-applicable', PART = 'pass', BAD = 'fail', many = (n, x) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}`, pin(x)]));
+  const Y = 'kubernetes/main/apps/media/web/app/helmrelease.yaml', Y2 = 'kubernetes/main/apps/media/worker/app/kustomization.yaml', noFrom = { pkg: { from: null } }, D = x => `sha256:${x.repeat(64)}`;
+  const newTag = v => `@@ -4,3 +4,3 @@\n images:\n   - name: x\n-    newTag: v3.5.1\n+    newTag: ${v}`;
+  for (const [what, want, by, ...input] of [
+    // the history does not always hold the version from before the update; the update's own patch does
+    ['taken back by a person, the history without the version from before', BAD, '', { web: 'v3.5.1' }, [{ a: pin(up) }, { a: pin(['v3.5.2', 'v3.5.1']) }], noFrom],
+    ['taken back with another digest, the history without the version from before', BAD, '', { web: `v3.5.1@${D('c')}` }, [{ a: pin([`v3.5.1@${D('0')}`, 'v3.5.2']) }, { a: pin(['v3.5.2', `v3.5.1@${D('c')}`]) }], noFrom],
+    ['one of two apps taken back, the history without the version from before', BAD, '', { web: 'v3.5.1', worker: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(['v3.5.2', 'v3.5.1']) }], noFrom],
+    ['really replaced, the history without the version from before', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(on4) }], noFrom],
+    // a form that patchPins does not read is no proof; other files and comments are no place of the update
+    ['a second manifest names the update as newTag, its app moved by hand', BAD, '', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ [Y]: pin(up), [Y2]: newTag('v3.5.2') }, { [Y]: pin(on4) }]],
+    ['a later merge put the update back as a flow map', BAD, '', { web: 'v4.0.0' }, [{ [Y]: pin(up) }, { [Y]: pin(on4) }, { [Y]: `@@ -9,3 +9 @@\n-image:\n-  repository: ${repo}\n-  tag: v4.0.0\n+image: { repository: ${repo}, tag: v3.5.2 }` }]],
+    ['another version as newTag beside it', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ [Y]: pin(up), [Y2]: newTag('v3.5.2-cuda') }, { [Y]: pin(on4) }]],
+    ['a Dockerfile, a workflow and comments name the update too', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ [Y]: `${pin(up)}\n@@ -40 +40,2 @@\n+# since v3.5.2\n+  x: 1 # v3.5.2`, 'scripts/x/Dockerfile': '@@ -1 +1 @@\n-ARG V=v3.5.1\n+ARG V=v3.5.2', '.github/workflows/x.yaml': '@@ -1 +1 @@\n-  version-of-x: v3.5.1\n+  version-of-x: v3.5.2' }, { [Y]: pin(on4) }]],
+    // only a line of this image at the update's version leaves the update
+    ['moved by hand while a later merge moved another place of the image off another version', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(['v3.0.0', 'v4.0.0']) }]],
+    ['moved by hand while a later merge took out the same version of an image its patch does not show', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: '@@ -9,3 +9,2 @@\n x: 1\n-  tag: v3.5.2' }, { a: pin(['v3.0.0', 'v4.0.0']) }]],
+    ['two apps in two files, one replaced', PART, 'v4.0.0', { web: 'v4.0.0', worker: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
+    ['two apps in two files, both replaced', WHOLE, 'v4.0.0', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on4) }]],
+    ['two apps in two files, each replaced by another version', WHOLE, 'v4.0.0,v5.0.0', { web: 'v4.0.0', worker: 'v5.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on5) }]],
+    ['the second app moved by hand to the same version, its file still names the update', BAD, '', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
+    ['the second of three apps moved by hand, the third runs the update', BAD, '', { web: 'v4.0.0', worker: 'v4.0.0', third: 'v3.5.2' }, [{ a: pin(up), b: pin(up), c: pin(up) }, { a: pin(on4) }]],
+    ['one app replaced, the other on a version nobody set', BAD, '', { web: 'v4.0.0', worker: 'v9.9.9' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on5) }]],
+    ['one app replaced, the other never left the version before', BAD, '', { web: 'v4.0.0', worker: 'v3.5.1' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }, { b: pin(on4) }]],
+    ['one file with two apps, one replaced', PART, 'v4.0.0', { web: 'v4.0.0', worker: 'v3.5.2' }, [{ a: pin(up, up) }, { a: pin(on4) }]],
+    ['one file with two apps, the second moved by hand', BAD, '', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ a: pin(up, up) }, { a: pin(on4) }]],
+    ['one file with two apps, both replaced by two merges', WHOLE, 'v4.0.0', { web: 'v4.0.0', worker: 'v4.0.0' }, [{ a: pin(up, up) }, { a: pin(on4) }, { a: pin(on4) }]],
+    ['two CronJobs, one replaced', PART, 'v4.0.0', { cron1: 'v4.0.0', cron2: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
+    ['two CronJobs, both replaced', WHOLE, 'v4.0.0', { cron1: 'v4.0.0', cron2: 'v4.0.0' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4), b: pin(on4) }]],
+    ['a CronJob on a version nobody set', BAD, '', { cron1: 'v4.0.0' }, [{ a: pin(up) }]],
+    ['an app replaced, a CronJob of the same image on the update', PART, 'v4.0.0', { web: 'v4.0.0', cron1: 'v3.5.2' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
+    ['an app on the update, a CronJob of the same image replaced', PART, 'v4.0.0', { web: 'v3.5.2', cron1: 'v4.0.0' }, [{ a: pin(up), b: pin(up) }, { b: pin(on4) }]],
+    ['an app replaced, a CronJob of the same image on a version nobody set', BAD, '', { web: 'v4.0.0', cron1: 'v9.9.9' }, [{ a: pin(up), b: pin(up) }, { a: pin(on4) }]],
+    ['a file of the same merge that never named this image', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [{ a: pin(up), b: '@@ -1 +1 @@\n-x: 1\n+x: 2' }, { a: pin(on4) }]],
+    ['a file of the merge without a patch', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up), b: undefined }, { a: pin(on4) }]],
+    ['a later tag line of an image its patch does not show', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(on4) }, { a: '@@ -9,2 +9,2 @@\n # why\n-  tag: v1\n+  tag: v9' }]],
+    ['ten files, all replaced', WHOLE, 'v4.0.0', { web: 'v4.0.0' }, [many(10, up), many(10, on4)]],
+    ['eleven files, all replaced', BAD, '', { web: 'v4.0.0' }, [many(11, up), many(11, on4)]],
+    ['no files handed in', BAD, '', { web: 'v4.0.0' }, [{ a: pin(up) }, { a: pin(on4) }], { files: null }],
+  ]) {
+    const f = lab(...input);
+    ok(f.result === want && (f.replaced_by || []).map(x => x.to).join() === by && (want !== BAD || f.class === 'wrong-image') && (want === PART) === /1 place\(s\) still run it/.test(f.detail), `1600 b: ${what}: ${want}`, `${f.result} ${f.detail} ${JSON.stringify(f.replaced_by)}`);
+  }
+  // only a CronJob whose own package was proved to be replaced is left out of the runs to judge
+  const cj = (name, tag) => ({ pkg: { name, to: 'v3.5.2' }, ...V.parseImage(`${name}:${tag}`) }), left = by => V.cronsLeft([cj(repo, 'v3.5.2'), cj(repo, 'v4.0.0'), cj('ghcr.io/a/b', 'v4.0.0')], by, 'patch').map(c => `${c.repo.split('/').pop()}:${c.tag}`).join();
+  ok(left({}) === 'seerr:v3.5.2,seerr:v4.0.0,b:v4.0.0' && left({ replaced_by: [{ name: repo }] }) === 'seerr:v3.5.2,b:v4.0.0', '1600 b: a CronJob on another version is left out only when that was proved for its own image', `${left({})} ${left({ replaced_by: [{ name: repo }] })}`);
+  const stray = lab({ web: 'v3.5.2', cron1: 'v9.9.9' }, [{ a: pin(up), b: pin(up) }, { b: pin(on4) }]);
+  ok(stray.result === 'pass' && !stray.replaced_by, '1600 b: an app on the update, a CronJob on a version nobody set: no replacement, so its run is still awaited', stray.detail);
+  // the words: a digest is told by its digest, a build of our own image as a build
+  const d = x => `3.14-slim@sha256:${x.repeat(64)}`, digests = { type: 'digest', pkg: { from: '0'.repeat(7), to: 'a'.repeat(7) } };
+  const dig = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], digests), retag = lab({ web: `3.15-slim@sha256:${'c'.repeat(64)}` }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), `3.15-slim@sha256:${'c'.repeat(64)}`]) }], digests), built = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], { ...digests, own_image: true });
+  ok(dig.replaced_by?.[0]?.to === 'bbbbbbb' && / aaaaaaa was replaced by bbbbbbb \(/.test(dig.detail) && retag.replaced_by?.[0]?.to === '3.15-slim' && built.replaced_by?.[0]?.to === 'a newer build' && /was replaced by a newer build \(/.test(built.detail), '1600 b: a new digest on the same tag is told by the digest, a new tag by the tag, an own image as a newer build', `${dig.detail} | ${retag.detail} | ${built.detail}`);
+  ok(lab({ web: d('0') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('0')]) }], digests).class === 'wrong-image', '1600 b: the digest from before the update put back is not a replacement');
+  const nameless = { type: 'digest', pkg: { from: null, to: 'a'.repeat(7) } }, back = lab({ web: d('0') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('0')]) }], nameless), on = lab({ web: d('b') }, [{ a: pin([d('0'), d('a')]) }, { a: pin([d('a'), d('b')]) }], nameless);
+  ok(back.class === 'wrong-image' && on.replaced_by?.[0]?.to === 'bbbbbbb', '1600 b: nor when the history does not hold it, and a newer digest on the same tag still is one', `${back.detail} | ${on.detail}`);
+  ok(lab({ web: d('b') }, [{ [Y]: pin([d('0'), d('a')]), [Y2]: `@@ -4 +4 @@\n-    digest: ${D('0')}\n+    digest: ${D('a')}` }, { [Y]: pin([d('a'), d('b')]) }], digests).class === 'wrong-image', '1600 b: a digest in a form that is not read is no proof either');
+  // two Deployments of one file: web replaced, worker on the update and down, then well
+  const pair = up => {
+    const w = runs(later(world(), c(5, bump(to, 'v4.0.0'))), 'v4.0.0'), dep = structuredClone(w.controllers.deployments.items.find(x => x.metadata.name === 'seerr'));
+    w.merge = { [file]: `${bump('v3.5.1', to)}\n${bump('v3.5.1', to)}` };
+    hrOf(w, seerr).status.inventory.entries.push({ id: 'media_seerr-worker_apps_Deployment', v: 'v1' });
+    dep.metadata.name = 'seerr-worker'; Object.assign(dep.status, { readyReplicas: up, availableReplicas: up }); w.controllers.deployments.items.push(dep);
+    for (const p of podsIn(w, 'media', 'seerr-')) {
+      const q = structuredClone(p); Object.assign(q.metadata, { name: 'seerr-worker-1', uid: 'u-worker', ownerReferences: [{ kind: 'ReplicaSet', name: `seerr-worker-${q.metadata.labels['pod-template-hash']}` }] });
+      q.spec.containers[0].image = `${repo}:${to}`; q.status.containerStatuses[0].ready = !!up; for (const x of q.status.conditions) if (/Ready$/.test(x.type)) x.status = up ? 'True' : 'False';
+      w.pods.media.pods.items.push(q);
+    }
+    return w;
+  };
+  const down = (await twice(pair(0), { prs: [4869], ...OWN })).b.rec(4869), well = await twice(pair(1), { prs: [4869], ...OWN });
+  ok(!down.final && down.verdict !== 'replaced' && factOf(down, 'image').result === 'pass' && factOf(down, 'rollout').result !== 'pass', '1600 b: web replaced, worker 0/1 on the update: the worker is judged on, nothing is final', `${down.verdict} ${factOf(down, 'rollout').detail}`);
+  ok(!well.a.rec(4869).final && well.b.rec(4869).verdict === 'replaced' && factOf(well.b.rec(4869), 'stable').result === 'pass', '1600 b: with the worker well it closes only after its second stable read', `${well.a.rec(4869).verdict} ${well.b.rec(4869).why}`);
+
+  // c. #5591: runner pods exist only while a job runs
+  const RUN = 'ghcr.io/thaynes43/actions-runner', merge = 'c9'.repeat(20), rfile = 'kubernetes/main/apps/arc-runners/sigo-alumni/app/helmrelease.yaml';
+  const rview = { number: 9400, state: 'MERGED', title: `fix(container): update image ${RUN} to 0.1.4`, author: { login: 'app/renovate' }, mergedAt: '2026-11-13T06:00:00Z', mergedBy: { login: 'app/renovate' }, mergeCommit: { oid: merge }, labels: [{ name: 'type/patch' }], body: `| Package | Update | Change |\n|---|---|---|\n| ${RUN} | patch | \`0.1.3\` → \`0.1.4\` |\n`, files: [{ path: rfile }], changedFiles: 1 };
+  const arc = (edit = () => {}, ...commits) => {
+    const w = world(), h = structuredClone(fz.runners.hr), k = { metadata: { name: 'arc-sigo-alumni', namespace: 'arc-runners', generation: 1 }, spec: { path: './kubernetes/main/apps/arc-runners/sigo-alumni/app', sourceRef: { kind: 'GitRepository', name: 'haynes-ops', namespace: 'flux-system' } },
+      status: { observedGeneration: 1, conditions: [{ type: 'Ready', status: 'True' }], inventory: { entries: [{ id: 'arc-runners_arc-sigo-alumni_helm.toolkit.fluxcd.io_HelmRelease', v: 'v2' }] } } };
+    w.ks.items.push(k); w.hr.items.push(h); w.pods['arc-runners'] = { pods: { items: [] }, jobs: { items: [] }, cronjobs: { items: [] } };
+    later(w, { sha: merge, at: rview.mergedAt, subject: rview.title, pr: 9400, files: [rfile], patches: { [rfile]: `@@ -1 +1 @@\n-image: ${RUN}:0.1.3\n+image: ${RUN}:0.1.4` } }, ...commits);
+    edit(w, h, k);
+    return w;
+  };
+  const runner = (state, tag = '0.1.4') => ({ metadata: { name: 'arc-sigo-alumni-x-runner-y', namespace: 'arc-runners', uid: 'r1', creationTimestamp: iso(T1 - 60e3), ownerReferences: [{ kind: 'EphemeralRunner', name: 'arc-sigo-alumni-x-runner-y' }] }, spec: { containers: [{ name: 'runner', image: `${RUN}:${tag}` }] }, status: { phase: 'Pending', containerStatuses: [{ name: 'runner', restartCount: 0, state }] } });
+  const judged = async w => (await tick(w, { prs: [9400], views: [rview] })).rec(9400);
+  const c1 = await judged(arc());
+  ok(c1.verdict === 'verified' && !c1.needs_person && /HelmRelease arc-runners\/arc-sigo-alumni released ghcr\.io\/thaynes43\/actions-runner:0\.1\.4@sha256:ee66f4e4\w+ for runner pods, which exist only while a job runs \(0 now\)/.test(factOf(c1, 'image').detail), '1600 c: an idle runner set is proved from its settled HelmRelease', `${c1.why} ${factOf(c1, 'image').detail}`);
+  const c2 = await judged(arc(w => w.pods['arc-runners'].pods.items.push(runner({ running: { startedAt: iso(T1 - 50e3) } }), { ...runner({ waiting: { reason: 'ImagePullBackOff' } }, '0.1.3'), metadata: { ...runner({}).metadata, name: 'old', uid: 'r2' } })));
+  ok(c2.verdict === 'verified' && /\(1 now\)/.test(factOf(c2, 'image').detail), '1600 c: a running runner of the new version counts, one of the old version says nothing about it', factOf(c2, 'image').detail);
+  const image = h => h.spec.values.template.spec.containers[0];
+  for (const [what, edit] of [
+    ['its values name another version', (w, h) => { image(h).image = `${RUN}:0.1.3`; }],
+    ['its values name no image', (w, h) => { delete image(h).image; }],
+    ['the values were not released yet', (w, h) => { h.status.lastAttemptedConfigDigest = `sha256:${'0'.repeat(64)}`; }],
+    ['the release does not say which values it holds', (w, h) => { delete h.status.history[0].configDigest; delete h.status.lastAttemptedConfigDigest; }],
+    ['its last release is not deployed', (w, h) => { h.status.history[0].status = 'failed'; }],
+    ['other values can change the image', (w, h) => { h.spec.valuesFrom = [{ kind: 'Secret', name: 'x' }]; }],
+    ['a post-renderer can change the image', (w, h) => { h.spec.postRenderers = [{ kustomize: {} }]; }],
+    ['a runner pod of the new version cannot pull', w => { w.pods['arc-runners'].pods.items.push(runner({ waiting: { reason: 'ImagePullBackOff' } })); }],
+    ['the pods cannot be read', w => { w.fail = { pods: true }; }],
+    ['the HelmRelease makes no runner set', (w, h) => { h.status.inventory.entries = h.status.inventory.entries.filter(e => !/AutoscalingRunnerSet/.test(e.id)); }],
+    ['the target also has an ordinary app', (w, h, k) => { k.status.inventory.entries.push({ id: 'media_seerr_apps_Deployment', v: 'v1' }); }],
+  ]) {
+    const r = await judged(arc(edit));
+    ok(['cannot-tell', 'not-yet'].includes(r.verdict) && factOf(r, 'image').result !== 'pass', `1600 c: neither verified nor failed when ${what}`, `${r.verdict} ${factOf(r, 'image').detail}`);
+  }
+  const gone = world(); for (const p of podsIn(gone, 'media', 'seerr-')) p.spec.containers[0].image = 'ghcr.io/example/unrelated:1';
+  hrOf(gone, seerr).spec.values = { ...hrOf(gone, seerr).spec.values, template: { spec: { containers: [{ name: 'app', image: `${repo}:${to}` }] } } };
+  const g = (await twice(gone, { prs: [4869] })).b.rec(4869);
+  ok(g.verdict === 'cannot-tell' && /no running container, CronJob template or HelmRelease chart/.test(factOf(g, 'image').detail), '1600 c: an ordinary app whose container is missing is not excused by its HelmRelease', `${g.verdict} ${factOf(g, 'image').detail}`);
+  const c3 = await judged(arc((w, h) => { image(h).image = `${RUN}:0.1.5`; }, { ...c(7), files: [rfile], patches: { [rfile]: `@@ -1 +1 @@\n-image: ${RUN}:0.1.4\n+image: ${RUN}:0.1.5` } }));
+  ok(c3.verdict === 'replaced' && c3.replaced_by?.[0]?.to === '0.1.5', '1600 b and c: a runner image that a later merge replaced closes as replaced', c3.why);
+  const sets = (tag, edit = () => {}) => arc((w, h, k) => {
+    const b = structuredClone(h); b.metadata.name = 'arc-two'; image(b).image = `${RUN}:${tag}`; w.hr.items.push(b);
+    k.status.inventory.entries.push({ id: 'arc-runners_arc-two_helm.toolkit.fluxcd.io_HelmRelease', v: 'v2' }); edit(w);
+  }, { ...c(7), files: [rfile2], patches: { [rfile2]: `@@ -1 +1 @@\n-image: ${RUN}:0.1.4\n+image: ${RUN}:0.1.5` } });
+  const rfile2 = rfile.replace('/app/', '/two/'), withTwo = w => { const m = w.extraCommits.find(x => x.sha === merge); m.files.push(rfile2); m.patches[rfile2] = m.patches[rfile]; return w; };
+  const rview2 = { ...rview, files: [{ path: rfile }, { path: rfile2 }], changedFiles: 2 }, judged2 = async w => factOf((await tick(withTwo(w), { prs: [9400], views: [rview2] })).rec(9400), 'image');
+  const s1 = await judged2(sets('0.1.5')), s2 = await judged2(sets('0.1.5', w => w.pods['arc-runners'].pods.items.push(runner({ waiting: { reason: 'ImagePullBackOff' } })))), s3 = await judged2(sets('0.1.9'));
+  ok(s1.result === 'pass' && s1.replaced_by?.[0]?.to === '0.1.5' && /HelmRelease arc-runners\/arc-sigo-alumni released/.test(s1.detail), '1600 b and c: one of two runner sets replaced: the other one is still proved', s1.detail);
+  ok(s2.result === 'unreadable' && s3.result === 'unreadable', '1600 b and c: the other set with a stuck pod, or a set on a version nobody set, is cannot tell', `${s2.detail} | ${s3.detail}`);
+
+  // d. a replaced merge of the lane itself holds the lane: what releases it, and who is told
+  const gate = history => H.pilotHistoryRefusal({ saved: { rv: '1', doc: { meta: { backfill: { compare: { match: true } } }, items: {}, events: [] } }, marker: { backfilled_at: '2026-11-10T00:00:00Z' }, history }, T1 + 3 * DAY, rules);
+  const id = b1.events[0].item_id, resolved = (doc, from, end) => ({ ...doc, events: [...doc.events, H.makeEvent({ item_id: id, type: 'resolved', from, to: end, at: iso(T1 + doc.events.length * 60e3), actor: { kind: 'person' }, recorded_by: 'backfill', attempt: 1, reason: 'x', carrier: { repo: REPO, pr: 4869 } })] });
+  const seen = doc => { const h = H.replay(doc); return [h.errors.length, !!gate(h), N.heldItems(h).map(x => `${x.pr} ${x.state}`).join()].join(' '); };
+  ok(seen(p1.doc) === '0 true 4869 escalated' && seen(resolved(p1.doc, 'escalated', 'done')) === '0 false ', '1600 d: a replaced merge holds the lane until it is resolved to done', `${seen(p1.doc)} | ${seen(resolved(p1.doc, 'escalated', 'done'))}`);
+  ok(seen(resolved(p1.doc, 'escalated', 'closed')) === '0 true 4869 closed' && seen(resolved(p1.doc, 'escalated', 'reverted')) === '0 true 4869 reverted' && seen(resolved(resolved(p1.doc, 'escalated', 'reverted'), 'reverted', 'needed')) === '0 true 4869 needed', '1600 d: resolved to closed or reverted, and from there to needed, does not release it, and it is still told', [resolved(p1.doc, 'escalated', 'closed'), resolved(p1.doc, 'escalated', 'reverted'), resolved(resolved(p1.doc, 'escalated', 'reverted'), 'reverted', 'needed')].map(seen).join(' | '));
+  // every state the format has: whatever the gate refuses, a person is told, or a later tick settles it
+  const anchor = { pr: 1, sha: 'a'.repeat(40), at: iso(T1) }, silent = [], settles = ['failed', 'reverting', 'reverted_unverified', 'merged_unverified', 'awaiting_pin'];
+  for (const state of Object.keys(RF.machine.states)) for (const rollback of [undefined, anchor, { ...anchor, recovery: 'verified' }, { ...anchor, recovery: 'failed' }]) for (const kind of ['lane', 'person']) {
+    const history = { dups: 0, errors: [], items: new Map([['i', { item: { state, rollback, attempts: [{ actor: { kind } }], carrier: { pr: 1 } } }]]) };
+    const refused = !!gate(history), told = N.heldItems(history).length === 1, later_ = settles.includes(state) || (state === 'unknown' && !rollback);
+    if (told ? !refused : refused && !later_) silent.push(`${state}/${rollback?.recovery ?? !!rollback}/${kind}`);
+  }
+  ok(!silent.length, '1600 d: for every state, what holds the lane is told to a person or settled by a later tick', silent.join(', '));
+  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

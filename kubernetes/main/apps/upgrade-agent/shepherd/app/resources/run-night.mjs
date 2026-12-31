@@ -76,7 +76,7 @@
 // STORY 553 (https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/553):
 // before selection and before the history write, night-verify.mjs judges, read-only, each
 // merged update the history holds in merged_unverified or awaiting_pin: verified, failed,
-// not-yet or cannot-tell, fact by fact, with the other changes on main since the merge. In
+// not-yet, cannot-tell or replaced, fact by fact, with the other changes on main since the merge. In
 // dry-run it practises on merges the lane did not make; those verdicts go to data.verify and
 // data.verify_table on upgrade-lane-state and never to the history. A verdict on the lane's
 // own merge becomes history events only with night.verify.write_history_events (git ships
@@ -995,7 +995,7 @@ export function tickEvidence(summary, extra = {}) {
       verifier: v.error ? { error: scrubEvidence(v.error) } : {
         candidates: Number.isSafeInteger(v.candidates) ? v.candidates : null, evaluated: evLen(v.evaluated),
         verified: evLen(v.verdicts?.verified), failed: evLen(v.verdicts?.failed), not_yet: evLen(v.verdicts?.['not-yet']),
-        cannot_tell: evLen(v.verdicts?.['cannot-tell']), needs_person: evLen(v.needs_person) },
+        cannot_tell: evLen(v.verdicts?.['cannot-tell']), replaced: evLen(v.verdicts?.replaced), needs_person: evLen(v.needs_person) },
       history: h.error ? { error: scrubEvidence(h.error), write: scrubEvidence(h.write, 16) }
         : { write: scrubEvidence(h.write, 16), written: h.written === true, events: Number.isSafeInteger(h.events) ? h.events : null },
       github_writes: Number.isSafeInteger(s.github_writes) ? s.github_writes : null, github_writes_by_kind: by,
@@ -1022,6 +1022,19 @@ function owedItems(history) {
     const anchor = item.rollback;
     return anchor && !isDrillAttempt(item) && [...rollbackStates, 'merged_unverified', 'awaiting_pin'].includes(item.state)
       ? [{ pr: anchor.pr, merge_commit: anchor.sha, state: item.state }] : [];
+  });
+}
+// OP1600: the lane's own merges that hold its next one (upgrade-history.mjs pilotHistoryRefusal)
+// and that no later tick settles: a person must. By the item's state, not by a recent event, so
+// the morning message says it for as long as the gate holds. That includes a merge whose outcome
+// was never read (merge_unknown): nothing in the lane reads that PR again.
+export function heldItems(history) {
+  return [...(history?.items || [])].flatMap(([id, { item }]) => {
+    const anchor = item.rollback;
+    const free = anchor ? item.state === 'done' || (item.state === 'reverted' && anchor.recovery === 'verified')
+      : item.attempts.at(-1)?.actor?.kind !== 'lane' || ['needed', 'held', 'blocked', 'unknown', 'closed'].includes(item.state);
+    return free || [...rollbackStates, 'merged_unverified', 'awaiting_pin'].includes(item.state)
+      ? [] : [{ item: id, pr: anchor?.pr ?? item.carrier?.pr ?? null, state: item.state }];
   });
 }
 
@@ -1741,7 +1754,7 @@ async function tick() {
       morning = S.composeMorning({ now, mode: MODE, rules, prevText: stateCm?.data?.morning ?? null, records, verify: verifyItems, doc: hist.ctx?.doc ?? null,
         historyNote: { needs_person: H ? H.historyError(summary.history) : true, line: hLine }, claims: summary.claims,
         workOrders: { inWindow: summary.window.open, claimed: summary.work_orders_claimed }, pendingApproval, awaitingSchedule, dashboardAt,
-        owed: summary.owed_work.outstanding, pilotNight,
+        owed: summary.owed_work.outstanding, held: heldItems(replay), pilotNight,
         ...(MODE === 'dryrun' ? { pilotShadow: { prs: summary.pilot_shadow, error: summary.pilot_shadow_lane?.error ?? null } } : {}) });
     } catch (e) { morning = { ok: false, why: `${S ? '' : 'night-summary.mjs did not load: '}${String(e.message).slice(0, 300)}` }; }
   } else if (control?.pause) morning.why = 'paused: keep the preceding morning summary';
