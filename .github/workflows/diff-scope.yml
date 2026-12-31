@@ -95,3 +95,31 @@ jobs:
           fi
           echo "Author '${PR_AUTHOR}' is trusted (renovate/human) — reporting success."
           exit 0
+
+      - name: Reject PostgreSQL superuser env in regular containers
+        timeout-minutes: 10
+        run: |
+          guard=scripts/tests/postgres-superuser
+          checksum=scripts/tests/portal178-m5a/kustomize.sha256
+          if git diff --quiet HEAD^1 HEAD -- kubernetes/ "$guard" "$checksum" .github/workflows/diff-scope.yml; then
+            exit 0
+          fi
+
+          tools=$(mktemp -d "$RUNNER_TEMP/postgres-guard.XXXXXX")
+          python3 -m venv "$tools/venv"
+          python="$tools/venv/bin/python"
+          "$python" -I -m pip install \
+            --only-binary=:all: --require-hashes --disable-pip-version-check -r "$guard/requirements.lock"
+          (
+            cd "$tools"
+            curl --fail --silent --show-error --location \
+              https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz \
+              --output kustomize_v5.8.3_linux_amd64.tar.gz
+            sha256sum --check "$GITHUB_WORKSPACE/$checksum"
+            tar -xzf kustomize_v5.8.3_linux_amd64.tar.gz
+          )
+          export PATH="$tools:$PATH"
+          nice -n 19 "$python" -B -m unittest discover -s "$guard"
+          nice -n 19 "$python" -B "$guard/check.py"
+          nice -n 19 "$python" -B "$guard/render.py" "$tools" > "$tools/rendered.yaml"
+          nice -n 19 "$python" -B "$guard/check.py" --rendered "$tools/rendered.yaml"

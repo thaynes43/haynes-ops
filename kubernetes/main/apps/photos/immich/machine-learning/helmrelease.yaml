@@ -136,7 +136,7 @@ spec:
               COLUMNS: "200"
             envFrom:
               - secretRef:
-                  name: immich-secret
+                  name: immich-runtime-secret
               - configMapRef:
                   name: immich-configmap
             resources:

@@ -65,10 +65,7 @@ spec:
               pullPolicy: IfNotPresent
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
-              - secretRef:
-                  name: haynesnetwork-webhook
-                  optional: true
+                  name: haynesnetwork-db-init-secret
           # 2. Apply Drizzle migrations (+ idempotent app_catalog seed) from
           #    the flattened migrator subtree baked into the app image.
           migrate:
@@ -81,7 +78,7 @@ spec:
               - /migrator/src/scripts/migrate.ts
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -106,7 +103,7 @@ spec:
               GB_DAILY_CALL_BUDGET_BOOKFIX: "100"
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -183,7 +180,7 @@ spec:
               - --mode=incremental
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -214,7 +211,7 @@ spec:
               - --mode=metadata-refresh
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -253,7 +250,7 @@ spec:
               - --mode=trash-batch-sweep
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -290,7 +287,7 @@ spec:
               - --mode=failure-digest
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -316,7 +313,7 @@ spec:
               - --mode=notify-outbox
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -350,7 +347,7 @@ spec:
               - --mode=smart-alerts
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -387,7 +384,7 @@ spec:
               - --mode=queue-cleanup
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -402,7 +399,7 @@ spec:
       # the domain single-writers; never writes Plex (only an owner-issued mark_watched through /api/mcp
       # does). The first run backfills (~11 Tautulli pages + ~180 allLeaves reads); steady state is a
       # handful of requests. Needs the Tautulli keys, PLEX_*_TOKENs, TMDB and DATABASE_URL, all in
-      # haynesnetwork-secret. Minutes 3,18,33,48 avoid every other sync job.
+      # haynesnetwork-runtime-secret. Minutes 3,18,33,48 avoid every other sync job.
       sync-watch:
         type: cronjob
         pod:
@@ -422,7 +419,7 @@ spec:
               - --mode=watch
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -437,7 +434,7 @@ spec:
       # Block upkeep against Radarr/Sonarr (it keeps running while sync-trash-batch-sweep is
       # suspended). A clean failed run exits 0; the Loki alerts in ./lokirule.yaml watch it. Needs
       # PLEX_HAYNESOPS_TOKEN / PLEX_HAYNESTOWER_TOKEN, SEERR_API_KEY, RADARR_API_KEY /
-      # SONARR_API_KEY and DATABASE_URL, all in haynesnetwork-secret (URLs default in-cluster).
+      # SONARR_API_KEY and DATABASE_URL, all in haynesnetwork-runtime-secret (URLs default in-cluster).
       # Minutes 14,29,44,59 are free: :44 lands a minute before the sweep, :14 three before
       # space-policy. backoffLimit 0: a thrown run exits 1 and waits for the next slot 15 minutes
       # later instead of retrying in its own, so each slot logs at most one scheduled run_failed and
@@ -461,7 +458,7 @@ spec:
               - --mode=watchlist-registry
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -494,7 +491,7 @@ spec:
               - --mode=activity-scan
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -509,7 +506,7 @@ spec:
       # it to LazyLibrarian — verified live; usenet keeps flowing). Fail-closed on a count failure.
       # Upserts the single-row mam_gate_state + enqueues a transition / >48h-stuck Pushover row
       # same-tx (drained by sync-notify-outbox). No sync_runs row (smart-alerts shape). Needs
-      # PROWLARR_API_KEY (+ DATABASE_URL) from haynesnetwork-secret; URLs + indexer id (17) default
+      # PROWLARR_API_KEY (+ DATABASE_URL) from haynesnetwork-runtime-secret; URLs + indexer id (17) default
       # in code. Owner bumps MAM_UNSATISFIED_LIMIT at each MAM rank promotion (PLAN-040 makes it an
       # admin setting). Minute offsets (4,19,34,49) avoid every other sync job's schedule.
       #
@@ -573,7 +570,7 @@ spec:
               MAM_RESUME_FLOOR: "60"
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -587,7 +584,7 @@ spec:
       # append-only poster_guard_applications ledger) and writes an audit row per re-apply; never
       # destructive (Plex keeps prior art in the item gallery). No sync_runs row (smart-alerts shape).
       # Bounded (~14 reads + drift-gated writes); needs PLEX_HAYNESKUBE_TOKEN + DATABASE_URL (both in
-      # haynesnetwork-secret). First run after deploy re-applies all mapped targets once (idempotent).
+      # haynesnetwork-runtime-secret). First run after deploy re-applies all mapped targets once (idempotent).
       sync-poster-guard:
         type: cronjob
         pod:
@@ -607,7 +604,7 @@ spec:
               - --mode=poster-guard
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -617,7 +614,7 @@ spec:
       # AI usage sync (ADR-044 / DESIGN-022 — PLAN-021): polls Open WebUI's admin API READ-ONLY
       # (GET /api/v1/chats/all/db + /api/v1/users/) and UPSERTS the ai_usage_chats mirror the Metrics
       # AI sub-tab reads. Never mutates Open WebUI. No sync_runs row (smart-alerts shape). Needs
-      # OPENWEBUI_API_KEY (+ DATABASE_URL) from haynesnetwork-secret; OPENWEBUI_URL defaults to the
+      # OPENWEBUI_API_KEY (+ DATABASE_URL) from haynesnetwork-runtime-secret; OPENWEBUI_URL defaults to the
       # in-cluster service DNS (open-webui.ai.svc.cluster.local). Bounded (2 GETs + a batch upsert).
       sync-ai-usage:
         type: cronjob
@@ -638,7 +635,7 @@ spec:
               - --mode=ai-usage-sync
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -667,7 +664,7 @@ spec:
               - --mode=authentik-users
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               # The hnet-portal service-account token (AUTHENTIK_API_TOKEN); AUTHENTIK_URL defaults in
               # code to the in-cluster Service DNS. Optional so the job can be created before the secret.
               - secretRef:
@@ -682,7 +679,7 @@ spec:
       # Title Check: reads Sonarr's new import history and records whether each imported file's name
       # matches the episode it was filed on (a census; it never moves a file). Then keeps the app's one
       # "mislabelled releases" Sonarr release profile in shape (expired terms out, drift repaired).
-      # Hourly at :35, after the queue janitor. Needs SONARR_API_KEY (+ DATABASE_URL) from haynesnetwork-secret.
+      # Hourly at :35, after the queue janitor. Needs SONARR_API_KEY (+ DATABASE_URL) from haynesnetwork-runtime-secret.
       sync-title-check:
         type: cronjob
         pod:
@@ -702,7 +699,7 @@ spec:
               - --mode=title-check
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -758,7 +755,7 @@ spec:
                 memory: 1Gi
       # Seerr issue mirror: reads every Seerr issue (read-only) into the app's mirror, which the title
       # page reports, the /r/seerr/<id> link and /admin/seerr read. Sonarr is read only for an episode id.
-      # Every 10 minutes. Needs SEERR_API_KEY (+ SONARR_API_KEY, DATABASE_URL) from haynesnetwork-secret.
+      # Every 10 minutes. Needs SEERR_API_KEY (+ SONARR_API_KEY, DATABASE_URL) from haynesnetwork-runtime-secret.
       sync-seerr-issues:
         type: cronjob
         pod:
@@ -778,7 +775,7 @@ spec:
               - --mode=seerr-issues
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -788,7 +785,7 @@ spec:
       # Books sync (ADR-046 / DESIGN-024 — PLAN-023): pages Kavita (Books+Comics) + Audiobookshelf
       # (Audio Books) READ-ONLY and UPSERTS the books_items ledger the Library Books/Audiobooks/Comics
       # walls read; tombstones vanished rows. Never mutates the book servers. No sync_runs row (ai-usage
-      # shape). Needs KAVITA_API_KEY + AUDIOBOOKSHELF_PASSWORD (+ DATABASE_URL) from haynesnetwork-secret;
+      # shape). Needs KAVITA_API_KEY + AUDIOBOOKSHELF_PASSWORD (+ DATABASE_URL) from haynesnetwork-runtime-secret;
       # URLs default in code to the in-cluster service DNS. Bounded (paged lists + a batch upsert).
       sync-books:
         type: cronjob
@@ -810,7 +807,7 @@ spec:
               - --mode=books-sync
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -822,7 +819,7 @@ spec:
       # (comics parked unroutable), pushes wants to LazyLibrarian (addBook→queueBook→searchBook, paced,
       # GB enrichment with retry/backoff) and reconciles LL statuses back. NEVER touches LL provider
       # config (Prowlarr fullSync owns it) or MAM/qBittorrent (governor territory). Needs
-      # LAZYLIBRARIAN_API_KEY + GOOGLE_BOOKS_API_KEY (+ DATABASE_URL) from haynesnetwork-secret;
+      # LAZYLIBRARIAN_API_KEY + GOOGLE_BOOKS_API_KEY (+ DATABASE_URL) from haynesnetwork-runtime-secret;
       # URLs default in code to the in-cluster service DNS. No sync_runs row (books-sync shape).
       sync-goodreads:
         type: cronjob
@@ -850,7 +847,7 @@ spec:
               GB_DAILY_CALL_BUDGET_BOOKFIX: "100"
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -862,7 +859,7 @@ spec:
       # media_plex_matches cache — the Library access gate + "Watch on Plex" deep-link substrate.
       # READ-ONLY against Plex + the DB (no *arr call, never writes to Plex); reconciles titles a
       # fully-read library no longer serves. No sync_runs row (books-sync shape). Needs the three
-      # PLEX_*_TOKENs (+ DATABASE_URL) from haynesnetwork-secret; URLs default in code.
+      # PLEX_*_TOKENs (+ DATABASE_URL) from haynesnetwork-runtime-secret; URLs default in code.
       sync-plex-match:
         type: cronjob
         pod:
@@ -882,7 +879,7 @@ spec:
               - --mode=plex-match
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -924,7 +921,7 @@ spec:
               COLLECTION_FORCE_SEARCH_COOLDOWN_MS: "604800000"
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -965,7 +962,7 @@ spec:
               PAIRING_MINT_CAP_PER_RUN: "100"
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -995,7 +992,7 @@ spec:
               - --mode=collections-sync
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
             resources:
               requests:
                 cpu: 25m
@@ -1031,7 +1028,7 @@ spec:
               PROMETHEUS_URL: http://prometheus-operated.observability.svc.cluster.local:9090
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true
@@ -1061,7 +1058,7 @@ spec:
               - --mode=full
             envFrom:
               - secretRef:
-                  name: haynesnetwork-secret
+                  name: haynesnetwork-runtime-secret
               - secretRef:
                   name: haynesnetwork-webhook
                   optional: true

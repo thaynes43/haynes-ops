@@ -38,7 +38,7 @@ spec:
               pullPolicy: IfNotPresent
             envFrom:
               - secretRef:
-                  name: todos-for-dues-secret
+                  name: todos-for-dues-db-init-secret
           # 2. Apply Drizzle migrations + seed chapter_settings from the
           #    BOOTSTRAP_* env vars (PLAN-002 tsx wrapper at
           #    packages/db/src/scripts/migrate.ts → set_config() into
@@ -53,7 +53,7 @@ spec:
               - /migrator/src/scripts/migrate.ts
             envFrom:
               - secretRef:
-                  name: todos-for-dues-secret
+                  name: todos-for-dues-runtime-secret
         containers:
           app:
             image: *mainImage
@@ -89,7 +89,7 @@ spec:
               RESEND_FROM_ADDRESS: "TODOs for Dues <noreply@sigoalumni.org>"
             envFrom:
               - secretRef:
-                  name: todos-for-dues-secret
+                  name: todos-for-dues-runtime-secret
             probes:
               liveness:
                 enabled: true
