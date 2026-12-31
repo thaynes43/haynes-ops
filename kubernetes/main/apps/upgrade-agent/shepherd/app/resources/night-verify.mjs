@@ -825,10 +825,11 @@ export function gatusQuery(prom, at, maxAgeSeconds, green = false) {
   return `${prom}/api/v1/query?query=${encodeURIComponent(green ? `max by (key) (max_over_time(${q}))` : q)}&time=${at / 1000}`;
 }
 // The answer to the green query: the keys that passed at least once in the range, or null when it is
-// unreadable. By key, because each restart of Gatus leaves a stored series of the old pod behind.
-export function gatusGreen(answer) {
+// unreadable or lacks one of `keys` (a missing key is not a check that was broken before). By key,
+// because each restart of Gatus leaves a stored series of the old pod behind.
+export function gatusGreen(answer, keys = []) {
   const l = answer?.status === 'success' && answer.data?.resultType === 'vector' && answer.data.result;
-  if (!Array.isArray(l) || !l.length || !l.every(r => typeof r?.metric?.key === 'string' && ['0', '1'].includes(r.value?.[1]))) return null;
+  if (!Array.isArray(l) || !l.length || !l.every(r => typeof r?.metric?.key === 'string' && ['0', '1'].includes(r.value?.[1])) || !keys.every(k => l.some(r => r.metric.key === k))) return null;
   return new Set(l.filter(r => r.value[1] === '1').map(r => r.metric.key));
 }
 
@@ -990,7 +991,7 @@ export async function outsideDown(sc, ctx, at, since) {
   };
   const all = worst(() => true);
   if (!all) return null;
-  const green = gatusGreen(await ctx.gatus(to, before + Math.ceil(Math.max(0, to - since) / 1e3), true));
+  const green = gatusGreen(await ctx.gatus(to, before + Math.ceil(Math.max(0, to - since) / 1e3), true), rows.map(r => r.key));
   return green ? worst(key => green.has(key)) : { why: `${all.apps.length} other apps failed together at ${all.at}, but whether they had passed since ${before / 3600} h before the merge could not be read` };
 }
 // The facts that a single read fails. Outside the pilot they too count on the second read: in the

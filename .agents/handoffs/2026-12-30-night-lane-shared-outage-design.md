@@ -126,6 +126,10 @@ check can page, after the usual 10 failures, so each needs approval.** Each new 
 - A restart in an outage that no tick saw, for example by day, is still charged if the soak was open: a restart is counted, not timed (ran).
 - When Prometheus gives no answer, the morning message only counts the update as still being checked.
 - An app that broke less than 24 hours before the merge, or after it, for its own reasons still counts for as long as it is down.
+- An outage that is already more than 24 hours old at the merge no longer protects an update: a check that has not passed since then does not
+  count. The longest red run of any check in 90 days was 2.9 hours.
+- Three apps that pass at least once in 24 hours and fail most of the time still hold the blame. The morning message then names the update
+  for a person.
 - An outage counts from its third app. On 11-09 qbittorrent and slskd failed half an hour before the third, probably for the same reason. Had
   one of them just been updated, it would have been charged.
 

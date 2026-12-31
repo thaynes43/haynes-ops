@@ -133,7 +133,7 @@ const greenOf = m => m && { status: 'success', data: { resultType: 'vector', res
 const gjOf = w => async url => {
   if (/\/api\/v1\/query\?/.test(url)) {
     const u = new URL(url), at = Number(u.searchParams.get('time')) * 1000, raw = /^max by \(key\) \(max_over_time\((gatus_results_endpoint_success\[\d+s\])\)\)$/.exec(u.searchParams.get('query'))?.[1];
-    if (raw) { w.greenRequests?.push(`${at} ${raw}`); u.searchParams.set('query', raw); return w.greenUnreadable ? null : greenOf(await gjOf(w)(String(u))); }
+    if (raw) { w.greenRequests?.push(`${at} ${raw}`); u.searchParams.set('query', raw); const a = w.greenUnreadable ? null : greenOf(await gjOf(w)(String(u))); if (a && w.greenLacks) a.data.result = a.data.result.filter(r => !w.greenLacks(r.metric.key)); return a; }
     if (!u.searchParams.get('query')?.startsWith('gatus_results_endpoint_success[')) throw new Error('unexpected query');
     if (w.gatusRequests) w.gatusRequests.push({ at, query: u.searchParams.get('query') });
     if (w.gatusUnreadable || (w.gatusBeforeUnreadable && at < T1)) return null;
@@ -1669,6 +1669,8 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   blames(await night({ ...good, gatus: and(red(long3.slice(1)), at12(['grafana'], '12:31', '12:31')) }), 'h d, two apps broken for days and one that fails for a minute', '12:45', 'crash-loop');
   const e24 = await night({ ...good, n: 4, gatus: at12(OTHERS, '12:28', '12:44'), edit: (w, when) => { good.edit(w, when); w.greenUnreadable = true; } });
   ok(e24.rec.verdict === 'cannot-tell' && !e24.events.length && /not charged: cannot tell whether something shared broke \(4 other apps failed together at [^,]+, but whether they had passed since 24 h before the merge could not be read\)/.test(factOf(e24.recs['12:45'] ?? e24.rec, 'pods').detail), '1605 h e: whether they worked before is unreadable: not charged, and said', said(e24));
+  const gone = await night({ ...good, n: 4, gatus: at12(long3, '12:28', '12:44'), edit: (w, when) => { good.edit(w, when); w.greenLacks = key => long3.includes(nameOf(key)); } });
+  ok(gone.rec.verdict === 'cannot-tell' && !gone.events.length && /3 other apps failed together at [^,]+, but whether they had passed since 24 h before the merge could not be read/.test(factOf(gone.recs['12:45'] ?? gone.rec, 'pods').detail), '1605 h e: a good answer that lacks the three failing checks does not say that they were broken before: not charged', said(gone));
   // the 24 hours are those before the merge: exactly there it starts to count
   const edge = async h => (await night({ ...good, n: 3, gatus: red(long3, merge - h * 3600e3) })).rec.verdict;
   ok(await edge(24.1) === 'failed' && await edge(23.9) === 'not-yet', '1605 h: an app that broke more than 24 hours before the merge does not count, one that broke later does');
