@@ -536,7 +536,8 @@ and the gate agree who acts meanwhile. See
 - **The facts:** `merged[]` (from the history's `merged` events in the window, with the
   actor), `verified[]`, `checking[]`, `failed[]`, `reverted[]` (`revert-merged`,
   `recovery-verified`, `recovery-failed`; one entry per item, with `recovered` true, false or
-  null), `waits` (`needs_person`, `awaiting_pin`,
+  null), `waits` (`needs_person`, where `unchecked: true` marks an update given up only for want
+  of proof, which asks nobody; `awaiting_pin`,
   `blocked`, `owner`, `history`), `claims[]` and `unreadable[]`. From the Renovate dashboard
   issue: `renovate_pending_approval` and `renovate_awaiting_schedule` (`count`, null for
   unknown, and `names[]`) and `renovate_issue_updated_at` (null for unknown).
@@ -598,6 +599,7 @@ an item whose current attempt the lane did not make.
    marks it "needs a person" in `upgrade-lane-state` once it has stayed open on
    `night.verify.needs_person_after_nights` of the lane's nights and
    `night.verify.needs_person_min_ticks` of its ticks; the same holds for a lasting not-yet or
-   cannot-tell. A practice item so marked is given up in that memory. That mark is not an
+   cannot-tell. A practice item that gets this far is given up in that memory, and is marked
+   `unchecked` instead when only the proof was missing (OP1631). That mark is not an
    event: the format has no edge for "open, a person should look" short of `escalated`, which
    the verifier does not write for it.

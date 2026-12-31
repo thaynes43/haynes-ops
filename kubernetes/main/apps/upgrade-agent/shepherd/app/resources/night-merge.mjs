@@ -816,7 +816,10 @@ export function controllerRollout(w, lists) {
     if (n !== desired) return result('waiting', `${field} ${n}/${desired}`, desired);
   }
   if ((st.terminatingReplicas ?? 0) > 0 || (st.numberMisscheduled ?? 0) > 0 || (st.numberUnavailable ?? 0) > 0) return result('waiting', 'replicas terminating, misscheduled or unavailable', desired);
-  if (w.kind === 'StatefulSet' && desired > 0 && (!st.currentRevision || !st.updateRevision || st.currentRevision !== st.updateRevision)) return result('waiting', 'currentRevision does not match updateRevision', desired);
+  // Kubernetes never moves currentRevision with OnDelete. An operator deletes the pods itself: there
+  // updatedReplicas, above, is the proof (OP1631; owner is set by night-verify.mjs workloadsOf only)
+  const byOwner = w.owner && o.spec?.updateStrategy?.type === 'OnDelete';
+  if (w.kind === 'StatefulSet' && desired > 0 && !byOwner && (!st.currentRevision || !st.updateRevision || st.currentRevision !== st.updateRevision)) return result('waiting', 'currentRevision does not match updateRevision', desired);
   return result('pass', `generation ${generation} observed; ${desired} updated and Ready (${fields.map(f => `${f} ${st[f] ?? 0}/${desired}`).join(', ')})`, desired);
 }
 // Select T's own controllers by inventory or Flux/Helm ownership, never by namespace alone.

@@ -554,6 +554,12 @@ function prTrigger(text) {
         ok(tagLine >= 0 && !/@sha256:/.test(t.split('\n').slice(tagLine, tagLine + 3).join('\n')), `own image ${o.id}: ${p} pins a tag with no digest`);
       } else if (o.pin_follows === 'digest') ok(digest && lines.length > 0, `own image ${o.id}: ${p} pins by digest`);
     }
+    // OP1631: a pin made by hand counts only when it sets every pins file, so a file missing here hides an old build
+    if (o.pin_automerge && o.cluster_effect === 'delayed') {
+      const known = rules.own_images.filter(x => x.image === o.image).flatMap(x => x.pins), names = new RegExp(`(?:image|repository):\\s*["']?${o.image.replaceAll('.', '\\.')}["']?(?:[:@\\s]|$)`, 'm');
+      const missing = readdirSync(join(ROOT, 'kubernetes'), { recursive: true }).map(p => `kubernetes/${p}`).filter(p => /\.ya?ml$/.test(p) && !known.includes(p) && names.test(readFileSync(join(ROOT, p), 'utf8')));
+      ok(!missing.length, `own image ${o.id}: every manifest that runs it is in its pins`, missing.join(', '));
+    }
     if (o.build) ok(rules.check_map.entries.some(e => e.source === o.build) || !o.source_globs.length, `own image ${o.id}: build ${o.build} is in the check map`);
   }
 }
