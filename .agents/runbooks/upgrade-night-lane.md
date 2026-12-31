@@ -1871,7 +1871,10 @@ instead when only the proof is missing: no container of the target is the packag
 of its pins file could not be read, and every other fact passed or waits only for that one. Its
 record has `unchecked: true` and `needs_person: false`, and the morning message lists it under its
 own heading. Anything else keeps `NEEDS A PERSON`: a failure, a sign of trouble in the target (a
-crash, an alert), a pin that never came, a failed build, an unreadable cluster.
+crash, an alert), a pin that never came, a failed build, an unreadable cluster. One read that fails
+on the last tick does not hide those: only the proof must have been missing on half of
+`needs_person_min_ticks` (4) ticks in a row (`blind` in the record), and a failed build stays known
+until a run is read again.
 
 **When it runs.** Once per tick, after the merge step and before the history, inside a
 guarded step: a verifier that fails or does not load is an ERROR line and
@@ -1903,9 +1906,7 @@ the Ceph CSI drivers and the Intel GPU plugin. Four rules differ for them:
 
 - An operator acts after Flux has applied its object, and moves the pods one by one. So where only
   its containers run another version, `wrong-image` needs two reads with the same number of wrong
-  ones; progress starts the wait again. An operator that stops for longer than that between two
-  pods is called wrong. Rook's four rolls of November and December 2026 had less than a minute
-  between two steps.
+  ones; progress starts the wait again.
 - With `OnDelete` (Dragonfly) Kubernetes never moves `currentRevision`, because the operator deletes
   the pods. `updatedReplicas`, Ready and one template in all pods prove that rollout.
 - A new `generation` alone is no new rollout. Rook writes its mon Deployments again every few
@@ -2174,12 +2175,15 @@ read after the pin merged, can fail.
 commit's own patch says what it set (OP1631), under stricter conditions than for a Renovate pin,
 which carries the newest digest by itself:
 
-- the patch shows the image and its new digest, and it is the only digest set in the pins files;
-- none of the 10 changes before it in that file had set this digest, so a way back is not a pin;
+- the patch shows the image and its new digest in **every** pins file, and it is the only digest set
+  there: a file it leaves out still names the old build;
+- none of the 10 changes before it in those files had set this digest or taken it out, so a way back
+  is not a pin. Fewer than 10 are enough only when they reach back to the commit that made the file;
 - the merge waits for one own image only, and its build ended in success;
 - the last commit of the pin's PR was made after that end.
 
-A patch that cannot be read is unreadable; a condition that is not met is "not the pin".
+A patch that cannot be read is unreadable; a condition that is not met is "not the pin". So `pins`
+in `own_images` must name every manifest that runs the image; `lane-classify-selftest.mjs` checks it.
 
 Before the pin has merged nothing of the update runs in the cluster, so the verdict is never
 failed: a build that failed or was cancelled (GitHub cancels an older pending run when a newer
@@ -2235,9 +2239,14 @@ commit read) and inside each update's own reads. When it is used, the verifier d
 more that tick, says so in `summary.verify.why_not` or `stopped`, keeps its memory (an update
 whose reads ran out keeps its last record), and the tick goes on. A record the history no
 longer holds is named in `summary.verify.forgotten` when it is dropped. `data.verify` keeps at most
-`max_items_kept` (60) records within `max_state_bytes` (128 KiB): final records go first; an
-open record keeps its recorded pods (only its details are cut), then the oldest `done` entries
-go, and an open record is dropped only last (`summary.verify.trimmed_open`).
+`max_items_kept` (60) records within `max_state_bytes` (128 KiB). Final records go first, by when
+they were finished and not by when they merged (OP1631: an update given up after two nights has an
+old merge). One that the next morning message must still name (a person, could not be checked, failed,
+finished this night) stays: like an open record it only loses its details, and an open record keeps
+its recorded pods. Then the oldest `done` entries go, then the named final records, and an open
+record is dropped only last (`summary.verify.trimmed_open`). A finished practice record keeps no rows
+of its pods, because only a next read needs them. With Ceph's 52 pods that is about 6 KB for it
+instead of 23 KB; while it is open it needs the 23 KB.
 
 **Reads of a steady-state tick** (practice items present, install time kept):
 - kubectl: the history (1), and, when no lane-A candidate already read them, Kustomizations,
@@ -2398,6 +2407,13 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
 - A pin made by a person or a session is found by its patch (OP1631). What cannot be told apart: a
   digest that was never pinned, from an older build, set by hand after this build ended. The lane
   cannot read the registry or the build's log, so it takes such a digest for this build's.
+- An operator that starts more than 15 minutes after Flux, or that stops longer than 10 minutes
+  between two pods, gives a false `failed` with `wrong-image` (OP1631). Rook's four rolls of November
+  and December 2026 had less than a minute between two steps. The operator's own object would say that
+  it still rolls, but the lane may read only Rook's `CephCluster`, not the objects of Dragonfly,
+  Prometheus or the Intel plugin. No merge of the lane can meet this today: Dragonfly, Rook and the
+  Intel plugin are the shepherd's, and Prometheus and Alertmanager change only with their chart,
+  which `image` reads from the HelmRelease. **Settle it before Dragonfly, Rook or the Intel plugin leave `shepherd-ramp`.**
 - A source merge that touches two own images is verified through the first Renovate pin of either
   image; the other one's pin is not waited for.
 - Only `stable` stays passed once it has passed. An item kept open by another fact (a CronJob

@@ -1472,7 +1472,8 @@ async function pinPath(rec, cand, images, ctx) {
   const b = ctx.builds ? ctx.builds(cand.merge_commit) : null;
   const st = b ? buildOf(b, wf) : null;
   const anchor = st?.started ?? cand.merged_at;
-  rec.pin = { state: 'awaiting', images: images.map(o => o.id), build: st, anchor, since: st?.at ?? st?.started ?? cand.merged_at };
+  const failed = ctx.prior?.pin?.build?.state === 'failure' ? ctx.prior.pin.build : null; // known until a run is read again
+  rec.pin = { state: 'awaiting', images: images.map(o => o.id), build: st ?? failed, anchor, since: st?.at ?? st?.started ?? cand.merged_at };
   const unread = why => { rec.facts.push(fact('pin', 'unreadable', why)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); };
   const logs = new Map([...pinFiles].map(f => [f, ctx.fileLog(f, 'main')]));
   for (const [f, log] of logs) if (!log?.length || !log.every(c => c.at) || (log.length >= FILE_LOG_PAGE && Date.parse(log.at(-1).at) >= merged)) return unread(`the history of ${f} since the merge`);
@@ -1518,23 +1519,25 @@ async function pinPath(rec, cand, images, ctx) {
 // OP1631: a pins-file commit that is no history item, read as a pin made by hand: { packages, type }
 // | { why } it is not | { unread }. It is held to more than a Renovate pin, which carries the newest
 // digest by itself: one waiting image, whose build ended in success (its PR's last commit must be
-// younger than that end), and one digest that none of the 10 changes before it in the file had set,
-// so a way back to an older build is not taken for the new one.
+// younger than that end), and one digest, set in every pins file (else a file still names the old
+// build), that none of the 10 changes before it in the file had set or taken out, so a way back to
+// an older build is not taken for the new one. Fewer than 10 are enough back to the file's creation.
 function handPin(c, logs, images, st, ctx) {
-  const repo = normRepo(images[0].image), digests = new Set();
+  const repo = normRepo(images[0].image), digests = new Set(), left = [];
   for (const [f, log] of logs) {
     const n = log.findIndex(x => x.sha === c.sha);
-    const pins = x => { const patch = ctx.patchOf(x.sha, f), l = patch === null ? null : patchPins(patch, '+', repo); return l?.every(p => p.repo) ? l : null; };
-    const now = n < 0 ? [] : pins(log[n]);
+    const pins = (x, ...signs) => { const patch = ctx.patchOf(x.sha, f), l = patch === null ? null : signs.flatMap(s => patchPins(patch, s, repo)); return l?.every(p => p.repo) ? l : null; };
+    const now = n < 0 ? [] : pins(log[n], '+');
     if (!now) return { unread: `what ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set in ${f}` };
-    if (!now.length) continue;
-    const before = log.slice(n + 1, n + 11).map(pins);
-    if (before.includes(null) || (before.length < 10 && log.length >= FILE_LOG_PAGE)) return { unread: `whether ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set an older digest again in ${f}` };
+    if (!now.length) { left.push(f); continue; }
+    const before = log.slice(n + 1, n + 11).map(x => pins(x, '+', '-'));
+    if (before.includes(null) || (before.length < 10 && !/^@@ -0,0 /.test(ctx.patchOf(log.at(-1).sha, f)))) return { unread: `whether ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set an older digest again in ${f}` };
     for (const p of now) { if (before.flat().some(b => b.digest === p.digest)) return { why: 'sets a digest that was pinned before' }; digests.add(p.digest); }
   }
   if (!digests.size) return { why: `not an update of ${images.map(o => o.id).join(', ')}` };
   const [to] = digests;
   if (!c.pr || digests.size > 1 || !to || images.length > 1 || st?.state !== 'success' || !st.at) return { why: 'set by hand, and what it set cannot be tied to this build' };
+  if (left.length) return { why: `does not set it in ${left.join(', ')}` };
   return { id: null, type: 'digest', packages: [{ name: repo, from: null, to }] };
 }
 
@@ -1561,10 +1564,14 @@ function finish(rec, cand, ctx) {
   rec.nights = rec.final ? (prior.nights || []) : uniq([...(prior.nights || []), night]).slice(-(nights + 1));
   rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && !cand.recovery && rec.ask_now === true)); // OP1605; for a recovery it would end the watch
   // OP1631: a practice item for which only the proof is missing (no container of it was found, or
-  // its pin's history could not be read), every other fact passed or waits for that one: nothing
-  // about it is known to be wrong, so it is given up without asking anybody.
-  const unchecked = rec.needs_person && !cand.own && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
-    || (f.result === 'unreadable' && (f.fact === 'pin' || (f.fact === 'image' && f.detail.split('; ').every(d => d.startsWith('no running container'))))));
+  // its pin's history could not be read), every other fact passed or waits for that one, and no
+  // failed build is known: nothing about it is known to be wrong, so it is given up without asking
+  // anybody. That must have been so on half the ticks asked for, in a row (rec.blind): one read
+  // that fails on the last tick must not hide what the ticks before it knew.
+  const blind = !cand.own && v.verdict === 'cannot-tell' && rec.pin?.build?.state !== 'failure' && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
+    || (f.result === 'unreadable' && (f.fact === 'pin' || (f.fact === 'image' && f.detail.split('; ').every(d => d.startsWith('no running container')))))) ? (prior.blind || 0) + 1 : 0;
+  if (blind) rec.blind = blind;
+  const unchecked = rec.needs_person && blind >= minTicks / 2;
   if (rec.needs_person) rec.why = `${unchecked ? 'COULD NOT BE CHECKED' : 'NEEDS A PERSON'}: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
@@ -1748,7 +1755,11 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     if (c.own && cfg.write_history_events && (!c.recovery || recoveryLive)) ev.push(...(r.events || []));
     else if (!c.own) sum.practice_events_not_written += (r.events || []).length;
   }
-  for (const r of Object.values(mem.items)) delete r.events; // never kept: rebuilt from the facts
+  for (const r of Object.values(mem.items)) {
+    delete r.events; // never kept: rebuilt from the facts
+    // OP1631: the pods' rows are for the next read, and a final practice record has none (Ceph: 17 of 23 KB)
+    if (r.practice && r.final) { if (r.baseline) r.baseline = { at: r.baseline.at }; delete r.mem?.stable?.last; }
+  }
   const live = new Set(cands.list.map(memoryKey));
   for (const [id, r] of Object.entries(mem.items)) if (r.final) mem.done[id] = `${r.gave_up ? 'given-up' : r.verdict} ${r.verdict_at}`;
   // forget only what a complete candidate list no longer holds (L3): done is there to skip a
@@ -1764,7 +1775,8 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   }
   mem.at = iso(now);
   const mergedAt = new Map(cands.list.map(c => [memoryKey(c), c.merged_at]));
-  const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '');
+  const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '',
+    r => (r.needs_person || r.unchecked || r.verdict === 'failed') && nightOf(Date.parse(r.verdict_at), rules.night?.timezone) === nightOf(now, rules.night?.timezone));
   Object.assign(sum, fit.counts);
   sum.kept_final = Object.keys(mem.done).length;
   sum.events_for_history = ev.length;
@@ -1781,31 +1793,36 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
 }
 
 // The memory within its bounds (review of PR 4880). An open record (not final) holds the pods
-// recorded for stability, so it goes last. In order:
-//   1. final records beyond max_items_kept, oldest merge first (display only: done keeps them
-//      from being judged again);
-//   2. over max_state_bytes: final records, oldest first; then open records lose their
-//      details (facts, other changes, the events they would write), keeping the verdict, the
-//      recorded pods and the counts; then the oldest done entries (such an item may be judged
-//      again); last, the oldest open records, counted in trimmed_open.
-export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
+// recorded for stability, so it goes last. A final record goes by when it was finished, not merged
+// (OP1631: an update given up after two nights has an old merge), and one that the next morning
+// message must still name (says: a person, could not be checked, failed, finished this night) goes
+// after the others. In order:
+//   1. final records beyond max_items_kept (display only: done keeps them from being judged again);
+//   2. over max_state_bytes: final records the message does not name; then those it names and the
+//      open ones lose their details (facts, other changes, the events they would write), keeping the
+//      verdict, the words, the recorded pods and the counts; then the oldest done entries (such an
+//      item may be judged again); then the named ones; last, the oldest open records, counted in
+//      trimmed_open.
+export function fitMemory(mem, cfg, isOpen, mergedAtOf, says = () => false) {
   const counts = { trimmed: 0, compacted: 0, done_trimmed: 0, trimmed_open: 0 };
   const byAge = ids => [...ids].sort((a, b) => String(mergedAtOf(a)).localeCompare(String(mergedAtOf(b))));
-  const finals = () => byAge(Object.keys(mem.items).filter(id => !isOpen(id)));
+  const ended = id => String(mem.items[id].verdict_at ?? ''), named = id => !!says(mem.items[id]);
+  const finals = () => Object.keys(mem.items).filter(id => !isOpen(id)).sort((a, b) => named(a) - named(b) || ended(a).localeCompare(ended(b)));
   const opens = () => byAge(Object.keys(mem.items).filter(id => isOpen(id)));
   const extra = Object.keys(mem.items).length - cfg.max_items_kept;
   for (const id of finals().slice(0, Math.max(0, extra))) { delete mem.items[id]; counts.trimmed++; }
   let text = JSON.stringify(mem);
   const over = () => Buffer.byteLength(text) > cfg.max_state_bytes;
-  for (const id of finals()) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
-  for (const id of opens()) {
+  for (const id of finals().filter(id => !named(id))) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
+  for (const id of [...finals(), ...opens()]) {
     if (!over()) break;
     const r = mem.items[id];
     mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
-      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
+      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, unchecked: r.unchecked, blind: r.blind, pin: r.pin, attribution: r.attribution, failing: r.failing, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
     counts.compacted++; text = JSON.stringify(mem);
   }
   for (const id of byAge(Object.keys(mem.done))) { if (!over()) break; delete mem.done[id]; counts.done_trimmed++; text = JSON.stringify(mem); }
+  for (const id of finals()) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
   for (const id of opens()) { if (!over()) break; delete mem.items[id]; counts.trimmed_open++; text = JSON.stringify(mem); }
   return { text, counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => v)) };
 }

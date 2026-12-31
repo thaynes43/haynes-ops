@@ -1790,6 +1790,9 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const good = await run(fly());
   ok(good.one.verdict === 'not-yet' && good.rec.verdict === 'verified' && good.rec.workloads.join() === 'StatefulSet database/dragonfly' && /^2 container\(s\) in database\/dragonfly run ghcr\.io\/dragonflydb\/dragonfly v2\.2\.1$/.test(factOf(good.rec, 'image').detail) && /StatefulSet\/database\/dragonfly: generation 187 observed; 2 updated and Ready/.test(factOf(good.rec, 'rollout').detail),
     '1631 a: #5339, the pods of a StatefulSet the operator made: verified on two reads', `${good.rec.verdict}: ${good.rec.why}`);
+  const rows = async more => { const r = await run(fly(), undefined, more), kept = x => JSON.parse(x.memory).items[r.rec.item], [open, end] = [kept(r.a), kept(r.b)]; return { r, open, end }; }, ours = await rows({}), lanes = await rows({ own: true });
+  ok(Object.keys(ours.open.baseline.pods).length === 2 && ours.end.final && JSON.stringify(ours.end.baseline) === JSON.stringify({ at: iso(D1) }) && !('last' in ours.end.mem.stable) && ours.end.mem.stable.passed
+    && lanes.end.verdict === 'verified' && Object.keys(lanes.end.baseline.pods).length === 2 && Object.keys(lanes.end.mem.stable.last).length === 2, '1631 e: a finished practice record drops the rows of its pods, which only a next read needs; an open one and the lane\'s own keep them', JSON.stringify([ours.end, lanes.end]));
   const image = v => ({ pods }) => { for (const p of pods) { p.spec.containers[0].image = `ghcr.io/dragonflydb/dragonfly:${v}`; p.status.containerStatuses[0].imageID = `ghcr.io/dragonflydb/dragonfly@sha256:${'0'.repeat(64)}`; } };
   const old = await run(fly(image('v2.2.0')), undefined, { own: true, cfg: { write_history_events: true } });
   ok(old.one.verdict === 'not-yet' && old.rec.verdict === 'failed' && old.rec.failing[0].class === 'wrong-image' && old.rec.attribution === 'own-regression' && reverts(old.b), '1631 a: a wrong image in those pods still fails, on the second read: the operator needs its time', `${old.one.why} | ${old.rec.why}`);
@@ -1824,8 +1827,9 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   // the rollout of an operator's OnDelete StatefulSet: its pods prove it, never its currentRevision
   const half = await run(fly(({ set }) => { set.status.updatedReplicas = 1; })), late = await run(fly(({ set }) => { set.status.observedGeneration--; })), mixed = await run(fly(({ pods }) => { pods[1].metadata.labels['controller-revision-hash'] = 'dragonfly-5bb49b578b'; }));
   ok([half, late, mixed].every(r => r.rec.verdict === 'not-yet' && factOf(r.rec, 'rollout').result === 'waiting'), '1631 a: one pod not replaced yet, an unseen change or pods of two templates still wait', [half, late, mixed].map(r => r.rec.why).join(' | '));
-  const setOf = owner => { const s = structuredClone(fo.controllers.statefulsets.items.find(x => x.metadata.name === 'dragonfly')); return M.controllerRollout({ kind: 'StatefulSet', ns: 'database', name: 'dragonfly', ...(owner && { owner }) }, { statefulsets: { items: [s] } }); };
+  const setOf = (owner, type = 'OnDelete') => { const s = structuredClone(fo.controllers.statefulsets.items.find(x => x.metadata.name === 'dragonfly')); s.spec.updateStrategy.type = type; return M.controllerRollout({ kind: 'StatefulSet', ns: 'database', name: 'dragonfly', ...(owner && { owner }) }, { statefulsets: { items: [s] } }); };
   ok(setOf('Dragonfly dragonfly').result === 'pass' && setOf().result === 'waiting' && /currentRevision does not match updateRevision; OnDelete/.test(setOf().detail), '1631 a: an OnDelete StatefulSet that no operator made still waits for a person');
+  ok(setOf('Dragonfly dragonfly', 'RollingUpdate').result === 'waiting' && setOf('Prometheus x', undefined).result === 'pass', '1631 a: an operator\'s StatefulSet with RollingUpdate still needs its currentRevision: there Kubernetes does move it');
   const crash = await run(fly(({ pods }) => { pods[1].status.containerStatuses[0].state = { waiting: { reason: 'CrashLoopBackOff' } }; pods[1].status.conditions[0].status = 'False'; }));
   ok(crash.rec.verdict === 'failed' && crash.rec.failing.some(x => x.class === 'crash-loop'), '1631 a: a crash loop in those pods fails', crash.rec.why);
   // Rook writes its mons again every few minutes (generation 5848 on 2026-12-31), without a new pod: that is no new rollout
@@ -1848,12 +1852,13 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const img = rules.own_images.find(o => o.id === 'audio-authoring'), [pinA, pinB] = img.pins, S0 = 'a1'.repeat(20), P0 = 'b2'.repeat(20), dig = x => x.repeat(64);
   const src = { number: 9101, state: 'MERGED', title: 'feat(deps): update the toolchain', author: { login: 'app/renovate' }, mergedAt: '2026-11-13T05:00:00Z', mergedBy: { login: 'app/renovate' }, mergeCommit: { oid: S0 }, labels: [{ name: 'type/patch' }], body: '| Package | Update | Change |\n|---|---|---|\n| python | patch | `3.14.0` → `3.14.1` |\n', files: [{ path: 'scripts/audio-authoring/Dockerfile' }], changedFiles: 1 };
   const patch = (x, y, repo = img.image) => `@@ -20,5 +20,5 @@\n             image:\n               repository: ${repo}\n-              tag: 0.2.0@sha256:${dig(x)}\n+              tag: 0.2.0@sha256:${dig(y)}`;
+  const made0 = x => `@@ -0,0 +1,3 @@\n+             image:\n+               repository: ${img.image}\n+              tag: 0.2.0@sha256:${dig(x)}`.replace('+              tag', '+               tag'), inBoth = p => ({ [pinA]: p, [pinB]: p });
   const at = m => iso(Date.parse('2026-11-13T05:00:00Z') + m * 60e3), docs = (n, from) => Array.from({ length: n }, (_, i) => ({ sha: (i + 16 + from).toString(16).padStart(2, '0').repeat(20), at: at(from + i / 10), subject: 'docs: a push', pr: 9300 + i, author: 'x', files: ['docs/x.md'] }));
   const cm = (sha_, m, pr, patches, author = 'haynes-dev-bot[bot]') => ({ sha: sha_, at: at(m), subject: 'chore: a pin', pr, author, files: Object.keys(patches), patches });
   // the world of a pin made by hand: PR 9102, 20 minutes after the merge; the build ended after 6
-  const hand = ({ pin = cm(P0, 20, 9102, { [pinA]: patch('a', 'd') }), head = at(12), before = [], after = [], runs = 'd', edit = () => {} } = {}) => {
+  const hand = ({ pin = cm(P0, 20, 9102, inBoth(patch('a', 'd'))), head = at(12), first = [cm('ab'.repeat(20), -60000, 8001, inBoth(made0('a')))], before = [], after = [], runs = 'd', edit = () => {} } = {}) => {
     const w = world(), revision = `main@sha1:${(after.at(-1) ?? pin ?? { sha: S0 }).sha}`;
-    w.oldCommits = [cm('ab'.repeat(20), -60000, 8001, { [pinA]: patch('0', 'a'), [pinB]: patch('0', 'a') }), ...before];
+    w.oldCommits = [...first, ...before];
     w.extraCommits = [{ sha: S0, at: src.mergedAt, subject: src.title, pr: 9101, author: 'renovate[bot]', files: ['scripts/audio-authoring/Dockerfile'] }, ...docs(3, 15), ...(pin ? [pin] : []), ...after];
     w.source.status.artifact.revision = revision; for (const k of w.ks.items) { k.status.lastAppliedRevision = revision; k.status.lastAttemptedRevision = revision; }
     const flux = { 'kustomize.toolkit.fluxcd.io/namespace': 'flux-system' }, image = `${img.image}:0.2.0@sha256:${dig(runs)}`, c = structuredClone(controllers755.Deployment);
@@ -1882,10 +1887,16 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   await waits('an edit of the pins file that sets no image', { pin: cm(P0, 20, 9102, { [pinA]: '@@ -40,3 +40,3 @@\n-  replicas: 0\n+  replicas: 1' }) }, /#9102 \(not an update of audio-authoring\)/);
   await waits('another image in the pins file', { pin: cm(P0, 20, 9102, { [pinA]: patch('a', 'd', 'ghcr.io/thaynes43/blender-authoring') }) }, /#9102 \(not an update of audio-authoring\)/);
   await waits('a pin made by hand while the build ran', { head: at(5) }, /#9102 \(made .*, before this build ended at/);
-  await waits('a pin made by hand that sets an older digest again', { before: [cm('ac'.repeat(20), -500, 8002, { [pinA]: patch('a', 'b') }), cm('ad'.repeat(20), -400, 8003, { [pinA]: patch('b', 'c') })], pin: cm(P0, 20, 9102, { [pinA]: patch('c', 'a') }), runs: 'a' }, /#9102 \(sets a digest that was pinned before\)/);
+  await waits('a pin made by hand that sets an older digest again', { before: [cm('ac'.repeat(20), -500, 8002, inBoth(patch('a', 'b'))), cm('ad'.repeat(20), -400, 8003, inBoth(patch('b', 'c')))], pin: cm(P0, 20, 9102, inBoth(patch('c', 'a'))), runs: 'a' }, /#9102 \(sets a digest that was pinned before\)/);
+  // the review of ea22d353c: the 10 changes before it set b to 9 and 1 to 3; the first of them took a out
+  const turns = ['a', 'b', 'c', '4', '5', '6', '7', '8', '9', '1', '2'], ten = turns.slice(1).map((x, i) => cm((i + 60).toString(16).repeat(20), i - 500, 8010 + i, inBoth(patch(turns[i], x))));
+  await waits('a pin made by hand that sets the digest again that the 10th change before it took out', { before: ten, pin: cm(P0, 20, 9102, inBoth(patch('2', 'a'))), runs: 'a' }, /#9102 \(sets a digest that was pinned before\)/);
+  ok((await go(hand({ before: ten, pin: cm(P0, 20, 9102, inBoth(patch('2', 'd'))) }), busy)).rec.verdict === 'verified', '1631 b: ... and a new digest after those 10 changes is the pin');
+  await waits('the history GitHub gives stops before the file was made: an older digest may be missing in it', { first: [], before: ten.slice(-2), pin: cm(P0, 20, 9102, inBoth(patch('2', 'a'))), runs: 'a' }, /^whether b2b2b2b2 #9102 set an older digest again in /, 'cannot-tell');
+  for (const [set, not] of [[pinA, pinB], [pinB, pinA]]) await waits(`a pin made by hand that leaves the old build in ${not.split('/').at(-1)}`, { pin: cm(P0, 20, 9102, { [set]: patch('a', 'd') }) }, new RegExp(`#9102 \\(does not set it in ${not.replaceAll('.', '\\.')}\\)`));
   await waits('two digests in one change', { pin: cm(P0, 20, 9102, { [pinA]: patch('a', 'd'), [pinB]: patch('a', 'e') }) }, /cannot be tied to this build/);
-  await waits('a tag without a digest', { pin: cm(P0, 20, 9102, { [pinA]: patch('a', 'd').replace(/@sha256:\w+$/, '') }) }, /cannot be tied to this build/);
-  await waits('a push without a pull request', { pin: cm(P0, 20, null, { [pinA]: patch('a', 'd') }) }, /cannot be tied to this build/);
+  await waits('a tag without a digest', { pin: cm(P0, 20, 9102, inBoth(patch('a', 'd').replace(/@sha256:\w+$/, ''))) }, /cannot be tied to this build/);
+  await waits('a push without a pull request', { pin: cm(P0, 20, null, inBoth(patch('a', 'd'))) }, /cannot be tied to this build/);
   for (const [what, r] of [['failed', { conclusion: 'failure' }], ['still runs', { status: 'in_progress' }], ['is not there', { path: 'another.yml' }]]) await waits(`by hand, and the build ${what}`, { edit: w => Object.assign(w.runs[S0][0], r) }, /cannot be tied to this build/);
   const both = { ...src, files: [...src.files, { path: 'scripts/blender-authoring/Dockerfile' }], changedFiles: 2 };
   const two = await go(hand({ edit: w => { w.extraCommits[0].files.push('scripts/blender-authoring/Dockerfile'); w.oldCommits[0].files.push(...rules.own_images.find(o => o.id === 'blender-authoring').pins); } }), { ...busy, views: [both] });
@@ -1904,7 +1915,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 
   // c. the words: only a missing proof asks nobody
   const C3 = { needs_person_min_ticks: 3 };
-  const giveUp = async (w, o) => { const p = [await tick(w, { ...o, cfg: { ...o.cfg, ...C3 } })]; for (const t of [Q, DAY]) p.push(await tick(w, { ...o, cfg: { ...o.cfg, ...C3 }, now: (o.now ?? T1) + t, prev: p.at(-1).memory, doc: p[0].doc })); const r = p.at(-1), rec = r.rec(o.prs[0]);
+  const giveUp = async (ws, o, full = m => m) => { const w = [ws].flat(), p = [await tick(w[0], { ...o, cfg: { ...o.cfg, ...C3 } })]; for (const [i, t] of [Q, DAY].entries()) p.push(await tick(w[i + 1] ?? w.at(-1), { ...o, cfg: { ...o.cfg, ...C3 }, now: (o.now ?? T1) + t, prev: i ? full(p.at(-1).memory) : p.at(-1).memory, doc: p[0].doc })); const r = p.at(-1), rec = r.rec(o.prs[0]);
     const said = S.composeMorning({ now: (o.now ?? T1) + DAY, mode: 'live', rules, records: [], verify: r.records, doc: { events: [], items: {} }, historyNote: { needs_person: false, line: 'ok' }, claims: [] }).morning.text; return { r, rec, said }; };
   const F = { prs: [5339], views: [view], now: D1 }, noOwner = ref({ name: 'other' });
   const quiet = await giveUp(fly(noOwner), F), blind = await giveUp(hand({ edit: w => { w.fail = { log: true }; } }), { prs: [9101], views: [src], cfg: busy.cfg });
@@ -1912,6 +1923,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     && / 0 need you,.*, 1 could not be checked/.test(x.said) && x.said.includes(`\nCOULD NOT BE CHECKED:\n- #${n}: open 2 nights`) && !/NEED YOU:/.test(x.said), `1631 c: ${name}: given up, and nobody is asked`, `${x.rec.why}\n${x.said}`);
   const trouble = [
     ['a pod that crashes beside it', await giveUp(fly(x => { twin('v2.2.1')(x); noOwner(x); const s = x.w.controllers.statefulsets.items.at(-1), p = x.w.pods.database.pods.items.at(-1); s.metadata.ownerReferences = []; x.k.status.inventory.entries.push({ id: 'database_cache_apps_StatefulSet', v: 'v1' }); p.spec.containers[0].image = 'x/y:1'; s.spec.replicas = 1; p.status.containerStatuses[0].state = { waiting: { reason: 'CrashLoopBackOff' } }; }), F)],
+    ['a rollout that does not end beside it', await giveUp(fly(x => { twin('v2.2.1')(x); noOwner(x); const s = x.w.controllers.statefulsets.items.at(-1), p = x.w.pods.database.pods.items.at(-1); s.metadata.ownerReferences = []; s.spec.replicas = 2; x.k.status.inventory.entries.push({ id: 'database_cache_apps_StatefulSet', v: 'v1' }); p.spec.containers[0].image = 'x/y:1'; }), F)],
     ['a critical alert beside it', await giveUp((() => { const w = fly(noOwner); w.alerts.data.alerts.push({ labels: { severity: 'critical', alertname: 'X', namespace: 'database' }, state: 'firing', activeAt: iso(D1) }); return w; })(), F)],
     ['a pin that never came', await giveUp(hand({ pin: null }), { prs: [9101], views: [src], cfg: busy.cfg })],
     ['a failed build', await giveUp(hand({ pin: null, edit: w => { w.runs[S0][0].conclusion = 'failure'; } }), { prs: [9101], views: [src], cfg: busy.cfg })],
@@ -1919,6 +1931,34 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     ['controllers that cannot be read', await giveUp((() => { const w = fly(); w.fail = { statefulsets: true }; return w; })(), F)],
   ];
   for (const [name, x] of trouble) ok(x.rec.gave_up && !x.rec.unchecked && x.rec.needs_person && /^NEEDS A PERSON: /.test(x.rec.why) && /GIVEN UP, NEEDS A PERSON/.test(x.r.table) && / 1 need you,/.test(x.said) && x.said.includes('open 2 nights; checks abandoned') && !/COULD NOT|could not/.test(x.said), `1631 c: ${name}: a person is still asked`, `${x.rec.why}\n${x.said}`);
+  // the review of ea22d353c: what the ticks before knew is not hidden by a read that fails on the last one
+  const O = { prs: [9101], views: [src], cfg: busy.cfg }, never = () => hand({ pin: null }), broken = () => hand({ pin: null, edit: w => { w.runs[S0][0].conclusion = 'failure'; } }), dark = more => hand({ pin: null, edit: w => { w.fail = { log: true }; Object.assign(w, more); } });
+  for (const [name, ws] of [['a pin that never came', [never(), never(), dark()]], ['a pin that was not there between two reads that failed', [dark(), never(), dark()]], ['a failed build', [broken(), broken(), dark()]], ['a failed build that is still the last one', [broken(), dark({ runs: broken().runs }), dark({ runs: broken().runs })]], ['a failed build, and then no answer about builds either', [broken(), dark({ runs: {} }), dark({ runs: {} })]]]) {
+    const x = await giveUp(ws, O);
+    ok(x.rec.verdict === 'cannot-tell' && x.rec.gave_up && !x.rec.unchecked && x.rec.needs_person && /^NEEDS A PERSON: /.test(x.rec.why) && / 1 need you,/.test(x.said), `1631 c: ${name}, and at the end no history from GitHub: a person is still asked`, `${x.rec.why}\n${x.said}`);
+  }
+  const running = hand({ pin: null, edit: w => { w.runs[S0][0].status = 'in_progress'; } }), since = await giveUp([running, dark(), dark()], O);
+  ok(since.rec.unchecked && !since.rec.needs_person, '1631 c: a build that still ran, and no history from then on: nothing wrong is known, so nobody is asked', since.rec.why);
+
+  // e. the memory is full: a record goes by when it was finished, and what the next message must name goes last
+  const filled = (id, more, bytes = 1500) => [id, { pr: 1, item: id, name: `x/${id}`, practice: true, final: true, verdict: 'verified', merged_at: '2026-12-30T04:00:00Z', verdict_at: iso(D1 - 3600e3), facts: [{ fact: 'image', result: 'pass', detail: 'y'.repeat(bytes) }], ...more }];
+  const pack = (...rs) => text => { const m = JSON.parse(text); for (const [id, r] of rs) m.items[id] = r; return JSON.stringify(m); };
+  const tight = { ...F, cfg: { max_state_bytes: 9000 } }, before5 = Array.from({ length: 5 }, (_, i) => filled(`old${i}`, {})), crowd = await giveUp(fly(noOwner), tight, pack(...before5));
+  ok(crowd.said.includes('\nCOULD NOT BE CHECKED:\n- #5339 dragonfly: open 2 nights') && Buffer.byteLength(crowd.r.memory) <= 9000 && crowd.r.summary.trimmed > 0, '1631 e: a full memory: the update given up this night has the oldest merge, and the message still names it', `${JSON.stringify(crowd.r.summary.trimmed)} ${Object.keys(crowd.r.records)}\n${crowd.said}`);
+  const late5 = Array.from({ length: 5 }, (_, i) => filled(`late${i}`, { verdict_at: iso(D1 + DAY + 60e3) })), asked = await giveUp(fly(({ pods }) => { for (const p of pods) p.spec.containers[0].image = `ghcr.io/dragonflydb/dragonfly@sha256:${'0'.repeat(64)}`; }), tight, pack(...late5));
+  ok(asked.said.includes('NEED YOU:\n- #5339 dragonfly: open 2 nights; checks abandoned') && asked.r.summary.trimmed > 0, '1631 e: ... also before records that were finished after it and only say verified', asked.said);
+  const told = await giveUp(fly(noOwner), tight, pack(...before5.slice(0, 3), filled('told', { verdict: 'cannot-tell', gave_up: true, needs_person: true, verdict_at: iso(D1 - 5 * DAY) })));
+  ok(!('told' in told.r.records) && 'old2' in told.r.records, '1631 e: one that an earlier message named goes by its age', String(Object.keys(told.r.records)));
+  const wide = await giveUp(fly(noOwner), tight, pack(...['f1', 'f2'].map(id => filled(id, { pr: Number(id[1]), verdict: 'failed', attribution: 'own-regression', failing: [{ fact: 'pods', class: 'crash-loop' }], verdict_at: iso(D1 + DAY - 60e3) }, 6000))));
+  ok(/FAILED:\n- #1 f1: .*by update\n- #2 f2: .*by update/.test(wide.said) && wide.said.includes('- #5339 dragonfly: open 2 nights') && wide.r.summary.compacted > 0 && !wide.r.summary.trimmed && Buffer.byteLength(wide.r.memory) <= 9000, '1631 e: records the message names lose their details before one of them goes, and keep their words', `${JSON.stringify(wide.r.summary.compacted)}\n${wide.said}`);
+  const fit = (n, now = D1) => { const m = { items: Object.fromEntries([filled('a', { needs_person: true }), filled('b', { verdict_at: iso(D1) }), filled('c', { verdict_at: iso(D1 - 7200e3) })]), done: {} }; V.fitMemory(m, { max_items_kept: n, max_state_bytes: 9000 }, () => false, () => '', r => !!r.needs_person); return Object.keys(m.items).join(); };
+  ok(fit(2) === 'a,b' && fit(1) === 'a', '1631 e: max_items_kept takes them in the same order', `${fit(2)} ${fit(1)}`);
+
+  const crammed = { items: Object.fromEntries([...Array.from({ length: 80 }, (_, i) => filled(`n${String(i).padStart(2, '0')}`, { needs_person: true, unchecked: true, verdict_at: iso(D1 + i * 60e3) }, 400)), filled('open', { final: false, verdict: 'cannot-tell', blind: 3, pin: { state: 'unreadable', build: { state: 'failure' } } })]), done: {} };
+  const cf = V.fitMemory(crammed, { max_items_kept: 99, max_state_bytes: 9000 }, id => id === 'open', () => '', r => !!r.needs_person), kept80 = Object.keys(crammed.items);
+  ok(Buffer.byteLength(cf.text) <= 9000 && kept80.includes('open') && kept80.includes('n79') && !kept80.includes('n00') && cf.counts.trimmed > 0 && !cf.counts.trimmed_open && crammed.items.n79.compacted && crammed.items.n79.unchecked && crammed.items.open.compacted && crammed.items.open.blind === 3 && crammed.items.open.pin.build.state === 'failure',
+    '1631 e: when even the named ones do not fit, the oldest of them goes, never an open one; that one keeps what is known of its pin', `${Buffer.byteLength(cf.text)} ${kept80} ${JSON.stringify(cf.counts)}`);
+
   const mine = await giveUp(fly(noOwner), { ...F, own: true });
   ok(!mine.rec.gave_up && !mine.rec.unchecked && mine.rec.needs_person && / 1 need you,/.test(mine.said), '1631 c: the lane\'s own merge always asks', mine.said);
 }
