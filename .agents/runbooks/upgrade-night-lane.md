@@ -3410,7 +3410,7 @@ python3 scripts/upgrade-agent/fleet_report.py --json     # for a dashboard
 
 ```bash
 node scripts/upgrade-agent/lane-classify-selftest.mjs      # lanes, drift (workflows and shared components), own images, the 27 reviewed PRs, R7/R8/R10
-node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick, the evidence line (OP1544)
+node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs  # (--part 1/4 to 4/4 for one part) the dry-run guarantee, the gates, R5 and R7/R8, the merge step and the lock through the tick, the evidence line (OP1544)
 node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's refusals, the mergeability re-read, the lock's states and exit paths, the hand-run CLI, the settle gate, the pilot shadow's rules (OP1544)
 bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd standing aside for a lane change in progress (story 551)
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
@@ -3447,9 +3447,10 @@ main that touch the shepherd app (`kubernetes/main/apps/upgrade-agent/shepherd/a
 the two shared shell sources the selftests execute (`coordination-lib.sh`,
 `respond.sh`), `scripts/upgrade-agent/**`, the `upgrade-exporter`, the dashboard
 `updates.json` and their tests (OP1575), any workflow file (for the drift test) or
-`.renovate/**`. The workflow runs, one at a time:
+`.renovate/**`. The workflow runs, one at a time in each job:
 
-- the lane selftests above (classifier, dry-run tick, merge step, record format), plus `node --check` and `jq .` on the shipped files;
+- the lane selftests above (classifier, merge step, record format), plus `node --check` and `jq .` on the shipped files;
+- the dry-run tick, in parts that run at the same time (OP1638, see below);
 - the PR-record suite (story 549), after the record-format suite;
 - the shell selftests: `coordination-sig`, `held-audit`, `shepherd-verdict`,
   `shepherd-stand-aside`, `shepherd-prefilter` (story 549), `stale-corpse`, `triage-claim`,
@@ -3459,6 +3460,21 @@ the two shared shell sources the selftests execute (`coordination-lib.sh`,
 - the fleet report's offline suite (OP625): `scripts/upgrade-agent/test_fleet_report.py`;
 - the exporter, its alerts and every query of the page "Updates" (OP1575):
   `scripts/tests/upgrade-exporter/run.py`, with a promtool pinned by version and sha256.
+
+**The dry-run tick runs in parts (OP1638).** In one run `lane-night-dryrun-selftest.mjs` takes
+about 8 minutes in a session and 9 to 15 in CI, because each tick starts some 60 processes.
+`--part 2/4` runs the sections of part 2, and without it all of them run. A section is
+`await part(2, '<its name>', async () => { … })` in the test, so it is in exactly one part.
+
+- A new section takes the number of the part with the shortest time. Each part logs its
+  sections with their checks and seconds.
+- A section reads only what the code outside the sections prepares, never a file or a value
+  that another section left.
+- Every part goes through the list of all sections. It fails on a section with a number that is
+  not a part, a name used twice, a section inside another one, and a section or a part that
+  checks nothing.
+- The number of parts is `PARTS` in the test, and CI takes the total from its matrix. The parts
+  refuse a total that differs, so a part without a job turns the workflow red.
 
 `Upgrade Agent Selftests - Success` passes when every job passed or was skipped. It is
 **not** a required check; branch protection is the owner's. The workflow's own entry in
