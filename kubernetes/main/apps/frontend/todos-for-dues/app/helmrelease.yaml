@@ -36,9 +36,24 @@ spec:
               repository: ghcr.io/home-operations/postgres-init
               tag: "18.6"
               pullPolicy: IfNotPresent
-            envFrom:
-              - secretRef:
-                  name: todos-for-dues-secret
+            env:
+              INIT_POSTGRES_HOST: postgres16-rw.database.svc.cluster.local
+              INIT_POSTGRES_DBNAME: todos_for_dues
+              INIT_POSTGRES_USER:
+                valueFrom:
+                  secretKeyRef:
+                    name: todos-for-dues-runtime-secret
+                    key: INIT_POSTGRES_USER
+              INIT_POSTGRES_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: todos-for-dues-runtime-secret
+                    key: INIT_POSTGRES_PASS
+              INIT_POSTGRES_SUPER_PASS:
+                valueFrom:
+                  secretKeyRef:
+                    name: todos-for-dues-db-init-secret
+                    key: INIT_POSTGRES_SUPER_PASS
           # 2. Apply Drizzle migrations + seed chapter_settings from the
           #    BOOTSTRAP_* env vars (PLAN-002 tsx wrapper at
           #    packages/db/src/scripts/migrate.ts → set_config() into
@@ -53,7 +68,7 @@ spec:
               - /migrator/src/scripts/migrate.ts
             envFrom:
               - secretRef:
-                  name: todos-for-dues-secret
+                  name: todos-for-dues-runtime-secret
         containers:
           app:
             image: *mainImage
@@ -89,7 +104,7 @@ spec:
               RESEND_FROM_ADDRESS: "TODOs for Dues <noreply@sigoalumni.org>"
             envFrom:
               - secretRef:
-                  name: todos-for-dues-secret
+                  name: todos-for-dues-runtime-secret
             probes:
               liveness:
                 enabled: true

@@ -2,17 +2,13 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # Phase 4b.2 guardrail (b): diff-scope — the PRIMARY gate for shepherd auto-merge.
 #
-# PHASE A: ADVISORY (not a required check yet) — it runs on every PR and reports its
-# verdict in the Step Summary so we can observe its behaviour on real Renovate/human/
-# shepherd PRs before making it required in Phase B.
-#
 # Runs UNCONDITIONALLY on every PR to main (no path filter) so the
 # "Diff Scope - Success" context always reports. The `edge` base branch was dropped
 # 2026-09-22 with the edge cluster's retirement; the stale `edge` git branch and the
 # "Edge" repository ruleset (18431432) that still requires this context on it are
 # Tom's to delete (the bot can edit neither). The diff-scope policy applies to
-# the shepherd App (haynes-ops-bot[bot]). The independent J44 workflow guard
-# applies to every author. Both load their policy from the base commit. This
+# the shepherd App (haynes-ops-bot[bot]). The independent J44 and PostgreSQL
+# guards apply to every author. Installed policy is loaded from the base commit. This
 # workflow is outside the bot's permissions because it lacks Workflows scope.
 # A PR touching both flux-local.yaml and kubernetes/ can fail Diff Scope because
 # the base installer independently checks the deployment impact of a workflow edit.
@@ -34,7 +30,7 @@ jobs:
     name: Diff Scope - Success
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout PR head
+      - name: Checkout proposed merge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -90,8 +86,53 @@ jobs:
           bash /tmp/diff-scope.base.sh; rc=$?
           echo "diff-scope exit=${rc} author=${PR_AUTHOR}"
           if [ "${PR_AUTHOR}" = "haynes-ops-bot[bot]" ]; then
-            echo "Author is the shepherd bot — enforcing (advisory in Phase A)."
+            echo "Author is the shepherd bot — enforcing."
             exit "${rc}"
           fi
           echo "Author '${PR_AUTHOR}' is trusted (renovate/human) — reporting success."
           exit 0
+
+      - name: Reject PostgreSQL superuser credentials in regular containers
+        timeout-minutes: 10
+        run: |
+          guard=scripts/tests/postgres-superuser
+          checksum=scripts/tests/portal178-m5a/kustomize.sha256
+          if git diff --quiet HEAD^1 HEAD -- kubernetes/ "$guard" "$checksum" .github/workflows/diff-scope.yml; then
+            exit 0
+          fi
+
+          tools=$(mktemp -d "$RUNNER_TEMP/postgres-guard.XXXXXX")
+          base=$(git rev-parse --verify HEAD^1)
+          if git cat-file -e "$base:$guard"; then
+            git archive "$base" "$guard" "$checksum" | tar -x -C "$tools"
+            policy="$tools/$guard"
+            checksum="$tools/$checksum"
+            echo "PostgreSQL guard policy from base $base"
+          else
+            policy="$GITHUB_WORKSPACE/$guard"
+            checksum="$GITHUB_WORKSPACE/$checksum"
+            echo "Bootstrapping the PostgreSQL guard with the proposed tree"
+          fi
+          python3 -m venv "$tools/venv"
+          python="$tools/venv/bin/python"
+          "$python" -I -m pip install \
+            --only-binary=:all: --require-hashes --disable-pip-version-check -r "$policy/requirements.lock"
+          (
+            cd "$tools"
+            helm_archive=$(awk 'NR == 1 {print $2}' "$policy/helm.sha256")
+            curl --fail --silent --show-error --location \
+              "https://get.helm.sh/$helm_archive" --output "$helm_archive"
+            sha256sum --check "$policy/helm.sha256"
+            tar -xzf "$helm_archive" linux-amd64/helm
+            install -m 0755 linux-amd64/helm "$tools/helm"
+            curl --fail --silent --show-error --location \
+              https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz \
+              --output kustomize_v5.8.3_linux_amd64.tar.gz
+            sha256sum --check "$checksum"
+            tar -xzf kustomize_v5.8.3_linux_amd64.tar.gz
+          )
+          export PATH="$tools:$PATH"
+          nice -n 19 "$python" -IB -m unittest discover -s "$policy"
+          nice -n 19 "$python" -IB "$policy/check.py"
+          nice -n 19 "$python" -EB "$policy/render.py" "$tools" > "$tools/rendered.yaml"
+          nice -n 19 "$python" -IB "$policy/check.py" --rendered "$tools/rendered.yaml"

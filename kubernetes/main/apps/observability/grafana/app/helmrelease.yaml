@@ -46,7 +46,7 @@ spec:
       GF_AUTH_GENERIC_OAUTH_ALLOW_SIGN_UP: "true"
     envFromSecrets:
       - name: grafana-authentik-secret
-      - name: grafana-postgres-secret
+      - name: grafana-postgres-runtime-secret
     # Move Grafana off ephemeral SQLite to external Postgres (cluster16) so
     # service-account tokens, alert rules, silences, and annotations survive
     # pod restarts (previously wiped on every restart -> recurring MCP 401s).
@@ -54,9 +54,26 @@ spec:
     extraInitContainers:
       - name: init-db
         image: ghcr.io/home-operations/postgres-init:18.6
-        envFrom:
-          - secretRef:
-              name: grafana-postgres-secret
+        env:
+          - name: INIT_POSTGRES_HOST
+            value: postgres16-rw.database.svc.cluster.local
+          - name: INIT_POSTGRES_DBNAME
+            value: grafana
+          - name: INIT_POSTGRES_USER
+            valueFrom:
+              secretKeyRef:
+                name: grafana-postgres-runtime-secret
+                key: GF_DATABASE_USER
+          - name: INIT_POSTGRES_PASS
+            valueFrom:
+              secretKeyRef:
+                name: grafana-postgres-runtime-secret
+                key: GF_DATABASE_PASSWORD
+          - name: INIT_POSTGRES_SUPER_PASS
+            valueFrom:
+              secretKeyRef:
+                name: grafana-db-init-secret
+                key: INIT_POSTGRES_SUPER_PASS
     grafana.ini:
       analytics:
         check_for_updates: false

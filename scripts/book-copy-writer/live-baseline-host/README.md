@@ -27,6 +27,10 @@ the source needed for a new review. It contains no credentials or captured
 production data. Only the synthetic baseline needed by the finite tests is
 checked in here. The exact closed manifest supplies the profile template.
 
+OP1602 updates the helper's accepted HaynesNetwork Secret name and the affected
+helper and sender hashes for a future S2 cutover. A future launch needs a fresh
+review packet and root ratification for those bytes.
+
 Preserved bounds: worker `talosw01`; one CPU / 512 MiB; Job deadline 180 seconds,
 backoff zero; original host collection deadline 180 seconds and total cleanup
 budget 200 seconds; 32 MiB raw artifact; 12-second private input delivery and

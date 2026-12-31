@@ -187,7 +187,7 @@ def validate_copy_template(job):
            'STATE_DIR':'/data/cephfs-hdd/data/media/books/.epub-convert','STRIP_SERIES_METADATA':'0','DRY_RUN':'0'}
  for key,value in literals.items():
   if env.get(key)!={'name':key,'value':value}:raise Refused('copy intent must preserve the exact manual scope')
- if env.get('DATABASE_URL')!={'name':'DATABASE_URL','valueFrom':{'secretKeyRef':{'name':'haynesnetwork-secret','key':'DATABASE_URL'}}}:raise Refused('copy intent database credential source differs')
+ if env.get('DATABASE_URL')!={'name':'DATABASE_URL','valueFrom':{'secretKeyRef':{'name':'haynesnetwork-runtime-secret','key':'DATABASE_URL'}}}:raise Refused('copy intent database credential source differs')
  for key,field in [('COPY_PHASE_TOKEN',"metadata.labels['"+LABEL+"']"),('COPY_JOB_UID',"metadata.labels['batch.kubernetes.io/controller-uid']"),('COPY_POD_UID','metadata.uid')]:
   if env.get(key)!={'name':key,'valueFrom':{'fieldRef':{'apiVersion':'v1','fieldPath':field}}}:raise Refused('copy identity must use the exact Downward API fields')
  holds=env.get('LIBRARY_HOLD_FOLDERS_JSON',{})

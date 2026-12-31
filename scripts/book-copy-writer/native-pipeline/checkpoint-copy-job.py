@@ -32,7 +32,7 @@ INTENTS = {SOURCE:'COPY_SOURCE_PHASE_READY',MAIN:'COPY_PROOF_HASHES_JSON',('down
 LEASE_KEYS = {'job_namespace','job_name','job_uid','pod_uid','backend_pid','application_name'}
 UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 FROZEN_TEMPLATES = {
- 'COPY_SOURCE_PHASE_READY': ('pg-nfs-readonly-source-template.prepared.json','1390250f4100b35f0126d12ecf071f7e93498a11e036d5c2417ca7ec11a9dfbe'),
+ 'COPY_SOURCE_PHASE_READY': ('pg-nfs-readonly-source-template.prepared.json','79d1f140eb6d794a5c3721c8c13d62dba759ff269b977ee346e7d53bdf35e62d'),
  'LIDARR_CAPTURE_PHASE_READY': ('lidarr-copy-source-template.prepared.json','fa635e2dda93fb7887c98e5cd0f89769e606a49f22a2a713eaa7104d23435fc6'),
 }
 ROW_KEYS = {'namespace','name','uid','phase_token','writer','source_manifest_sha256','initial_manifest_sha256','initial_manifest','gate_env','mutable_env','ready_manifest_sha256','ready_manifest','registered_at','bound_at','observed_at'}
@@ -187,7 +187,7 @@ def validate_copy_template(job):
            'STATE_DIR':'/data/cephfs-hdd/data/media/books/.epub-convert','STRIP_SERIES_METADATA':'0','DRY_RUN':'0'}
  for key,value in literals.items():
   if env.get(key)!={'name':key,'value':value}:raise Refused('copy intent must preserve the exact manual scope')
- if env.get('DATABASE_URL')!={'name':'DATABASE_URL','valueFrom':{'secretKeyRef':{'name':'haynesnetwork-secret','key':'DATABASE_URL'}}}:raise Refused('copy intent database credential source differs')
+ if env.get('DATABASE_URL')!={'name':'DATABASE_URL','valueFrom':{'secretKeyRef':{'name':'haynesnetwork-runtime-secret','key':'DATABASE_URL'}}}:raise Refused('copy intent database credential source differs')
  for key,field in [('COPY_PHASE_TOKEN',"metadata.labels['"+LABEL+"']"),('COPY_JOB_UID',"metadata.labels['batch.kubernetes.io/controller-uid']"),('COPY_POD_UID','metadata.uid')]:
   if env.get(key)!={'name':key,'valueFrom':{'fieldRef':{'apiVersion':'v1','fieldPath':field}}}:raise Refused('copy identity must use the exact Downward API fields')
  holds=env.get('LIBRARY_HOLD_FOLDERS_JSON',{})

@@ -1045,7 +1045,7 @@ def validate(c, *, live_baseline_pending=False):
  if not activation.is_absolute() or activation.parent!=Path(c['watchdog_state']).parent or activation.exists():raise Refused('fresh private activation path alongside watchdog required')
  inputs=c['source_private_input']
  if not isinstance(inputs,dict) or set(inputs)!={'sender','receiver','native_verifier','collector'}:raise Refused('complete exact private-input source closure required')
- pins={'sender':'571376814feebcae7986f10f2bd17f7296ab84c8402fb884dacca4537da9c2d1','receiver':'fbf7998738652db4023721731526b343faff4b2d880d24e811a63a95eaab2d3e','native_verifier':'67f40c064babee41cc7faba1b7b9541a0ffe65d4d0f137507248fdf5c9e8108f','collector':'03f6163873b75f2bf0dc6896851b9da568d5e370ef39b56983eed64def2eb5f0'}
+ pins={'sender':'9549a2fad05a12ee683a69df3ecca404e63317ab9ac56529b9c4cd565449317b','receiver':'fbf7998738652db4023721731526b343faff4b2d880d24e811a63a95eaab2d3e','native_verifier':'67f40c064babee41cc7faba1b7b9541a0ffe65d4d0f137507248fdf5c9e8108f','collector':'03f6163873b75f2bf0dc6896851b9da568d5e370ef39b56983eed64def2eb5f0'}
  for key,digest in pins.items():
   if inputs[key].get('sha256')!=digest:raise Refused('private-input reviewed source pin differs')
   pinned_artifact(inputs[key],1024*1024)
