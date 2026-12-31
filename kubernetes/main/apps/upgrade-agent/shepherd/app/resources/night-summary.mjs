@@ -154,8 +154,8 @@ function shortReason(klass, reason) {
 // awaitingSchedule (names from this tick, or null for unknown; the message shows only the
 // first), dashboardAt (when the Renovate issue last changed, or null), and pilotShadow (OP1544, dry-run only: { prs, error }
 // from the tick's pilot shadow; undefined adds nothing), owed ([{ pr, state }]: the lane's
-// own merges whose verdict or revert is still open), held ([{ item, pr, state }]: those that hold
-// the lane until a person settles them, run-night.mjs heldItems) and pilotNight (OP556, only a live run on
+// own merges whose verdict or revert is still open), held ([{ item, pr, state, release }]: those that
+// hold the lane until somebody settles them, run-night.mjs heldItems; release: OP1604) and pilotNight (OP556, only a live run on
 // the pin's night: { pr, name, in_time, late, why }) and unifi (OP1606: the data of ConfigMap
 // unifi-inventory, null when it is not there; undefined adds nothing) }.
 export const SHADOW_FACTS_MAX = 40;
@@ -199,7 +199,7 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     // it is said every morning until then, with what the history last said about it
     const stuck = (held || []).map(x => {
       const d = doc.items?.[x.item] || {}, ev = doc.events.findLast(e => e.item_id === x.item && ['escalated', 'recovery-failed'].includes(e.type));
-      return { pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), at: ev?.at ?? null, class: ev?.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev?.class || null, drill: ev?.drill === true, state: x.state };
+      return { pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), at: ev?.at ?? null, class: ev?.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev?.class || null, drill: ev?.drill === true, state: x.state, ...(x.release && { release: x.release }) };
     });
     // and one it has not taken back when this run ends; after the last run that is the morning
     for (const x of (owed || []).filter(o => ['failed', 'reverting'].includes(o.state))) {
@@ -352,9 +352,10 @@ const NOT_PROVED = 'recovery-not-proved';
 // OP1600: or a later merge replaced it before it was verified: nothing failed.
 const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed', replaced: 'replaced by a later merge' };
 // OP1600: each of them holds the lane's next merge (upgrade-history.mjs pilotHistoryRefusal). Only a
-// `resolved` event to `done` releases an escalated one; to closed or reverted it does not. The
+// `resolved` event to `done` releases an escalated one (OP1604: from a reviewed file in git). The
 // runbook ("What releases the lane") has the way out of each other state.
-const holdWords = state => (!state ? [] : state === 'escalated' ? ['lane held', 'resolve to done'] : [`${state.replaceAll('_', ' ')}, lane still held`, 'see runbook']);
+const RELEASE_WORDS = { refused: 'release refused', waits: 'release waits' };
+const holdWords = x => (!x.state ? [] : x.state === 'escalated' ? ['lane held', RELEASE_WORDS[x.release] ?? 'needs release file'] : [`${x.state.replaceAll('_', ' ')}, lane still held`, 'see runbook']);
 
 // OP1605: the update is not charged, because other apps failed at the same time. It may have broken them.
 const heldWords = x => (x.others_down ? [`held: ${x.others_down} other apps were down too`] : []);
@@ -378,7 +379,7 @@ function waitGroups(waits, records, cfg) {
   };
   // A failed merge that the lane left for a person comes first (OP556).
   for (const x of waits.given_up ?? []) {
-    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? (x.class ? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}` : 'not settled'), ...holdWords(x.state));
+    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? (x.class ? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}` : 'not settled'), ...holdWords(x));
   }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {

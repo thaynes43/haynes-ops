@@ -58,6 +58,7 @@ const V = await import(join(RES, 'night-verify.mjs'));
 const M = await import(join(RES, 'night-merge.mjs'));
 const N = await import(join(RES, 'run-night.mjs'));
 const S = await import(join(RES, 'night-summary.mjs'));
+const R = await import(join(RES, 'night-release.mjs'));
 const rules = L.loadRules(join(RES, 'upgrade-rules.json'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261113.json'), 'utf8'));
 const fz = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/verify-20261230.json'), 'utf8'));
@@ -1570,7 +1571,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     if (told ? !refused : refused && !later_) silent.push(`${state}/${rollback?.recovery ?? !!rollback}/${kind}`);
   }
   ok(!silent.length, '1600 d: for every state, what holds the lane is told to a person or settled by a later tick', silent.join(', '));
-  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
+  ok(/S\.composeMorning\(\{[^;]*\bheld: heldItems\(replay\)\.map\(x => \(\{ \.\.\.x, release: R\?\.releaseState\(rel, x\) \}\)\),/.test(readFileSync(join(RES, 'run-night.mjs'), 'utf8')), '1600 d: run-night.mjs hands these to the morning message');
 }
 
 // ── 14. story 1605: something shared broke, and an unrelated app was just updated ──────────
@@ -1963,6 +1964,96 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 
   const mine = await giveUp(fly(noOwner), { ...F, own: true });
   ok(!mine.rec.gave_up && !mine.rec.unchecked && mine.rec.needs_person && / 1 need you,/.test(mine.said), '1631 c: the lane\'s own merge always asks', mine.said);
+}
+
+// ── 16. the facts behind a release of the lane (OP1604, night-release.mjs releaseFacts) ──────
+// The same reads and facts as a verdict, but nothing is excused: not what was broken before the
+// merge, not a failure seen once, not an outage of other apps. seerr (#4869) is the held merge.
+{
+  const D0 = T1 - 3600e3, DECIDED = 'c5'.repeat(20), NAME = 'ghcr.io/seerr-team/seerr', PR = 4869, MERGE = sha(PR), src = views([PR])[0];
+  const seerr = w => podsIn(w, 'media', 'seerr-')[0];
+  // healthy, Ready for 20 minutes, and Flux has applied the commit with the decision
+  const good = (edit = () => {}, more) => { const w = later(world(), { sha: DECIDED, at: iso(D0), subject: 'chore: release', pr: 9100, files: [R.RELEASE_PATH] }, ...(more ? [more] : []));
+    for (const p of podsIn(w, 'media', 'seerr-')) for (const c of p.status.conditions) c.lastTransitionTime = iso(T1 - 1200e3);
+    edit(w); return w; };
+  const ask = async (w, o = {}, t = {}) => { const { decision, ...entry } = { merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }], ...o };
+    return (await tick(w, { prs: [PR], onlyPrs: [], ...t, deps: { release: ctx => R.releaseFacts({ entry, decision: decision ?? { sha: DECIDED, at: iso(D0) } }, ctx) } })).release; };
+  const runs = version => w => { const p = seerr(w); p.spec.containers[0].image = `${NAME}:${version}`; for (const c of p.status.containerStatuses) c.image = `${NAME}:${version}`; };
+  const all = ['applied', 'helmreleases', 'rollout', 'pods', 'alerts', 'image', 'stable', 'app-check'];
+
+  const fine = await ask(good());
+  ok(fine?.ok && fine.why === null && fine.notes.length === 0 && fine.checks.map(c => c.split(':')[0]).join() === all.join() && fine.checks.every(c => /: pass \(/.test(c)), 'OP1604: a healthy app passes every fact', JSON.stringify(fine));
+  const back = await ask(good(runs('v3.5.1')), { runs: [{ name: NAME, version: 'v3.5.1' }] }), newer = await ask(good(runs('v3.6.0')), { runs: [{ name: NAME, version: 'v3.6.0' }] });
+  ok(back.ok && newer.ok, 'OP1604: also when it runs the old version again, or a later one, and the file says so', JSON.stringify([back.why, newer.why]));
+
+  const older = '2026-10-01T00:00:00Z', alert = o => w => w.alerts.data.alerts.push({ labels: { alertname: 'SeerrDown', severity: 'critical', namespace: 'media', pod: seerr(w).metadata.name, ...o }, state: 'firing', activeAt: '2026-11-05T00:00:00Z' });
+  const CRASH = { waiting: { reason: 'CrashLoopBackOff' } }, dep = w => w.controllers.deployments.items.find(o => o.metadata.name === 'seerr');
+  for (const [name, edit, re, o, t] of [
+    ['the file names a version it does not run', () => {}, /^image: (waiting|fail) /, { runs: [{ name: NAME, version: 'v3.5.1' }] }], ['it runs another one than the file says', runs('v3.5.1'), /^image: /],
+    ['Flux has not applied the decision yet', w => { for (const k of w.ks.items) k.status.lastAppliedRevision = `main@sha1:${MERGE}`; }, /^applied: waiting /], ['its Kustomization failed long before the merge', w => { const k = ksOf(w, 'media/seerr'); Object.assign(k.status.conditions.find(c => c.type === 'Ready'), { status: 'False', reason: 'BuildFailed', lastTransitionTime: older }); }, /^applied: /],
+    ['the Kustomizations cannot be read', w => { w.fail = { ks: true }; }, /^applied: unreadable /], ['the HelmReleases cannot be read', w => { w.fail = { hr: true }; }, /^applied: unreadable /], ['what the merge changed cannot be read', w => { w.fail = { commit: MERGE }; }, /^applied: unreadable \(the files of a588e236\)$/, { }, { views: [{ ...src, files: undefined }] }],
+    ['its HelmRelease failed', w => { Object.assign(hrOf(w, 'media/seerr').status.conditions.find(c => c.type === 'Ready'), { status: 'False', reason: 'UpgradeFailed', lastTransitionTime: older }); }, /^helmreleases: /], ['its rollout is not complete', w => { dep(w).status.updatedReplicas = 0; }, /^rollout: /], ['its controllers cannot be read', w => { w.fail = { deployments: true }; }, /^rollout: unreadable |^workloads: unreadable /],
+    ['other controllers cannot be read, so its workloads are not all known', w => { w.fail = { statefulsets: true }; }, /^workloads: unreadable \(.*statefulsets/],
+    ['a crash loop, first seen now', w => { const c = seerr(w).status.containerStatuses[0]; c.state = CRASH; c.restartCount = 9; c.ready = false; }, /^(rollout|pods): /], ['its pods cannot be read', w => { w.fail = { pods: true }; }, /: unreadable /],
+    ['a critical alert from long before the merge', alert(), /^alerts: fail .*SeerrDown/], ['the alerts cannot be read', w => { w.alertsUnreadable = true; }, /^alerts: unreadable /], ['its check is red', w => { w.gatusFailed = true; }, /^app-check: (waiting|unreadable) .*Gatus internal_seerr failed/], ['its check was red before the decision and is red now', w => { w.gatusFailed = true; w.gatusBeforeFailed = true; }, /^app-check: unreadable .*failed/],
+    ['its check cannot be read', w => { w.gatusUnreadable = true; }, /^app-check: unreadable /], ['its check has no fresh sample', w => { w.gatusAgeMs = 1300e3; }, /^app-check: unreadable /], ['its check has no series', w => { w.gatusNames = ['other']; }, /^app-check: unreadable /],
+    ['its pod is Ready for 599 seconds', w => { seerr(w).status.conditions[0].lastTransitionTime = iso(T1 - 599e3); }, /^stable: waiting \(its pods are Ready since 2026-11-13T12:50:01\.000Z, 600 s asked for\)$/], ['nobody knows since when its pod is Ready', w => { delete seerr(w).status.conditions[0].lastTransitionTime; }, /^stable: unreadable /]]) {
+    const r = await ask(good(edit), o, t);
+    ok(r?.ok === false && re.test(r.why), `OP1604: no release while ${name}`, JSON.stringify(r));
+  }
+  const nowhere = await ask(good(), { merge_commit: sha(4871), runs: [{ name: 'anthropics/claude-code-action', version: 'v1.0.275' }] });
+  ok(!nowhere.ok && /^applied: unreadable /.test(nowhere.why), 'OP1604: nor for an update that reaches nothing in the cluster', JSON.stringify(nowhere));
+  ok((await ask(good(w => { seerr(w).status.conditions[0].lastTransitionTime = iso(T1 - 600e3); }))).ok, 'OP1604: Ready for exactly 600 seconds is long enough');
+
+  const held = (fact, app_check) => ['pass', 'not-applicable', 'waiting', 'unreadable', 'fail', undefined].map(result => (R.blocks({ fact, result }, { app_check }) ? 1 : 0)).join('');
+  ok(['applied', 'image'].every(f => held(f, 'none') === '011111') && ['helmreleases', 'rollout', 'pods', 'alerts', 'stable'].every(f => held(f) === '001111') && held('app-check') === '011111' && held('app-check', 'none') === '001111', 'OP1604: only a pass counts for applied and image; not applicable is enough for the others, for the app check only when the file says so');
+
+  // an app without a check of its own: the file has to say so, and then the event says it too
+  const NONE = 'the app has no check of its own, so the lane did not check that it answers';
+  for (const [name, edit, cfg] of [['no endpoint at all', w => { for (const o of [ksOf(w, 'media/seerr'), hrOf(w, 'media/seerr')]) if (o.status?.inventory) o.status.inventory.entries = o.status.inventory.entries.filter(e => !/gatus-ep/.test(e.id)); }],
+    ['a check that is switched off', w => { w.gatusNames = ['other']; }, { gatus_endpoints: { 'media/seerr-gatus-ep': { names: ['seerr'], off: ['seerr'] } } }]]) {
+    const r = await ask(good(edit), {}, { cfg }), said = await ask(good(edit), { app_check: 'none' }, { cfg });
+    ok(!r.ok && /^app-check: the app has no check of its own, and the file does not say "app_check": "none" \(/.test(r.why), `OP1604: ${name}: no release unless the file says it`, JSON.stringify(r));
+    ok(said.ok && said.notes.join() === NONE && said.checks.some(c => /^app-check: not-applicable \(/.test(c)), `OP1604: ${name}: with it the release says what was not checked`, JSON.stringify(said));
+  }
+  for (const [name, edit] of [['red', w => { w.gatusFailed = true; }], ['unreadable', w => { w.gatusUnreadable = true; }]]) ok(!(await ask(good(edit), { app_check: 'none' })).ok, `OP1604: "app_check": "none" does not excuse a check that is ${name}`);
+  const mixed = await ask(good(), {}, { cfg: { gatus_endpoints: { 'media/seerr-gatus-ep': { names: ['seerr', 'quiet'], off: ['quiet'] } } } });
+  ok(mixed.ok && mixed.notes.join() === 'not checked: switched off in git (quiet)', 'OP1604: one check passed and another is switched off: released, and the second is named', JSON.stringify(mixed));
+  ok((await ask(good(), { app_check: 'none' })).notes.length === 0, 'OP1604: nor does it say so when the check was read and passed');
+
+  // a chart update is proved by its HelmRelease; that none of its pods runs is said
+  const chart = zero => good(w => { const own = podsIn(w, 'network', 'traefik-'); for (const p of own) for (const c of p.status.conditions) c.lastTransitionTime = iso(T1 - 1200e3);
+    if (!zero) return; w.pods.network.pods.items = w.pods.network.pods.items.filter(p => !own.includes(p));
+    for (const c of w.controllers.deployments.items.filter(c => c.metadata.name.startsWith('traefik-'))) { c.spec.replicas = 0; for (const k of ['replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas']) c.status[k] = 0; } });
+  const CHART = { merge_commit: sha(4873), runs: [{ name: 'ghcr.io/traefik/helm/traefik', version: 'v42.4.0' }], app_check: 'none' }, up = await ask(chart(false), CHART), idle = await ask(chart(true), CHART);
+  ok(up.ok && idle.ok && up.notes.join() === NONE && idle.notes.join() === `${NONE},no pod of it runs (zero replicas)`, 'OP1604: a chart update, and one of an app that is scaled to zero', JSON.stringify([up, idle]));
+
+  // other apps are down: something shared may be broken, and one app's green says little
+  const many = more => good(w => { w.ks.items.push(...checked(checkedIds.filter(id => !ksOf(w, id)))); w.gatusAt = (to, s) => minutes(to, s, 0, more); });
+  const calm = await ask(many(() => '1')), storm = await ask(many((key, name, t) => (['comfyui', 'studio', 'outline', 'grafana'].includes(name) && t > T1 - 600e3 ? '0' : '1')));
+  ok(calm.ok && !storm.ok && /^outside: waiting \(4 other apps failed together at .*: something shared may be down\)$/.test(storm.why), 'OP1604: no release while other apps fail together', JSON.stringify([calm.why, storm.why]));
+  const hole = await ask(many((key, name, t) => (t > T1 - 1500e3 && t < T1 - 900e3 ? null : '1')));
+  ok(!hole.ok && /^outside: unreadable \(no Gatus sample between /.test(hole.why), 'OP1604: nor while that cannot be read', JSON.stringify(hole.why));
+
+  // a CronJob of the same image that still names another version
+  const tool = version => good(w => { w.pods.media.cronjobs = { items: [{ metadata: { name: 'seerr-tool', namespace: 'media' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } } } }, status: {} }] };
+    hrOf(w, 'media/seerr').status.inventory.entries.push({ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }); });
+  const cron = await ask(tool('v3.4.0')), cronOk = await ask(tool('v3.5.2'));
+  ok(!cron.ok && /^image: waiting \(CronJob media\/seerr-tool names .*v3\.4\.0, not v3\.5\.2\)$/.test(cron.why) && cronOk.ok, 'OP1604: nor while a CronJob of it names another version', JSON.stringify([cron.why, cronOk.why]));
+
+  // the verdicts of the same tick are the same with and without the question
+  const strip = r => JSON.stringify([r.memory, r.table, r.events, r.summary.evaluated, r.summary.deferred]), plain = await tick(good(), { prs: PRS }), asked = await tick(good(), { prs: PRS, deps: { release: async () => ({ ok: true, x: 1 }) } });
+  ok(strip(plain) === strip(asked) && !('release' in plain) && asked.release.x === 1, 'OP1604: the question changes no verdict of the tick');
+  const threw = await tick(good(), { prs: PRS, deps: { release: () => { throw new Error('boom'); } } });
+  ok(strip(threw) === strip(plain) && threw.release.ok === false && threw.release.why === 'the check failed: boom', 'OP1604: nor does an error in it', JSON.stringify(threw.release));
+  // the time budget: used before the Flux objects are read, by the verdicts before it, or between two of its own reads
+  const spent = async (onlyPrs, slow) => { let t = T1; const w = good(), f = fake(w), json = gjOf(w); let own = false;
+    const r = await V.verifyPhase({ rules: vrules({}), run: f.run, repo: REPO, now: T1, startedAt: T1, clock: () => t, onlyPrs, deps: { doc: V.docOf(views([PR]), { repo: REPO, rules, at: iso(T1), actor: null }), alertSubject: N.alertSubject,
+      getJson: async url => { if (slow(own)) t = T1 + 151e3; return json(url); }, release: ctx => { own = true; return R.releaseFacts({ entry: { merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }] }, decision: { sha: DECIDED, at: iso(D0) } }, ctx); } } });
+    return r.release; };
+  const [inTime, before, within] = [await spent([PR], () => false), await spent([PR], own => !own), await spent([], () => true)];
+  ok(inTime.ok && [before, within].every(r => r.ok === false && r.why === 'the time budget (150 s of the tick) was used') && (await ask(good(), {}, { startedAt: T1 - 151e3 })) === undefined, 'OP1604: no facts once the time budget is used', JSON.stringify([inTime.why, before, within]));
+  ok((await ask(good(), {}, { cfg: { min_stable_seconds: 1 } })) === undefined, 'OP1604: nor with a broken configuration of the verifier');
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);

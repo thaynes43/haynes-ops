@@ -1,9 +1,11 @@
 # Design: release a held night lane through git
 
-Written on 2026-12-30 for [OP1604](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604). **A design only: no code,
-switch or history was changed.** Line numbers are those of branch `agent/op1600-verifier` at `2dc16bd41` (PR 5679, still open; the build
-waits for it). Files without a path are in `kubernetes/main/apps/upgrade-agent/shepherd/app/resources/`. **(ran)** = I ran the lane's own
-modules on made-up histories, or read the live system. The rest I only read.
+Written on 2026-12-30 for [OP1604](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604), **built on 2026-12-31**
+(PR 5681). **It exists in dry run only; a live run writes no release.** Section 11 names what was built differently from sections 1 to 10,
+which stay as they were designed; only the words in section 8 are the built ones. The steps for a session are in the
+[runbook](../runbooks/upgrade-night-lane.md#what-releases-the-lane). Line numbers are those of `2dc16bd41`. Files without a path are in
+`kubernetes/main/apps/upgrade-agent/shepherd/app/resources/`. **(ran)** = I ran the lane's own modules on made-up histories, or read the
+live system. The rest I only read.
 
 ## 1. Recommendation
 
@@ -100,9 +102,9 @@ and the GitHub rules I could read force no review. A session can merge its own P
 | --- | --- |
 | Morning message | `lane held; needs release file` (today `resolve to done`, `night-summary.mjs` 329), or `release refused`, or `release waits` |
 | Log, refused | `release: PR 9001 REFUSED: the file says attempt 1, the history has 2; nothing written` |
-| Log, not yet | `release: PR 9001 NOT YET: app-check: unreadable (...); read again next run, until <time>` |
-| Log, bad file | `release: FILE UNREADABLE: <why>; nothing written; the rest of the run goes on` |
-| Log, done | `release: PR 9001 written: done, by hand through PR 9100; the lane may merge from the next run` |
+| Log, not yet | `release: PR 9001 NOT YET: app-check: unreadable (...); nothing written; read again next run, until <time>` |
+| Log, bad file | `release: FILE UNREADABLE: <why>; nothing written` |
+| Log, done | `release: PR 9001 written: done, by hand through PR 9100; it no longer holds the lane from the next run` |
 | Runbook, "What releases the lane" | five steps: copy the logged entry, check the app, write the note, reviewed PR, read the next run's log |
 
 ## 9. Tests, rollback, size (h)
@@ -126,3 +128,24 @@ A `closed` item is dropped once its events rotate out, and the gate then opens w
 
 **Questions for Tom: none.** The format and the story's note 16020 already let a session settle an escalated item. One thing to tidy before the
 build: the story's constraint field still says "No release without a person's decision on record", which contradicts that note.
+
+## 11. As built: the differences
+
+The code is `night-release.mjs` (new), one question at the end of `verifyPhase`, one line in `track()`, one condition in `planHistory` and
+the wiring in `run-night.mjs`.
+
+| Designed | Built | Why |
+| --- | --- | --- |
+| Written in dry run and in live | **Dry run only.** A live run checks the file and says that it writes nothing. No rule or variable changes that. | The story's note 16028: no way to change a live lane before Tom says yes. |
+| `not-applicable` is enough for the app check | An app without its own check waits, unless the file says `"app_check": "none"`. Then the log line and the event say that the lane did not check that the app answers. | "Not checked" is not a pass (OP1601), and a silent release would hide it. A plain refusal would hold the lane for good. The reviewer sees the field in the diff. |
+| The seven facts | Two more: the pods are Ready for 600 seconds, and no three other apps fail together (OP1605). A CronJob may not name another version. | A verdict needs two reads 10 minutes apart. This is one read. |
+| The facts as the verifier reads them | Nothing counts as "broken before the merge", and a failure seen once does not pass. | The verifier asks who is to blame. A release asks if the app is well. |
+| Mounted copy differs from main: refused | It waits. | Flux needs some minutes to bring the file, so the next run can be right. |
+| `planHistory` unchanged | One condition: a revert by hand that merged before the event is not recorded after it. | Otherwise the freed item would become `reverted_unverified` in the same run or the next, and hold the lane again. |
+| `taken-back` for every class but `replaced` | Also for `replaced`, when the app runs the version from before the update. Never for a drill. | That is an update taken back too. A drill's version was good. |
+| Nothing said about a pause | A paused lane reads and writes nothing of this. | A pause stops all other writes too. |
+| `class` always known | It is `unknown` once rotation has dropped the event that escalated the merge. The logged entry says so. | The item itself does not keep the class. |
+
+**Left as it is.** A merge that works only through a later pin of one of our own images cannot be released, and neither can an app that was
+removed from git. Both stay held, which is the safe side. Only the revert pull request that the lane recorded is checked, not one that
+somebody opened by hand.

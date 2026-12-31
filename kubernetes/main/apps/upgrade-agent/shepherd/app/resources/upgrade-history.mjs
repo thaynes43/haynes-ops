@@ -226,6 +226,8 @@ const track = (s, ev) => {
   else if (ev.type !== 'merge-attempted') s.refusal = null;
   if (!ev.drill && (ev.to === 'reverted' || ev.to === 'reverted_unverified')) s.item.ever_reverted = true;
   if (ev.type === 'resolved' && ['needed', 'closed'].includes(ev.to)) delete s.item.ever_reverted;
+  // OP1604: the update was taken back outside the history
+  if (ev.type === 'resolved' && ev.to === 'done' && ev.class === 'taken-back') s.item.ever_reverted = true;
   if (ev.type === 'merged') s.item.rollback = ev.actor.kind === 'lane'
     ? { pr: ev.carrier.pr, sha: ev.evidence.merge_commit, at: ev.at } : undefined;
   if (s.item.rollback && ['verification-failed', 'drill-requested'].includes(ev.type)) s.item.rollback.owed_at = ev.at;
@@ -734,7 +736,9 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
     const want = revertedTitle(e.title);
     const target = r.targets.find(t => r.titles?.get(t) === want);
     if (!Number.isInteger(target)) { notes.revert_unmatched.push({ pr: e.number, why: r.targets.length ? `no PR its body names (${r.targets.map(t => `#${t}`).join(', ')}) has the title it quotes` : 'its body names no reverted PR of this repository' }); continue; }
-    const id = (prIndex(st).get(target) || []).find(x => REVERTABLE.includes(st.items.get(x).item.state));
+    // OP1604: a revert merged before its item was resolved is not a new one
+    const settled = x => [...doc.events, ...out].some(ev => ev.item_id === x && ev.type === 'resolved' && Date.parse(ev.at) >= Date.parse(e.mergedAt));
+    const id = (prIndex(st).get(target) || []).find(x => REVERTABLE.includes(st.items.get(x).item.state) && !settled(x));
     if (!id) { notes.revert_unmatched.push({ pr: e.number, reverts: target, why: 'the reverted PR carries no merged item in the history' }); continue; }
     const a = actorOf(e.mergedBy?.login ?? e.mergedBy, cfg), s = st.items.get(id), mc = e.mergeCommit?.oid ?? e.mergeCommit;
     if (!a || !['hand', 'person'].includes(a.kind)) { notes.unrecorded.push({ pr: e.number, item: id, type: 'revert-merged', why: `merged by ${a?.login ?? 'unknown'}: the format records a revert nobody opened only for a hand run or a person` }); continue; }

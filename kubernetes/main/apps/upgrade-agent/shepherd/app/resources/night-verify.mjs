@@ -1231,7 +1231,7 @@ export function eventsFor(cand, rec, at, repo) {
   if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'verified', from: cand.state, to: 'done', reason, evidence })];
   if (rec.verdict === 'failed' && rec.attribution === 'own-regression') return [H.makeEvent({ ...base, type: 'verification-failed', from: cand.state, to: 'failed', class: rec.failing[0].class, reason, evidence })];
   if (rec.verdict === 'failed') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'cannot-tell-which-change', reason, evidence })];
-  // no revert is owed, but it holds the lane until a person's `resolved` to `done`: the format has
+  // no revert is owed, but it holds the lane until a `resolved` to `done` (OP1604): the format has
   // no edge from merged to replaced
   if (rec.verdict === 'replaced') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'replaced', reason, evidence })];
   if (rec.verdict === 'not-yet' && rec.pin?.state === 'awaiting' && cand.state === 'merged_unverified') return [H.makeEvent({ ...base, type: 'awaiting-pin', from: cand.state, to: 'awaiting_pin', reason, evidence })];
@@ -1253,7 +1253,7 @@ export function checkEvents(item, events) {
 // own: the merge was the lane's (the merged event's actor). Practice: anyone else's, merged at
 // or after `since`. A merge whose merged event rotated out (no merge commit) is skipped. type:
 // the update type the history recorded (H1: digest or tag).
-const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
+export const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
 const memoryKey = c => c.recovery ? `${c.id}/${c.merge_commit}` : c.id;
 export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
   const st = H.replay(doc);
@@ -1585,7 +1585,7 @@ function finish(rec, cand, ctx) {
 
 // THE PHASE, once per tick: read the history's candidates, the facts they need, judge each.
 // deps: { alertSubject (run-night.mjs), nsFacts(ns) (the tick's cache), ks, hr, source (when the
-// tick already read them), records (the tick's open-PR lane records: open pin PRs), prom
+// tick already read them), records (the tick's open-PR lane records: open pin PRs), release (OP1604), prom
 // (Prometheus base URL), getJson (tests), doc (a history document: the CLI) }. Returns
 // { summary, memory (the next data.verify, or null to keep the last), table, events (the lane's
 // own merges' events, only when night.verify.write_history_events is true) }.
@@ -1641,7 +1641,8 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const pick = order.slice(0, cfg.max_items_per_tick);
   sum.deferred = order.slice(cfg.max_items_per_tick).map(c => c.pr);
   const docItems = H.replay(doc);
-  if (pick.length) {
+  let released;
+  if (pick.length || deps.release) {
     // the reads every candidate shares, each behind the time budget (L1)
     const need = what => { if (left() > 0) return true; sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) was used before ${what}`; return false; };
     if (!need('reading the Flux objects')) return stop('reading the Flux objects');
@@ -1725,13 +1726,13 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const prevFiles = new Map(Object.entries(mem.items || {}).map(([id, r]) => [id, Array.isArray(r.files) ? r.files : null]));
     const earlierOf = c => cands.list.filter(x => x.id !== c.id && Date.parse(x.merged_at) < Date.parse(c.merged_at) && !isFinal(x))
       .map(x => ({ sha: x.merge_commit, pr: x.pr, at: x.merged_at, verdict: mem.items?.[memoryKey(x)]?.verdict ?? null, files: filesBySha.get(x.merge_commit) ?? prevFiles.get(memoryKey(x)) ?? null }));
+    const shared = { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }), openRecords: deps.records || [] };
     for (const c of pick) {
       if (left() <= 0) { sum.deferred.push(c.pr); sum.stopped = sum.stopped || `the time budget (${cfg.time_budget_seconds} s of the tick) was used; the rest is judged next tick`; continue; }
       const prev = mem.items?.[memoryKey(c)] || null;
       budgetHit = false;
       const files = filesOf(c);
-      const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }),
-        openRecords: deps.records || [], earlier: earlierOf(c), prior: prev });
+      const rec = await judge({ ...c, files }, { ...shared, earlier: earlierOf(c), prior: prev });
       // a record judged while the budget ran out is not kept: its reads failed for want of time
       if (budgetHit) { sum.deferred.push(c.pr); sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) ran out while #${c.pr} was judged; its last record is kept, the rest is judged next tick`; break; }
       if (!rec.files && Array.isArray(prev?.files)) rec.files = prev.files;
@@ -1740,6 +1741,11 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
       sum.evaluated.push(c.pr);
     }
     for (const c of pick) if (!sum.evaluated.includes(c.pr) && !sum.deferred.includes(c.pr)) sum.deferred.push(c.pr);
+    // OP1604: asked last, over the same reads and budget; an error in there costs no verdict above
+    if (deps.release) {
+      try { released = await deps.release(shared); } catch (e) { released = { ok: false, why: `the check failed: ${M.publicDetail(e.message)}` }; }
+      if (left() <= 0) released = { ok: false, why: `the time budget (${cfg.time_budget_seconds} s of the tick) was used` };
+    }
     sum.range = range ? (range.complete ? { base: short(range.base), commits: range.commits.length } : { why: range.why }) : null;
   }
   // the verdicts, the events, the memory kept
@@ -1789,6 +1795,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   result.table = result.memory === null ? null : Buffer.byteLength(table) <= cfg.max_state_bytes ? table : `${Buffer.from(table).subarray(0, cfg.max_state_bytes - 80).toString('utf8').replace(/\n[^\n]*$/, '')}\n… (cut at ${cfg.max_state_bytes} bytes; data.verify has every record)`;
   result.events = ev;
   result.records = mem.items;
+  if (deps.release) result.release = released;
   return result;
 }
 

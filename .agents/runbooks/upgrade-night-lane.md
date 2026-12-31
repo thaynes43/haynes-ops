@@ -108,6 +108,8 @@ The code is in the same `resources/` directory as the shepherd and is mounted fr
 | `night-verify.mjs` | The read-only verifier of each merge, and a read-only CLI for named merged PRs (story 553). |
 | `night-claim.mjs` | The lane's claim on a regression signature in `upgrade-remediation-state` (story 554). |
 | `night-summary.mjs` | The morning summary, composed every tick (story 554). |
+| `night-release.json` | The reviewed decision that releases the lane from one held merge of its own, or `null` (OP1604). |
+| `night-release.mjs` | Reads and checks that file, reads the app's facts again and makes the event (OP1604). |
 
 ## Lanes
 
@@ -2215,21 +2217,7 @@ keep the item "awaiting the digest pin" with that reason, every morning, until t
   that closes a replaced merge by itself); `awaiting-pin`. Not yet and cannot tell write
   nothing. The history refuses a verifier event on an item whose current attempt the lane did
   not make.
-- **What releases the lane.** An `escalated` merge of the lane, of any class, holds every later
-  merge of the lane (`pilotHistoryRefusal`) until a `resolved` event takes the item to `done`,
-  by a person or by hand. After a revert that did not help, `done` still keeps the version
-  remembered as reverted. The morning message lists each item that holds the lane under
-  `NEED YOU`, every morning until it is released (OP1600). Today no tool and nothing in the lane
-  writes `resolved`, or the events that settle `merge unknown`: story
-  [OP1604](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604) is for
-  that. The other states that hold the lane, as the message names them:
-
-  | State | Way out |
-  |---|---|
-  | `reverted` (settled with `resolved`) | Someone other than the lane merges the same version again. Or `resolved` to `closed`, with the way out of that state. |
-  | `needed` (after `resolved` from `reverted`, or after a cleared drill) | Someone other than the lane merges the same version, or its PR closes, with the way out of `closed`. |
-  | `closed` | No event releases it. It holds the lane until the history drops it: once rotation has taken out all its events, a closed item that is not remembered as reverted is forgotten (`forgettable`), unless it is the item of the current pilot slot. The gate then opens without anyone having decided it. |
-  | `merge unknown` | Read the PR. Merged at that head: `merged`, recorded as the lane's own merge with its merge commit, and the verifier then judges it. Still open at that head: `merge-failed`. |
+- **What releases the lane** has its own section below.
 
 **Budget.** Per tick at most `max_items_per_tick` (12) updates, the least recently judged
 first. No read starts once the tick has run `time_budget_seconds` (150; the Job's deadline is
@@ -2264,6 +2252,82 @@ instead of 23 KB; while it is open it needs the 23 KB.
   Measured on 2026-11-13 from a session pod, last night's five merges: 24 reads (12 GitHub, 12
   kubectl), 15.6 s on the first run and 6.8 s and 14.4 s on the next two (GitHub's latency
   varies). Not measured inside the cluster.
+
+### What releases the lane
+
+An `escalated` merge of the lane, of any class, holds every later merge of the lane
+(`pilotHistoryRefusal`) until a `resolved` event takes the item to `done`. The morning message lists
+each such item under `NEED YOU`, every morning until it is released (OP1600). The lane writes that
+event itself, from one reviewed file in git: `night-release.json`
+([OP1604](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604), design:
+[2026-12-30-night-lane-release-design.md](../handoffs/2026-12-30-night-lane-release-design.md)).
+Never edit the history by hand: one bad line stops the lane.
+
+**This works in dry run only.** A live run reads and checks the file, says that it writes nothing,
+and stays held. That changes only when Tom has said yes to it together with regular live nights.
+
+The five steps, for a session:
+
+1. **Copy the entry.** Each run logs it for a held merge. Fill in the last three fields only:
+
+   ```bash
+   kubectl -n upgrade-agent logs job/<latest upgrade-shepherd-upgrade-night job> | grep ' release: '
+   ```
+
+   | Field | What to write |
+   |---|---|
+   | `runs` | Each package of the update, with the version that the app runs **now**. This can be the update's version, the old one or a later one. |
+   | `reason` | One line, at most 160 characters. |
+   | `evidence` | The https link of the note from step 3. |
+   | `app_check` | Only when the app has no check of its own (see below): `"none"`. |
+
+2. **Check the app.** Find out why the merge escalated, which version main names now and which one
+   runs. Look at what the lane cannot see: its data, its logs, one real use. Close a revert pull
+   request that is still open.
+3. **Write it down** in a note on the tracker item.
+4. **Open a pull request** that changes only `night-release.json` (`"release": { ... }`). A second agent
+   reviews it, and the pull request names that review. `Upgrade Agent Selftests` must be green. Then
+   the session merges it. If the shepherd merges it, the lane refuses the file.
+5. **Read the log of the next run**, after Flux applied the merge:
+
+   | Log line | Meaning |
+   |---|---|
+   | `release: PR 9001 written: done, by hand through PR 9100; it no longer holds the lane from the next run` | Done. The run that writes it still counts as held. |
+   | `release: PR 9001 NOT YET: <fact or read>; nothing written; read again next run, until <time>` | Something is not proved yet. Each run tries again, for 7 days from the merge of the decision. |
+   | `release: PR 9001 REFUSED: <why>; nothing written` | The file does not fit the held merge, or the wrong login merged it, or it is too old. It needs a new pull request. |
+   | `release: FILE UNREADABLE: <why>; nothing written` | The file has a wrong form. |
+
+   `REFUSED: its item is done now` is what a used entry says. It is harmless. Set `release` back to
+   `null` with the next change to the file.
+
+What the lane checks before it writes:
+
+- The first six fields are the held merge in the history, and `runs` names exactly its packages.
+- The mounted file is the newest one on main. The pull request that set it was merged by a session or a
+  person, at most 7 days ago. The recorded revert pull request is closed.
+- Every fact passes for exactly `runs`: applied (with the decision's own commit), HelmReleases,
+  rollout, pods, alerts, image and app check. Nothing is excused because it was broken before.
+- The pods have been Ready for `min_stable_seconds` (600), and no other apps are failing together.
+
+**An app without a check of its own** (no Gatus endpoint, or it is switched off, or it only asks DNS)
+is "not checked", which is not a pass. The lane then waits until the file says
+`"app_check": "none"`. With it, the log line and the event say that the lane did not check that the app
+answers. Say in the note how you checked it. This never excuses a check that is red or unreadable.
+
+**The version stays blocked when it was taken back.** If the app runs another version than the update's,
+the event has the class `taken-back`, and the lane will not pick that version again. For a merge that a later
+one replaced, this counts only when the app runs the version from before the update. A version that is
+remembered as reverted is never freed here: only a person may do that.
+
+The other states that hold the lane, as the message names them. This file settles none of them, and
+nothing in the lane writes their events:
+
+| State | Way out |
+|---|---|
+| `reverted` (settled with `resolved`) | Someone other than the lane merges the same version again. Or `resolved` to `closed`, with the way out of that state. |
+| `needed` (after `resolved` from `reverted`, or after a cleared drill) | Someone other than the lane merges the same version, or its PR closes, with the way out of `closed`. |
+| `closed` | No event releases it. It holds the lane until the history drops it: once rotation has taken out all its events, a closed item that is not remembered as reverted is forgotten (`forgettable`), unless it is the item of the current pilot slot. The gate then opens without anyone having decided it. |
+| `merge unknown` | Read the PR. Merged at that head: `merged`, recorded as the lane's own merge with its merge commit, and the verifier then judges it. Still open at that head: `merge-failed`. |
 
 ### Reading it
 
@@ -2755,8 +2819,9 @@ carry. The `short_name` fact shortens the package path before capping it.
    never proved as `taken back, recovery not confirmed`. A merge of the lane that a later merge
    replaced before it was verified shows there as `replaced by a later merge`. Each of these
    holds the lane's next merge, so its row comes back every morning until it is released
-   (OP1600). `lane held; resolve to done` names the only step that does: a `resolved` event to
-   `done`. `closed, lane still held; see runbook` means that the item is in another state that
+   (OP1600). `lane held; needs release file` names the only step that does: the reviewed file of
+   "What releases the lane" above (OP1604). `release refused` means that the file does not fit or cannot be
+   read, `release waits` that a fact is still missing; the run's log says which. `closed, lane still held; see runbook` means that the item is in another state that
    holds the lane. "What releases the lane" above has the way out of each. A merge whose outcome
    was never read is there as `not settled; merge unknown, lane still held; see runbook`.
    A failed check, an explicit hold, or incomplete evidence takes precedence over
@@ -2789,7 +2854,7 @@ item are separated by commas or semicolons. No raw explanations or bracketed des
 | Incomplete PR checks, missing PR facts | `checks pending`, `facts unreadable` |
 | Standing or current-head review hold | `standing hold`, `held by review` |
 | Owner decisions | `major`, `v1 restart window`, `prerelease`, `owner decision` |
-| A merge of the lane that a person must settle | `lane held`, `resolve to done`, `closed, lane still held`, `see runbook`, `not settled` |
+| A merge of the lane that a person must settle | `lane held`, `needs release file`, `release refused`, `release waits`, `closed, lane still held`, `see runbook`, `not settled` |
 | An update not charged because other apps failed too (OP1605; the one longer phrase) | `held: N other apps were down too` |
 | Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned`, `pin pending` |
 | History review, unknown blocked class | `needs review`, `blocked` |
@@ -3311,8 +3376,8 @@ node scripts/upgrade-agent/lane-merge-step-selftest.mjs    # the merge step's re
 bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd standing aside for a lane change in progress (story 551)
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
-node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1631 on 2026-12-31's objects: workloads an operator made, pins found in their files' history, given up without asking; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery, apps that were broken long before
+node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records; OP1604: the release file, who decided, the event, the gate before and after it
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1631 on 2026-12-31's objects: workloads an operator made, pins found in their files' history, given up without asking; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery, apps that were broken long before; OP1604: each fact behind a release
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)

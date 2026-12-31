@@ -43,7 +43,8 @@
 // Requires: node 24. No network (one loopback listener), no cluster access.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,6 +55,7 @@ const RES = join(ROOT, 'kubernetes/main/apps/upgrade-agent/shepherd/app/resource
 const L = await import(join(RES, 'lane-classify.mjs'));
 const N = await import(join(RES, 'run-night.mjs'));
 const M = await import(join(RES, 'night-merge.mjs'));
+const RF = await import(join(RES, 'record-format.mjs'));
 const History = await import(join(RES, 'upgrade-history.mjs'));
 const Verify = await import(join(RES, 'night-verify.mjs'));
 const fx = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/lane-queue-20261109.json'), 'utf8'));
@@ -569,10 +571,10 @@ ok(threw, 'runReadOnly throws before running a refused command');
 const NOW = '2026-11-02T07:00:00Z'; // 02:00 New York, inside the merge window
 const tmp = mkdtempSync(join(tmpdir(), 'lane-night-'));
 let prom = { code: 200, body: { status: 'success', data: { result: [] } } };
-let pilotGatus, promApi; // promApi: { path: data }, answers of /api/v1/<path> (OP556)
+let pilotGatus, promApi; // pilotGatus: the answer, or (URL) => the answer (OP1604); promApi: { path: data }, answers of /api/v1/<path> (OP556)
 const server = createServer((req, res) => {
   const api = Object.entries(promApi || {}).find(([path]) => req.url.includes(`/api/v1/${path}`));
-  const body = api ? { status: 'success', data: api[1] } : req.url.includes('gatus_results_endpoint_success') && pilotGatus !== undefined ? pilotGatus : prom.body;
+  const body = api ? { status: 'success', data: api[1] } : req.url.includes('gatus_results_endpoint_success') && pilotGatus !== undefined ? (typeof pilotGatus === 'function' ? pilotGatus(new URL(req.url, 'http://localhost')) : pilotGatus) : prom.body;
   res.writeHead(prom.code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body));
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -810,7 +812,7 @@ process.exit(0);
   // default NOW); keepNow passes UPGRADE_NIGHT_NOW through to test those refusals.
   const FAKE_CLOCK = join(ROOT, 'scripts/upgrade-agent/test-fake-clock.mjs');
   let traceN = 0;
-  const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false } = {}) => new Promise(resolve => {
+  const tick = (world, extraEnv = {}, args = ['--write-state'], { keepNow = false, keepGh = false, res = RES } = {}) => new Promise(resolve => {
     pilotGatus = world.pilotGatus; promApi = world.promApi;
     for (const f of [logFile, mergedFile, lockFile, `${lockFile}.at-merge`, `${lockFile}.state-reads`, `${lockFile}.activity`, `${lockFile}.pause-now`, `${lockFile}.pilot-gather`, `${ghFile}.pull-reads`, `${historyFile}.reads`, ...(keepGh ? [] : [ghFile, ledgerFile, `${ledgerFile}.rv`, historyFile, `${historyFile}.marker`])]) rmSync(f, { force: true });
     if (world.lock) writeFileSync(lockFile, JSON.stringify(world.lock));
@@ -823,7 +825,7 @@ process.exit(0);
     const e = { ...env, ...extraEnv };
     const pin = !keepNow;
     if (pin) { e.FAKE_NOW = e.FAKE_NOW || e.UPGRADE_NIGHT_NOW || NOW; delete e.UPGRADE_NIGHT_NOW; }
-    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), join(RES, 'run-night.mjs'), ...args], { env: e });
+    const p = spawn(process.execPath, [...(pin ? ['--import', FAKE_CLOCK] : []), join(res, 'run-night.mjs'), ...args], { env: e });
     let stdout = '', stderr = '';
     p.stdout.on('data', d => { stdout += d; }); p.stderr.on('data', d => { stderr += d; });
     const timer = setTimeout(() => p.kill(), 60000);
@@ -1783,12 +1785,106 @@ process.exit(0);
     ok([...History.replay(failedNight.doc).items.values()].find(s => s.item.rollback)?.item.state === 'failed' && /need you/.test(JSON.parse(failedNight.morning).text), 'OP556: the failure is recorded 15 minutes after the merge', JSON.parse(failedNight.morning).text);
     ok(/ 1 failed verification, 1 need you/.test(JSON.parse(failedNight.morning).text) && JSON.parse(failedNight.morning).text.includes(`NEED YOU:\n- #${PILOT_PR} `) && /: failed, NOT taken back yet\n/.test(JSON.parse(failedNight.morning).text),
       'OP556: a failure that is still in place when a run ends needs the reader, by name', JSON.parse(failedNight.morning).text);
-    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT), nextDay = await after({ ...failedNight, doc: docNow() }, LIMIT + 1440);
+    const before = await after(failedNight, LIMIT - 1 / 60), over = await after(failedNight, LIMIT), overDoc = docNow(), nextDay = await after({ ...failedNight, doc: overDoc }, LIMIT + 1440);
     ok(before.begun && before.state !== 'escalated', 'OP556: one second before the 3 hours are over the revert still begins', `${before.state} ${JSON.stringify(before.revert)}`);
     ok(!over.begun && over.r.merges.length === 0 && over.state === 'escalated' && over.last.type === 'escalated' && over.last.class === 'revert-time-box' && over.revert.outcome === 'night stopped: revert needs a person',
       'OP556: 3 hours after the recorded failure the lane gives the revert up and says so', `${over.state} ${JSON.stringify(over.revert)}`);
-    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time; lane held; resolve to done\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
-    ok(/^Updates 3 Nov/.test(nextDay.text) && nextDay.state === 'escalated' && nextDay.text.includes(': failed, NOT taken back: the lane ran out of time; lane held; resolve to done'), 'OP1600: and so does the message of the next day, while it holds the lane', `${nextDay.state} ${nextDay.text}`);
+    ok(/ 1 need you/.test(over.text) && over.text.includes(`- #${PILOT_PR} `) && /: failed, NOT taken back: the lane ran out of time; lane held; needs release file\n/.test(over.text), 'OP556: and the morning message counts it as "need you"', over.text);
+    ok(/^Updates 3 Nov/.test(nextDay.text) && nextDay.state === 'escalated' && nextDay.text.includes(': failed, NOT taken back: the lane ran out of time; lane held; needs release file'), 'OP1600: and so does the message of the next day, while it holds the lane', `${nextDay.state} ${nextDay.text}`);
+
+    // OP1604: the whole way out of a held lane. The merge above ended escalated; a reviewed file in
+    // git releases it in dry run, and the next live run merges the next update of the same app.
+    {
+      const REL = join(tmp, 'release-res'), DECIDED = 'c5'.repeat(20), API = `repos/${M.REPO}/`, FILE = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-release.json';
+      cpSync(RES, REL, { recursive: true });
+      const NEXT_PR = 60124, NEXT_HEAD = '7'.repeat(40), NEXT_DIGEST = `sha256:${'5'.repeat(64)}`, HELD = /an earlier lane merge still needs verification or recovery/;
+      const releaseLog = r => r.stderr.split('\n').filter(l => / release: /.test(l)).map(l => l.slice(l.indexOf('release: ')));
+      const release = async (doc, minutes, { entry = null, text = JSON.stringify({ schema: 'haynes.upgrade-release/v1', release: entry }), onMain = text, by = 'haynes-dev-bot[bot]', age = 30, red = () => false, version = '1.2.4', mut = () => {}, env = {}, args } = {}) => {
+        const { w, at } = landed(minutes, false), ago = m => new Date(T(at) - m * 60e3).toISOString(), k8s = kind => w.k8s[kind].items;
+        w.historySeed = structuredClone(doc); w.lock = over.r.lock;
+        // the app was put in order by hand: it runs version@digest, and Flux applied the decision's commit
+        const image = `${IMAGE}:${version}@${version === '1.2.3' ? OLD_DIGEST : NEW_DIGEST}`, pod = k8s('pods@fixture')[0];
+        k8s('deployments.apps').at(-1).spec.template.spec.containers = pod.spec.containers = [{ name: 'main', image }];
+        pod.status.containerStatuses[0].imageID = image; pod.status.conditions[0].lastTransitionTime = ago(20);
+        k8s('gitrepositories.source.toolkit.fluxcd.io')[0].status.artifact.revision = `main@sha1:${DECIDED}`;
+        for (const k of k8s('kustomizations.kustomize.toolkit.fluxcd.io')) k.status.lastAppliedRevision = k.status.lastAttemptedRevision = `main@sha1:${DECIDED}`;
+        // one sample a minute
+        w.pilotGatus = url => { const to = Number(url.searchParams.get('time')), from = to - Number(/\[(\d+)s\]/.exec(url.searchParams.get('query'))[1]), values = [];
+          for (let t = Math.ceil(from / 60) * 60; t <= to; t += 60) values.push([t, red(T(at) - t * 1000) ? '0' : '1']);
+          return health({ ...healthRow(), values }); };
+        // the next update of the same app waits for the lane
+        const f = { ...fact(4477), number: NEXT_PR, branch: 'renovate/fixture-leaf-next', title: 'fix(container): update image ghcr.io/fixture/leaf to 1.2.5', head_sha: NEXT_HEAD, head_committed_at: PRIOR_AT, files: [PILOT_PATH], labels: ['type/patch'],
+          commits: [{ sha: NEXT_HEAD, authors: ['renovate[bot]'] }], packages: [{ name: IMAGE, update: 'patch', from: '1.2.4', to: '1.2.5' }],
+          checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })) };
+        w.list.unshift({ number: NEXT_PR, author: { login: 'app/renovate' } }); w.prs[NEXT_PR] = toGh(f); w.pilotPr = NEXT_PR; w.pilotMergedAt = at;
+        w.commitFiles[NEXT_HEAD] = { sha: NEXT_HEAD, parents: [{ sha: K8S0.sha }], files: [{ filename: PILOT_PATH, status: 'modified', additions: 1, deletions: 1, patch: `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: 1.2.4@${NEW_DIGEST}\n+          tag: 1.2.5@${NEXT_DIGEST}` }] };
+        // the mounted file, and what GitHub says of the commit and the pull request that made it
+        writeFileSync(join(REL, 'night-release.json'), text);
+        Object.assign(w.revertApi, { [PILOT_REVERT_PULLS.replaceAll(PILOT_PR, NEXT_PR)]: [],
+          [`${API}commits?sha=main&path=${encodeURIComponent(FILE)}&per_page=1`]: [{ sha: DECIDED }],
+          [`${API}commits/${DECIDED}`]: { sha: DECIDED, commit: { message: 'chore(upgrade-agent): release the night lane from #60123 (#9100)\n\ntext' }, files: [{ filename: FILE, sha: createHash('sha1').update(`blob ${Buffer.byteLength(onMain)}\0${onMain}`).digest('hex') }] },
+          [`${API}pulls/9100`]: { number: 9100, state: 'closed', merged: true, merged_at: ago(age), merge_commit_sha: DECIDED, merged_by: { login: by, type: 'Bot' }, base: { ref: 'main' } } });
+        mut(w, ago);
+        const r = await tick(w, { FAKE_NOW: at, GH_TOKEN_PERMISSIONS_FILE: pilotToken, ...env }, args, { res: REL });
+        const held = [...(r.summary.pilot?.blockers || []), ...refsOf(r), ...(r.summary.pilot_shadow || []).map(x => x.first_blocker)].filter(Boolean).join(' | ');
+        return { r, log: releaseLog(r), state: stateNow(), doc: docNow(), text: JSON.parse(stateData(r, 'morning') ?? '{}').text ?? '', held, reads: r.calls.filter(c => c.argv.some(a => /night-release|\/commits\/c5c5|9100/.test(a))).length };
+      };
+      const NIGHT = 1440 - 30, LIVE2 = { ...PILOT_LIVE, UPGRADE_NIGHT_PILOT_PR: String(NEXT_PR), UPGRADE_NIGHT_PILOT_HEAD: NEXT_HEAD, UPGRADE_NIGHT_PILOT_NIGHT: '2026-11-03' };
+      const seen = x => JSON.stringify([x.r.status, x.log, x.state, x.held, x.text]), said = (x, re) => x.r.status === 0 && re.test(x.log[0] || '') && x.state === 'escalated' && x.r.merges.length === 0 && x.doc.events.length === overDoc.events.length + 1;
+      const waiting = await release(overDoc, NIGHT), doc = waiting.doc, seed = JSON.parse(waiting.log[0].slice(waiting.log[0].indexOf('{')));
+      ok(waiting.log.length === 1 && /^release: PR 60123 holds the lane\. To release it: runbook, "What releases the lane"\. Its entry: \{/.test(waiting.log[0]) && waiting.reads === 0 && !('release' in waiting.r.summary) && waiting.text.includes('; lane held; needs release file\n'),
+        'OP1604: an empty file releases nothing and asks GitHub nothing; the log has the entry to copy, the message names the file', seen(waiting));
+      const { id: heldId, state: heldItem } = (([id, s]) => ({ id, state: s.item }))([...History.replay(overDoc).items].find(([, s]) => s.item.rollback));
+      ok(JSON.stringify(seed) === JSON.stringify({ item: heldId, pr: PILOT_PR, merge_commit: LANDED, attempt: 1, class: 'revert-time-box', escalated_at: heldItem.observed_at, runs: [{ name: IMAGE, version: '' }], reason: '', evidence: '' }), 'OP1604: that entry is the held merge, to be completed with runs, reason and evidence', JSON.stringify(seed));
+      const entry = { ...seed, runs: [{ name: IMAGE, version: '1.2.4' }], reason: 'the crash loop was a missing secret; healthy since', evidence: 'https://example.com/note' };
+      const shut = await release(doc, NIGHT + 15, { env: LIVE2 });
+      ok(shut.r.status === 0 && shut.r.merges.length === 0 && HELD.test(shut.held), 'OP1604: without the file the next live run stays held', seen(shut));
+      const used = await release(doc, NIGHT + 15, { entry }), event = used.doc.events.find(e => e.type === 'resolved');
+      ok(used.log.join() === 'release: PR 60123 written: done, by hand through PR 9100; it no longer holds the lane from the next run' && used.state === 'done' && used.r.summary.release?.status === 'written' && !used.text.includes(`#${PILOT_PR}`),
+        'OP1604: with it the dry run writes the event, and the message has no line for the merge any more', seen(used));
+      ok(event && event.to === 'done' && event.actor.kind === 'hand' && event.actor.login === 'haynes-dev-bot[bot]' && event.recorded_by === 'lane' && !('class' in event) && event.reason === `released through #9100: ${entry.reason}` && event.evidence.url === entry.evidence && event.evidence.checks[0] === `runs: ${IMAGE} 1.2.4`
+        && ['applied', 'helmreleases', 'rollout', 'pods', 'alerts', 'image', 'stable', 'app-check'].every(f => event.evidence.checks.some(c => c.startsWith(`${f}: pass`))), 'OP1604: the event names who decided, the note and every fact the lane read', JSON.stringify(event));
+      ok(used.r.summary.would_merge === null && used.r.merges.length === 0, 'OP1604: the run that writes it still counts as held', JSON.stringify(used.r.summary.would_merge));
+      const next = await release(used.doc, NIGHT + 30, { entry }), live = await release(used.doc, NIGHT + 30, { entry, env: LIVE2 });
+      ok(next.r.summary.would_merge?.pr === NEXT_PR && live.r.status === 0 && live.r.merges.length === 1 && live.r.merges[0].argv[2] === String(NEXT_PR), 'OP1604: the next run is free: dry run would merge the next update, live merges it', seen(live));
+      ok(next.log.length === 1 && /^release: PR 60123 REFUSED: its item is done now, not escalated; nothing written$/.test(next.log[0]) && next.reads === 0 && next.doc.events.filter(e => e.type === 'resolved').length === 1 && !next.text.includes('release'), 'OP1604: an entry works once; left in the file it is only a log line', seen(next));
+
+      // the app went back to the old version by hand: the lane is free, and the version stays bad
+      const old = { ...entry, runs: [{ name: IMAGE, version: '1.2.3' }] }, back = await release(doc, NIGHT + 15, { entry: old, version: '1.2.3' }), bad = d => RF.rememberedReverted(History.historyItems(d), IMAGE, '1.2.4').length;
+      ok(back.state === 'done' && /its version stays remembered as bad/.test(back.log[0]) && back.doc.events.at(-1).class === 'taken-back' && bad(back.doc) === 1 && bad(used.doc) === 0, 'OP1604: an update taken back by hand is released, and its version stays blocked', seen(back));
+      const other = await release(doc, NIGHT + 15, { entry: old });
+      ok(said(other, /NOT YET: image: /), 'OP1604: the file cannot name a version the app does not run', seen(other));
+
+      // who, when, which file, and which run
+      for (const [name, o, re] of [['merged by the lane\'s own login', { by: 'haynes-ops-bot[bot]' }, /REFUSED: pull request 9100 was merged by haynes-ops-bot\[bot\] \(shepherd\), not by a session or a person; nothing written$/],
+        ['older than 7 days', { age: 7 * 1440 + 1 }, /REFUSED: the decision \(pull request 9100\) is older than 7 days/], ['another file on main than the mounted one', { onMain: '{}' }, /NOT YET: this run has another version of the file than main/],
+        ['a red app', { red: ms => ms < 180e3 }, /NOT YET: app-check: /],
+        ['a live run', { env: LIVE2 }, /NOT YET: every fact passed; a live run does not write a release/], ['GitHub silent about the commit', { mut: w => { delete w.revertApi[`${API}commits/${DECIDED}`]; } }, /NOT YET: unreadable: what c5c5c5c5 did to the file/]]) {
+        const x = await release(doc, NIGHT + 15, { entry, ...o });
+        ok(said(x, re) && x.log.length === 2 && x.text.includes(`; lane held; release ${/REFUSED/.test(x.log[0]) ? 'refused' : 'waits'}\n`) && x.r.summary.release?.status === (/REFUSED/.test(x.log[0]) ? 'refused' : 'waits'), `OP1604: ${name}: nothing written, the lane stays held, the log and the message say so`, seen(x));
+      }
+      const conflict = await release(doc, NIGHT + 15, { entry, mut: w => { w.historyConflict = true; } }), again = await release(conflict.doc, NIGHT + 30, { entry });
+      ok(said(conflict, /NOT YET: not written: conflict; nothing written; read again next run, until /) && again.state === 'done', 'OP1604: a write conflict writes nothing, and the next run writes it', seen(conflict));
+      const week = await release(doc, NIGHT + 15, { entry, age: 7 * 1440 });
+      ok(week.state === 'done', 'OP1604: at exactly 7 days it still counts', seen(week));
+      // paused, with another merge of the lane still to be judged (without one a paused run reads nothing at all)
+      const more = structuredClone(doc), OTHER_ID = 'renovate-pr:' + 'fe'.repeat(12), step = (type, from, to, n, o) => more.events.push(History.makeEvent({ item_id: OTHER_ID, type, from, to, at: new Date(T(NOW) + (LIMIT + n) * 60e3).toISOString(), actor: { kind: 'lane' }, recorded_by: 'lane', reason: 'made up', carrier: { repo: M.REPO, pr: 4003, head: PILOT_HEAD }, lane: 'A-night', ...o }));
+      more.items[OTHER_ID] = { name: 'ghcr.io/example/app4003', from: '1.0.0', to: '1.1.0', type: 'minor', pr: 4003 };
+      step('observed', null, 'needed', 1, { class: 'cluster-change' }); step('merge-attempted', 'needed', 'in_progress', 2, { attempt: 1 }); step('merged', 'in_progress', 'merged_unverified', 3, { attempt: 1, evidence: { merge_commit: 'fe'.repeat(20) } });
+      const paused = await release(more, NIGHT + 15, { entry, mut: w => { laneState(w).pause = 'by hand'; } });
+      ok(/^release: PR 60123 NOT YET: the lane is paused; nothing written; read again next run$/.test(paused.log[0] || '') && paused.reads === 0 && paused.state === 'escalated', 'OP1604: a paused lane reads and releases nothing', seen(paused));
+      const local = await release(doc, NIGHT + 15, { entry, args: [] });
+      ok(local.r.status === 0 && local.r.writes.length === 0 && /NOT YET: every fact passed; a local run/.test(local.log[0]), 'OP1604: a run without --write-state checks and writes nothing', seen(local));
+
+      // a file nobody can read, or a module that does not load, costs the run nothing else
+      const plain = r => JSON.stringify([r.r.summary.would_merge, r.r.recs.map(x => [x.pr, x.lane, x.gates?.blockers]), r.r.writes.map(c => c.argv), r.doc]);
+      const empty = await release(doc, NIGHT + 15), garbage = await release(doc, NIGHT + 15, { text: '{ "schema": ' }), missing = await release(doc, NIGHT + 15, { mut: () => rmSync(join(REL, 'night-release.json')) });
+      writeFileSync(join(REL, 'night-release.mjs'), 'export const = 1;\n');
+      const broken = await release(doc, NIGHT + 15, { entry });
+      for (const [name, x] of [['a file that is not JSON', garbage], ['a missing file', missing], ['a module that does not load', broken]]) ok(x.r.status === 0 && /^release: FILE UNREADABLE: .+; nothing written$/.test(x.log[0] || '') && plain(x) === plain(empty) && x.r.summary.release?.status === 'unreadable',
+        `OP1604: ${name}: said once, and everything else of the run is as with an empty file`, seen(x));
+      ok(/; lane held; release refused\n/.test(garbage.text), 'OP1604: and the message says the file was refused', garbage.text);
+    }
 
     // a night on which the pilot does not merge: one line in the morning message with the last
     // reason from the pilot's time, although the later runs say "outside the merge window"
