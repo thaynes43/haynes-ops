@@ -100,6 +100,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const WORKLOAD_KINDS = ['Deployment', 'StatefulSet', 'DaemonSet'];
 const PULL_FAILURES = ['ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImageNeverPull'];
 const START_FAILURES = ['CreateContainerConfigError', 'CreateContainerError', 'RunContainerError'];
+const FILE_LOG_PAGE = 30;
 const short = s => String(s || '').slice(0, 8);
 const iso = v => new Date(typeof v === 'number' ? v : Date.parse(v)).toISOString();
 const parse = s => { try { return JSON.parse(s); } catch { return null; } };
@@ -179,12 +180,17 @@ export function inventoryOf(o) {
 }
 // The target's workloads: Deployments, StatefulSets, DaemonSets and CronJobs in the inventory
 // of its own Kustomizations and of the HelmReleases those apply (or that carry their Flux labels).
-export function workloadsOf(sc, ks, hr) {
+// made (OP1631): every Deployment, StatefulSet and DaemonSet of the cluster. One made by an operator
+// is in no inventory. It counts when its controller owner is exactly an object in these inventories:
+// group, kind, name and namespace (a cluster-scoped owner has none). One level is all that is needed
+// here: Dragonfly, Prometheus, Alertmanager, Rook, the Ceph CSI drivers and the Intel GPU plugin.
+export function workloadsOf(sc, ks, hr, made = null) {
   const byKs = new Map((ks?.items || []).map(k => [L.ksId(k), k]));
   const byHr = new Map((hr?.items || []).map(h => [`${h.metadata.namespace}/${h.metadata.name}`, h]));
-  const workloads = [], unread = [], hrIds = new Set(sc.own_hr || []);
+  const workloads = [], unread = [], owners = [], hrIds = new Set(sc.own_hr || []);
   const take = (inv, via) => {
     for (const e of inv) {
+      owners.push({ ...e, via });
       if (e.group === 'apps' && WORKLOAD_KINDS.includes(e.kind)) workloads.push({ kind: e.kind, ns: e.ns, name: e.name, via });
       else if (e.group === 'batch' && e.kind === 'CronJob') workloads.push({ kind: 'CronJob', ns: e.ns, name: e.name, via });
       else if (e.group === 'helm.toolkit.fluxcd.io' && e.kind === 'HelmRelease') hrIds.add(`${e.ns}/${e.name}`);
@@ -199,6 +205,14 @@ export function workloadsOf(sc, ks, hr) {
     if (!h) { unread.push(`HelmRelease ${id} (named by the inventory, not listed)`); continue; }
     const inv = inventoryOf(h);
     if (!inv) unread.push(`the inventory of HelmRelease ${id}`); else take(inv, `HelmRelease ${id}`);
+  }
+  for (const [kind, list] of Object.entries(made ? M.CONTROLLERS : {})) {
+    if (!made[list]?.items) unread.push(`the ${list} (an operator may have made one for the target)`);
+    for (const { metadata: m } of made[list]?.items || []) {
+      const o = (m.ownerReferences || []).find(r => r.controller === true), group = String(o?.apiVersion).replace(/\/?[^/]*$/, '');
+      const e = o && owners.find(x => x.group === group && x.kind === o.kind && x.name === o.name && (!x.ns || x.ns === m.namespace));
+      if (e) workloads.push({ kind, ns: m.namespace, name: m.name, via: e.via, owner: `${o.kind} ${o.name}` });
+    }
   }
   const seen = new Set();
   return { workloads: workloads.filter(w => { const k = wkey(w); return !seen.has(k) && seen.add(k); }), helmreleases: [...hrIds], unread };
@@ -559,6 +573,8 @@ function laterPins(pkg, kind, change, ctx) {
 // left, else pass with replaced_by, and what is left is judged. Not proved, so wrong-image, when
 // a version in place is the one from before the update (someone took it back), or when main names
 // the update in more places than run it. change: the merge and its files; null: not asked.
+// OP1631: an operator moves the workloads it made after Flux has applied their owner, one by one.
+// So where only they are wrong, it fails on the second read with as many wrong ones as on the first.
 export function factImage(cand, u, rollout, ctx, seen = {}, next = {}, change = null) {
   const parts = [], gone = [];
   const kind = versionKindOf(cand.type);
@@ -584,7 +600,7 @@ export function factImage(cand, u, rollout, ctx, seen = {}, next = {}, change = 
       else if (bad.length) {
         const rolling = bad.some(c => rollout.get(wkey(c.w)) === 'waiting');
         parts.push(rolling ? { r: 'waiting', d: `${bad.length} container(s) still run ${bad[0].image} while ${bad[0].w.kind} ${bad[0].w.ns}/${bad[0].w.name} rolls` }
-          : replaced(pkg, off, on) ?? { r: 'fail', class: 'wrong-image', d: `${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling` });
+          : replaced(pkg, off, on) ?? (d => (bad.every(c => c.w.owner) ? twice(`made:${pkg.name}:${bad.length}`, d, 'wrong-image', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3) : { r: 'fail', class: 'wrong-image', d }))(`${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling`));
       } else parts.push({ r: 'pass', d: `${conts.length} container(s) in ${uniq(conts.map(c => `${c.w.ns}/${c.w.name}`)).join(', ')} run ${label}` }, ...(off.length ? [replaced(pkg, off, on)].filter(Boolean) : [])); // only its CronJobs replaced
       continue;
     }
@@ -734,7 +750,8 @@ export function factRollout(wl, ctx) {
     const lists = ctx.controllers(w.ns), controller = M.controllerRollout(w, lists);
     const obj = lists?.[M.CONTROLLERS[w.kind]]?.items?.find(o => o.metadata?.namespace === w.ns && o.metadata?.name === w.name);
     noPodRan &&= controller.result === 'pass' && controller.desired === 0 && cur.length === 0 && term.length === 0;
-    identity.push([key, obj?.metadata?.uid, obj?.metadata?.generation, controller.desired, cur.map(p => [p.metadata?.uid, p.metadata?.name, revisionOf(p, w.kind)]).sort()]);
+    // OP1631: not the generation of one an operator made: Rook writes its mons again every few minutes, with no change
+    identity.push([key, obj?.metadata?.uid, w.owner ? null : obj?.metadata?.generation, controller.desired, cur.map(p => [p.metadata?.uid, p.metadata?.name, revisionOf(p, w.kind)]).sort()]);
     let r, d;
     if (controller.result !== 'pass') { r = controller.result; d = controller.detail; }
     else if (term.length) { r = 'waiting'; d = `${key}: ${term.length} pod(s) terminating`; }
@@ -1363,7 +1380,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   const done = async () => { if (!cand.pilot) await holdShared(rec, sharedPart, sc, ctx, Date.parse(cand.recovery?.at ?? change.merged_at)); for (const f of rec.facts) delete f.at; return finish(rec, cand, ctx); };
   const ap = factApplied(m, sc, ctx, seen.failing, rec.mem.failing, cand.recovery?.at ?? change.merged_at);
   rec.facts.push(ap);
-  const w = workloadsOf(sc, ctx.ks, ctx.hr);
+  const w = workloadsOf(sc, ctx.ks, ctx.hr, cand.pilot ? null : ctx.controllers());
   rec.workloads = w.workloads.map(x => `${x.kind} ${x.ns}/${x.name}`).slice(0, 20);
   // story 554: the target's HelmReleases, to tell which ids of the coordination set are its own
   if (rec.scope) rec.scope.hr = w.helmreleases.slice(0, 40);
@@ -1443,10 +1460,12 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
 // failed: a failed or cancelled build, a blocked pin PR or no pin keep the item awaiting its pin
 // with the reason, shown every morning and marked "needs a person" by the common rule. Only the
 // facts read after the pin merged (its rollout) can fail.
+// OP1631: the pin is looked for in the history of the pins files, not in every commit since the
+// merge. One made by hand has no history item: its patch says what it set (handPin).
 async function pinPath(rec, cand, images, ctx) {
   const { range, rules } = ctx;
   rec.other_changes = otherFor(cand, range, null, rules, null);
-  const pinFiles = new Set(images.flatMap(o => o.pins || []));
+  const pinFiles = new Set(images.flatMap(o => o.pins || [])), merged = Date.parse(cand.merged_at);
   const names = new Set(images.map(o => normRepo(o.image)));
   const ids = images.map(o => o.id).join(', ');
   const wf = images[0].build;
@@ -1454,19 +1473,27 @@ async function pinPath(rec, cand, images, ctx) {
   const st = b ? buildOf(b, wf) : null;
   const anchor = st?.started ?? cand.merged_at;
   rec.pin = { state: 'awaiting', images: images.map(o => o.id), build: st, anchor, since: st?.at ?? st?.started ?? cand.merged_at };
-  if (!range?.complete) { rec.facts.push(fact('pin', 'unreadable', `the commits on main since the merge (${range?.why || 'not read'})`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
-  const i = range.commits.findIndex(c => c.sha === cand.merge_commit);
-  if (i < 0 && range.base !== cand.merge_commit) { rec.facts.push(fact('pin', 'unreadable', `${short(cand.merge_commit)} is older than the commits read this tick (more than the range limit since it)`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
+  const unread = why => { rec.facts.push(fact('pin', 'unreadable', why)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); };
+  const logs = new Map([...pinFiles].map(f => [f, ctx.fileLog(f, 'main')]));
+  for (const [f, log] of logs) if (!log?.length || !log.every(c => c.at) || (log.length >= FILE_LOG_PAGE && Date.parse(log.at(-1).at) >= merged)) return unread(`the history of ${f} since the merge`);
+  const since = new Map([...logs.values()].flat().filter(c => Date.parse(c.at) >= merged).map(c => [c.sha, c]));
   const skipped = [];
-  let pin = null, pinItem = null;
-  for (const c of range.commits.slice(i + 1).filter(x => x.files.some(f => pinFiles.has(f)))) {
-    const item = c.pr ? ctx.itemByPr?.(c.pr) : null;
-    if (!item || !item.packages.some(p => names.has(normRepo(p.name)))) { skipped.push(`${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} (not an update of ${ids})`); continue; }
+  let pin = null, pinItem = null, made = `made after this build started at ${anchor}`;
+  for (const c of [...since.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+    let item = c.pr ? ctx.itemByPr?.(c.pr) : null, from = anchor, hand = null;
+    if (!item?.packages.some(p => names.has(normRepo(p.name)))) {
+      hand = handPin(c, logs, images, st, ctx);
+      if (hand.unread) return unread(hand.unread);
+      if (hand.why) { skipped.push(`${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} (${hand.why})`); continue; }
+      item = hand; from = st.at;
+    }
     const head = ctx.prHeadDate ? ctx.prHeadDate(c.pr) : null;
-    if (!head) { rec.facts.push(fact('pin', 'unreadable', `when #${c.pr}, an update of ${ids}, was made (its last commit)`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
-    if (Date.parse(head) < Date.parse(anchor)) { skipped.push(`#${c.pr} (made ${head}, before this build started at ${anchor})`); continue; }
+    if (!head) return unread(`when #${c.pr}, an update of ${ids}, was made (its last commit)`);
+    if (Date.parse(head) < Date.parse(from)) { skipped.push(`#${c.pr} (made ${head}, before this build ${hand ? 'ended' : 'started'} at ${from})`); continue; }
+    if (hand) made = `made by hand after this build ended at ${from}`;
     pin = c; pinItem = item; break;
   }
+  if (pin) { const files = ctx.filesOf(pin.sha); if (!files) return unread(`the files of ${short(pin.sha)}, the pin`); pin = { ...pin, files }; }
   if (skipped.length) rec.pin.not_the_pin = skipped.slice(0, 5);
   if (!pin) {
     const build = !st ? `the run of ${wf} for ${short(cand.merge_commit)} could not be read` : st.state === 'none' ? `no run of ${wf} for ${short(cand.merge_commit)}`
@@ -1479,13 +1506,36 @@ async function pinPath(rec, cand, images, ctx) {
     return finish(rec, cand, ctx);
   }
   rec.pin = { ...rec.pin, state: 'merged', commit: pin.sha, pr: pin.pr, at: pin.at, item: pinItem.id };
-  rec.facts.push(fact('pin', 'pass', `pinned by #${pin.pr} (${short(pin.sha)} at ${pin.at}), made after this build started at ${anchor}`));
+  rec.facts.push(fact('pin', 'pass', `pinned by #${pin.pr} (${short(pin.sha)} at ${pin.at}), ${made}`));
   const ce = L.clusterEffect(pin.files, rules);
   if (!ctx.ks || !ctx.hr) { rec.facts.push(fact('applied', 'unreadable', 'kustomizations or helmreleases')); return finish(rec, cand, ctx); }
   const sc = M.settleScope({ cluster_effect: 'immediate', targets: ce.targets }, ctx.ks, ctx.hr);
   rec.scope = { own: sc.own, chain: sc.chain.filter(x => !sc.own.includes(x)), namespaces: sc.namespaces, via_pin: pin.pr };
   rec.other_changes = otherFor({ ...cand, merge_commit: pin.sha }, range, sc, rules, M.revisionSha(ctx.sourceRev), ctx.earlier || []);
   return judgeTarget(rec, cand, { merge_commit: pin.sha, merged_at: pin.at || cand.merged_at, files: pin.files }, sc, L.clusterWide(pin.files, rules), { packages: pinItem.packages, type: pinItem.type, own_image: true }, ctx);
+}
+
+// OP1631: a pins-file commit that is no history item, read as a pin made by hand: { packages, type }
+// | { why } it is not | { unread }. It is held to more than a Renovate pin, which carries the newest
+// digest by itself: one waiting image, whose build ended in success (its PR's last commit must be
+// younger than that end), and one digest that none of the 10 changes before it in the file had set,
+// so a way back to an older build is not taken for the new one.
+function handPin(c, logs, images, st, ctx) {
+  const repo = normRepo(images[0].image), digests = new Set();
+  for (const [f, log] of logs) {
+    const n = log.findIndex(x => x.sha === c.sha);
+    const pins = x => { const patch = ctx.patchOf(x.sha, f), l = patch === null ? null : patchPins(patch, '+', repo); return l?.every(p => p.repo) ? l : null; };
+    const now = n < 0 ? [] : pins(log[n]);
+    if (!now) return { unread: `what ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set in ${f}` };
+    if (!now.length) continue;
+    const before = log.slice(n + 1, n + 11).map(pins);
+    if (before.includes(null) || (before.length < 10 && log.length >= FILE_LOG_PAGE)) return { unread: `whether ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set an older digest again in ${f}` };
+    for (const p of now) { if (before.flat().some(b => b.digest === p.digest)) return { why: 'sets a digest that was pinned before' }; digests.add(p.digest); }
+  }
+  if (!digests.size) return { why: `not an update of ${images.map(o => o.id).join(', ')}` };
+  const [to] = digests;
+  if (!c.pr || digests.size > 1 || !to || images.length > 1 || st?.state !== 'success' || !st.at) return { why: 'set by hand, and what it set cannot be tied to this build' };
+  return { id: null, type: 'digest', packages: [{ name: repo, from: null, to }] };
 }
 
 function finish(rec, cand, ctx) {
@@ -1510,10 +1560,16 @@ function finish(rec, cand, ctx) {
   const nights = ctx.cfg?.needs_person_after_nights || 2, minTicks = ctx.cfg?.needs_person_min_ticks || 8;
   rec.nights = rec.final ? (prior.nights || []) : uniq([...(prior.nights || []), night]).slice(-(nights + 1));
   rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && !cand.recovery && rec.ask_now === true)); // OP1605; for a recovery it would end the watch
-  if (rec.needs_person) rec.why = `NEEDS A PERSON: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
+  // OP1631: a practice item for which only the proof is missing (no container of it was found, or
+  // its pin's history could not be read), every other fact passed or waits for that one: nothing
+  // about it is known to be wrong, so it is given up without asking anybody.
+  const unchecked = rec.needs_person && !cand.own && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
+    || (f.result === 'unreadable' && (f.fact === 'pin' || (f.fact === 'image' && f.detail.split('; ').every(d => d.startsWith('no running container'))))));
+  if (rec.needs_person) rec.why = `${unchecked ? 'COULD NOT BE CHECKED' : 'NEEDS A PERSON'}: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
   if (rec.needs_person && !cand.own) { rec.gave_up = true; rec.final = true; }
+  if (unchecked) { rec.unchecked = true; rec.needs_person = false; }
   const evs = eventsFor(cand, rec, iso(ctx.now), ctx.repo);
   rec.would_write = checkEvents(cand.item, evs);
   rec.events = evs.filter((_, i) => rec.would_write[i].legal);
@@ -1613,7 +1669,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const own = ns => { if (!nsCache.has(ns)) nsCache.set(ns, { pods: kList(timed, ['pods', '-n', ns]), cronjobs: kList(timed, ['cronjobs', '-n', ns]), jobs: kList(timed, ['jobs', '-n', ns]) }); return nsCache.get(ns); };
     const pods = ns => { if (left() <= 0) { budgetHit = true; return { pods: null, cronjobs: null, jobs: null }; } return (deps.nsFacts || own)(ns); };
     let controllerLists = deps.controllers;
-    const controllers = ns => { if (controllerLists === undefined) controllerLists = M.readControllers(timed); return M.controllersIn(controllerLists, ns); };
+    const controllers = ns => { if (controllerLists === undefined) controllerLists = M.readControllers(timed); return ns ? M.controllersIn(controllerLists, ns) : controllerLists; };
     let nodeList;
     const nodes = () => { if (nodeList === undefined) nodeList = kList(timed, ['nodes']); return nodeList; };
     const prom = deps.prom || 'http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090';
@@ -1654,7 +1710,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     // what one of them did to it. Read only when an image would be called wrong.
     const gitMemo = new Map();
     const gitRead = path => { if (!gitMemo.has(path)) gitMemo.set(path, parse(tryRun(timed, 'gh', ['api', `repos/${repo}/commits${path}`]))); return gitMemo.get(path); };
-    const fileLog = file => { const head = M.revisionSha(sourceRev), l = head ? gitRead(`?sha=${head}&path=${encodeURIComponent(file)}&per_page=30`) : null; return Array.isArray(l) ? l.map(c => ({ sha: c.sha, pr: Number(/\(#(\d+)\)\s*$/.exec(String(c.commit?.message || '').split('\n')[0])?.[1]) || null })) : null; };
+    const fileLog = (file, head = M.revisionSha(sourceRev)) => { const l = head ? gitRead(`?sha=${head}&path=${encodeURIComponent(file)}&per_page=${FILE_LOG_PAGE}`) : null; return Array.isArray(l) ? l.map(c => ({ sha: c.sha, at: Number.isFinite(M.commitTime(c)) ? iso(M.commitTime(c)) : null, pr: Number(/\(#(\d+)\)\s*$/.exec(String(c.commit?.message || '').split('\n')[0])?.[1]) || null })) : null; };
     const patchOf = (sha, file) => gitRead(`/${sha}`)?.files?.find(f => f.filename === file)?.patch ?? null;
     const filesBySha = new Map((range?.complete ? range.commits : []).map(c => [c.sha, c.files]));
     const filesOf = c => { if (filesBySha.has(c.merge_commit)) return filesBySha.get(c.merge_commit); const j = parse(tryRun(timed, 'gh', ['api', `repos/${repo}/commits/${c.merge_commit}`])); const f = Array.isArray(j?.files) && j.files.length < 300 ? uniq(j.files.flatMap(x => [x.filename, x.previous_filename].filter(Boolean))) : null; if (f) filesBySha.set(c.merge_commit, f); return f; };
@@ -1667,7 +1723,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
       const prev = mem.items?.[memoryKey(c)] || null;
       budgetHit = false;
       const files = filesOf(c);
-      const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf,
+      const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }),
         openRecords: deps.records || [], earlier: earlierOf(c), prior: prev });
       // a record judged while the budget ran out is not kept: its reads failed for want of time
       if (budgetHit) { sum.deferred.push(c.pr); sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) ran out while #${c.pr} was judged; its last record is kept, the rest is judged next tick`; break; }
@@ -1759,7 +1815,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
 export function tableOf(mem, now = Date.now()) {
   const lines = [];
   for (const r of Object.values(mem.items || {}).sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at)))) {
-    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
+    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.unchecked ? 'GIVEN UP, COULD NOT BE CHECKED: ' : r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
     const sm = r.mem?.stable || {};
     const counts = [...Object.entries(sm.moves || {}).map(([k, n]) => `${k} moved ${n}x`), ...Object.entries(sm.replaced || {}).map(([k, n]) => `${k} replaced ${n}x`)].join(', ');
     if (!r.final || r.gave_up) lines.push(`  ${r.gave_up ? 'given up' : 'open'}: ${r.verdict} since ${r.verdict_since ?? r.first_at ?? '?'}; judged on ${r.ticks ?? 1} tick(s) over ${(r.nights || []).length} night(s) (${(r.nights || []).join(', ')})${counts ? `; pods ${counts}` : ''}${r.baseline?.at ? `; pods recorded at ${r.baseline.at} (${ago(now, r.baseline.at)} ago)` : ''}`);

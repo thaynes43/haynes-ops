@@ -1862,9 +1862,16 @@ positive evidence that the update did it. Where the evidence is only absence, or
 elsewhere, the verdict is `not-yet` or `cannot-tell`. It is shown every morning with what it
 waits for and since when, and it is never silently open for ever: once it stays open on
 `needs_person_after_nights` (2) of the lane's nights and `needs_person_min_ticks` (8) of its
-ticks it reads `NEEDS A PERSON`. A practice item that needs a person is given up: it keeps its
+ticks it reads `NEEDS A PERSON`. A practice item that gets this far is given up: it keeps its
 last facts, is not judged again, and no longer holds the commit-range read open. The lane's
 own merge is never given up.
+
+**Given up without asking anybody (OP1631).** A practice item reads `COULD NOT BE CHECKED`
+instead when only the proof is missing: no container of the target is the package, or the history
+of its pins file could not be read, and every other fact passed or waits only for that one. Its
+record has `unchecked: true` and `needs_person: false`, and the morning message lists it under its
+own heading. Anything else keeps `NEEDS A PERSON`: a failure, a sign of trouble in the target (a
+crash, an alert), a pin that never came, a failed build, an unreadable cluster.
 
 **When it runs.** Once per tick, after the merge step and before the history, inside a
 guarded step: a verifier that fails or does not load is an ERROR line and
@@ -1887,6 +1894,27 @@ containers and native sidecars included), or, for a chart update, every containe
 workloads its HelmRelease renders. The same in another container is `cannot-tell`, and the
 container is named.
 
+**Workloads an operator made (OP1631).** They are in no inventory. A Deployment, StatefulSet or
+DaemonSet counts to the target when its controller owner (`ownerReferences`, `controller: true`)
+is an object in the target's inventories: same API group, kind and name, and the same namespace
+unless the owner has none. Names are never guessed, and only one level is followed. Read on
+2026-12-31, one level is all there is: Dragonfly, Prometheus, Alertmanager, Rook's Ceph daemons,
+the Ceph CSI drivers and the Intel GPU plugin. Four rules differ for them:
+
+- An operator acts after Flux has applied its object, and moves the pods one by one. So where only
+  its containers run another version, `wrong-image` needs two reads with the same number of wrong
+  ones; progress starts the wait again. An operator that stops for longer than that between two
+  pods is called wrong. Rook's four rolls of November and December 2026 had less than a minute
+  between two steps.
+- With `OnDelete` (Dragonfly) Kubernetes never moves `currentRevision`, because the operator deletes
+  the pods. `updatedReplicas`, Ready and one template in all pods prove that rollout.
+- A new `generation` alone is no new rollout. Rook writes its mon Deployments again every few
+  minutes without a change (generation 5848 on 2026-12-31). If that counted, `app-check` would
+  never find a sample younger than the rollout. A new pod does count.
+- Unreadable controller lists make the target `cannot-tell`, because a workload may be missing.
+
+The pilot does not use this rule. CNPG's pods have no StatefulSet and are still not found.
+
 ### The facts
 
 Each fact has its own result: `pass`, `fail`, `waiting`, `unreadable` or `not-applicable`.
@@ -1901,12 +1929,12 @@ stricter: where the table says "two reads (pilot: one)", one read fails it.
 | `helmreleases` | the HelmReleases in those inventories (and with their Flux labels) are settled and their last release is `deployed` | `not-applied`: failing, or its last release failed, on two reads | a HelmRelease is missing or suspended |
 | `pods` | in pods made at or after the merge, the update's containers (init containers included) | on two reads (pilot: one): `crash-loop`; `image-pull`. On two reads, the pilot too: `not-ready`: CreateContainerConfigError, CreateContainerError or RunContainerError | pods unreadable; the same in another container; a Pending pod (with the scheduler's reason) |
 | `alerts` | Prometheus `/api/v1/alerts`, critical and firing, traced by R5's `alertSubject`; new means `activeAt` at or after the merge; Prometheus's start from `/api/v1/status/runtimeinfo` | `critical-alert`, on two reads (pilot: one): a new alert whose subject belongs to the target (pilot: or its chain) | Prometheus or its start unreadable; a new alert within `prometheus_restart_slack_seconds` (300) of a Prometheus restart after the merge (a rule with no `for:` restarts its clock); a new alert in a target namespace that cannot be traced, or names no workload; for a cluster-wide target, a new alert with no namespace |
-| `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart; else the HelmReleases of its GitHub runner sets ([below](#not-charged-to-an-update-op1600)) | `wrong-image`: another version with nothing rolling; a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; none of them when a later merge on main is proved to have put that version there (then `not-applicable`, below); `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
+| `image` | each package: the update's containers run the new version (digest or tag decided by the update type the history recorded, never by the characters); else a CronJob template names it; else the HelmRelease whose last release is that chart; else the HelmReleases of its GitHub runner sets ([below](#not-charged-to-an-update-op1600)) | `wrong-image`: another version with nothing rolling (on two reads when only containers an operator made run it); a CronJob template naming another version; a HelmRelease settled on another chart while its chart source is settled; none of them when a later merge on main is proved to have put that version there (then `not-applicable`, below); `not-applied`: the chart source failing on two reads | no container, CronJob or chart of the target is the package; a version cannot be read (in a pod or a CronJob template) |
 | `exercised` | a CronJob whose template names the update: the newest finished Job from the new template made since the merge (a newer one still running does not hide it) | `job-failed`, on two reads (pilot: one): that Job failed, the last finished old-template Job did not fail too, and the last kept run created before the merge is from the old template, completed by the merge, matches `status.lastSuccessfulTime`, and has no later scheduled run before the merge (schedule and time zone read with `nextCron`); `lastScheduleTime` must not name a later pre-merge run | Jobs unreadable; the CronJob suspended; the last old-template Job failed too; the last pre-merge run is missing, unfinished at the merge, or lacks the timestamp and schedule evidence. The detail names the last kept success and its completion time, plus `lastSuccessfulTime` (or their absence). None yet waits for the first run, with its schedule, last run and next run |
-| `rollout` | each inventoried Deployment, StatefulSet and DaemonSet: controller generation observed; desired replicas updated and Ready (available too for Deployments and DaemonSets; StatefulSet revisions match); that many pods by owner, of one template, none terminating, all Ready. Zero desired replicas are distinguishable from replicas not yet created | (waits for incomplete generation/counts or pods) | the controller list, controller object, generation, desired count or pods cannot be read |
+| `rollout` | each inventoried Deployment, StatefulSet and DaemonSet, and those an operator made for the target: controller generation observed; desired replicas updated and Ready (available too for Deployments and DaemonSets; StatefulSet revisions match); that many pods by owner, of one template, none terminating, all Ready. Zero desired replicas are distinguishable from replicas not yet created | (waits for incomplete generation/counts or pods) | the controller list, controller object, generation, desired count or pods cannot be read |
 | `app-check` | every matching Gatus series for each endpoint, mapped by the target's inventoried `<APP>-gatus-ep` ConfigMap (and `night.verify.gatus_endpoints`, OP1601) and exact live `group`, `name`, `key` labels; raw `gatus_results_endpoint_success` samples from Prometheus after observed rollout completion | `not-ready`: a series that fails after rollout on two reads, while every sample of that same series in the window before the update passed, with every series readable (the pilot: one read, against the last sample before the merge); the existing other-change rule still governs own-regression and the revert decision | unreadable or partly unparseable inventory, failed read, missing or duplicate series identity, no sample newer than observed rollout completion, stale sample, a series that existed before the update and is gone, a failure of a check that also failed before the update, or a check that proves nothing (`other`, below) failing or missing; only a completely parsed inventory with no `-gatus-ep` ConfigMap, or whose only endpoints are switched off or prove nothing, is `not-applicable` |
 | `stable` | two reads (below) | on two failing reads (pilot: one): `restart-growth` or `not-ready` of an update's container on a node that did not reboot. At once: `churn` | pods or nodes unreadable; the same in another container; a pod on a node that is not Ready |
-| `pin` | own images only (below) | never: before the pin has merged nothing of the update runs, so the item stays awaiting | when a pin candidate was made cannot be read |
+| `pin` | own images only (below) | never: before the pin has merged nothing of the update runs, so the item stays awaiting | the history of a pins file, what a commit on it set, or when a pin candidate was made cannot be read |
 
 `workloads` appears as an extra unreadable fact when an inventory cannot be read. Facts
 are read in order: until `source` passes, the rest wait; `image`, `exercised`, `rollout` and
@@ -2123,10 +2151,13 @@ the later one's failure is not charged to it alone. An earlier one whose files a
 makes the list incomplete. A passing verdict stands whatever else merged. A failing verdict
 with such a change, or with the list incomplete, is `cannot-tell-which-change`; with none it is
 `own-regression`. The tick reads the commits once, from the oldest merge it judges to main (at
-most `max_range_commits`, 60).
+most `max_range_commits`, 60). With more commits than that the list is incomplete.
 
 **Own images.** A source merge of an image whose digest pin Renovate auto-merges
-(`own_image_pin_wait`) is verified through its pin. The pin is identified by what it pins: a
+(`own_image_pin_wait`) is verified through its pin. The pin is looked for in the history of the
+image's `pins` files on main (one commit list of 30 per file, OP1631), not in all commits since the
+merge, so a busy day does not hide it. A history that cannot be read, or does not reach back to the
+merge, is unreadable and never "no pin". The pin is identified by what it pins: a
 merged history item whose package is this image, whose commit on main changes one of the
 image's `pins` files, and whose PR's last commit was made after this source's image build
 started. **What ties a pin to a build** is that time: the run's start
@@ -2137,6 +2168,18 @@ change before it). Another PR that edits those files (the shepherd's own changes
 another image, or a pin made before the build started is not the pin, and the morning view
 names it. The pin is then verified on its own target with its digest, and only those facts,
 read after the pin merged, can fail.
+
+**A pin made by hand** (a person or a session, for example
+[#5614](https://github.com/thaynes43/haynes-ops/pull/5614) for #5325) has no history item. The
+commit's own patch says what it set (OP1631), under stricter conditions than for a Renovate pin,
+which carries the newest digest by itself:
+
+- the patch shows the image and its new digest, and it is the only digest set in the pins files;
+- none of the 10 changes before it in that file had set this digest, so a way back is not a pin;
+- the merge waits for one own image only, and its build ended in success;
+- the last commit of the pin's PR was made after that end.
+
+A patch that cannot be read is unreadable; a condition that is not met is "not the pin".
 
 Before the pin has merged nothing of the update runs in the cluster, so the verdict is never
 failed: a build that failed or was cancelled (GitHub cancels an older pending run when a newer
@@ -2202,9 +2245,11 @@ go, and an open record is dropped only last (`summary.verify.trimmed_open`).
   shared with the tick's cache); nodes only when a recorded pod is not Ready; a chart source
   only when a HelmRelease is settled on another chart;
 - GitHub: one compare plus one read per commit on main since the oldest open merge (at most
-  60), one read of the oldest merge's files, and per own-image source one build-run read and
-  one read per pin candidate. Only for an image that would be called wrong: one commit list per
-  file of the update (at most 10) and one read per later commit on it (at most 10);
+  60), one read of the oldest merge's files, and per own-image source one build-run read, one
+  commit list per pins file and one read per pin candidate; for a commit on that file that is no
+  update of the image, its files and those of the 10 commits before it. Only for an image that
+  would be called wrong: one commit list per file of the update (at most 10) and one read per
+  later commit on it (at most 10);
 - Prometheus: `/api/v1/alerts` and `/api/v1/status/runtimeinfo`.
 
   Measured on 2026-11-13 from a session pod, last night's five merges: 24 reads (12 GitHub, 12
@@ -2251,6 +2296,13 @@ and is judged to the end, and #5591 (the runner image) is verified. #5523 (app-t
 5.5.2) no longer fails, but stayed `cannot-tell`: `app-check` found no series named
 `ollama-prime` or `panel-gateway`. OP1601 closes that gap.
 
+On 2026-12-31 two practice merges that had been given up were judged again with OP1631, both
+healthy: #5339 (Dragonfly 2.2.1, a StatefulSet its operator made) and #5325 (the toolchain of
+`upgrade-shepherd`, pinned by hand in #5614, 94 commits behind main). The first read was at
+12:38:46Z, and the second one, at 12:48:51Z, verified both. The code before it still said
+`cannot-tell` for both at 12:37:01Z. Four charts whose operators make workloads (#5224, #5360, #5364,
+#5725) stayed verified, now with those workloads read too (#5364: 3 workloads before, 20 or more now).
+
 ### What pods alone cannot tell (story 755)
 
 The first slice adds `upgrade-shepherd-workload-read`, bound only to ServiceAccount
@@ -2259,7 +2311,8 @@ DaemonSets, and core PersistentVolumeClaims. It does not change `upgrade-health-
 Both the verifier's `rollout` fact and F2 use `night-merge.mjs`'s `controllerRollout`:
 
 - current generation must be observed; all desired replicas must exist, be updated and
-  Ready (and available for Deployments and DaemonSets); StatefulSet revisions must match;
+  Ready (and available for Deployments and DaemonSets); StatefulSet revisions must match
+  (not for an OnDelete one that an [operator made](#the-facts), OP1631);
 - a controller with one of three replicas waits even if its single pod is Ready;
 - zero replicas can pass `rollout` when the observed controller confirms zero and no pod
   remains. When all target controllers are at zero, the verdict line says **“no pod ran”**.
@@ -2270,7 +2323,8 @@ ReplicaSets remain outside the read grant. A Deployment pod's hash cannot be mat
 its controller's current revision through the ReplicaSet; the image and pod revision
 labels still supply that part of the proof. The verifier uses inventories; the settle
 check also recognizes Flux/Helm labels. Objects missing both ownership evidence and an
-inventory entry cannot be associated with a target. A partitioned StatefulSet or an
+inventory entry cannot be associated with a target; for the verifier an operator's workload has
+its owner's entry (OP1631). A partitioned StatefulSet or an
 OnDelete workload waits until all replicas are updated; partial rollouts do not pass.
 The reason now says that OnDelete or the partition **will not finish by itself**.
 A passing rollout line names each controller (kind, namespace, name, counts) and its pods.
@@ -2287,8 +2341,9 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
 
 - The scope is the lane's: the target is the app directory (`kubernetes/main/apps/<ns>/<app>`),
   so #4873's target holds both traefik Kustomizations, and #4870's every wyoming app.
-- A merge more than `max_range_commits` (60) commits back loses its other changes and its pin
-  lookup: both read `unreadable`, and the record says why (L2 of the review, not changed).
+- A merge more than `max_range_commits` (60) commits back loses its other changes: the list reads
+  `unreadable`, the record says why, and a failure is not charged to the merge (L2 of the review).
+  Since OP1631 its pin lookup does not depend on those commits.
 - Story 755 closes the missing replica-count read with Deployment, StatefulSet and DaemonSet
   status. ReplicaSets remain unreadable, so the image and pod labels still identify the
   template; its hash cannot be checked against the Deployment through its ReplicaSet.
@@ -2340,8 +2395,11 @@ and [DaemonSets](https://kubernetes.io/docs/reference/kubernetes-api/workload-re
 - An earlier merge that is still open and whose files are unknown makes every later merge's
   list of other changes incomplete, in any scope; stored files are cut at 100. Both err towards
   `cannot-tell` (L-f of the review, not changed).
-- A pin made by a person or a session is not a history item, so it is not found: the source
-  merge stays awaiting its pin and ends at `NEEDS A PERSON` (L-d of the review).
+- A pin made by a person or a session is found by its patch (OP1631). What cannot be told apart: a
+  digest that was never pinned, from an older build, set by hand after this build ended. The lane
+  cannot read the registry or the build's log, so it takes such a digest for this build's.
+- A source merge that touches two own images is verified through the first Renovate pin of either
+  image; the other one's pin is not waited for.
 - Only `stable` stays passed once it has passed. An item kept open by another fact (a CronJob
   that has not run yet) still reads its pods, alerts and image on every tick.
 - The verifier does not release the post-merge hold of the change lock
@@ -2586,6 +2644,9 @@ a ten-second deadline. It checks the open issue's number, title, and Renovate bo
 type and account ID. It reads branch rows under `Pending Approval`, deduplicates by branch,
 and keeps the names of rows without PR links. The bulk checkbox and other sections
 contribute zero rows. Both checkbox states report membership in the section.
+When Renovate could not look up a dependency it writes a warning (`> [!WARNING]`, "Renovate failed
+to look up", between two `---` rules) after the last of its waiting lists. The section ends there
+(OP1631). Any other row that is not understood still makes the count unknown.
 
 `facts.renovate_pending_approval` stores the count and sanitized names from that tick.
 A recognized dashboard with no pre-PR entries reports `0 pre-PR pending`. Unavailable,
@@ -2643,7 +2704,8 @@ carry. The `short_name` fact shortens the package path before capping it.
 
 1. The first line gives the date, mode if dry-run, and counts for upgrades in, reverts,
    verification failures, decisions, PR check failures, holds and waits. A nonzero pending
-   verification count appends `N still being checked`.
+   verification count appends `N still being checked`, and updates given up only for want of proof
+   append `N could not be checked` (OP1631); they are not in `need you`.
    The `in` count includes each package once, even when the byte limit cuts its upgrade
    line or several merges changed the same package. `PR check failures` and `held`
    each count qualifying PRs in the digest wait set once, wherever their rows appear.
@@ -2664,8 +2726,9 @@ carry. The `short_name` fact shortens the package path before capping it.
    follows unless it merged (OP556). The reason is the last one from a run in the pilot's time
    (01:30 to 03:45). Later runs do not replace it, although their `summary.why_none` reads
    "outside the merge window". `data.morning` keeps it in `facts.pilot_night`.
-3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `CHECKING`, `PR CHECKS`, `HELD` and
-   `WAITING` in that order. `CHECKING` names only the updates that are not charged because other
+3. The punch list shows `NEED YOU`, `FAILED`, `REVERTED`, `CHECKING`, `PR CHECKS`, `HELD`,
+   `WAITING` and `COULD NOT BE CHECKED` in that order.
+   `CHECKING` names only the updates that are not charged because other
    apps were down too (OP1605): the update may have broken them. It names five and counts the
    rest (`N more held`). The others that are still being checked are only counted, on line 1. Verifier escalations and history review count under `NEED YOU`.
    A final practice escalation counts only in the summary window that contains its
@@ -3233,7 +3296,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery, apps that were broken long before
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1631 on 2026-12-31's objects: workloads an operator made, pins found in their files' history, given up without asking; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery, apps that were broken long before
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)

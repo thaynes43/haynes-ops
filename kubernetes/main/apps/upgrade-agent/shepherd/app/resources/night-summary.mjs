@@ -92,7 +92,10 @@ function parseSection(body, title, box, bulk, intro) {
   const bulkRow = new RegExp(`^- \\[[ xX]\\] <!-- ${bulk} -->[ \\t]*.+$`);
   const branchRow = new RegExp(`^- \\[[ xX]\\] <!-- ${box}-branch=(renovate\\/[\\w./@+-]+) -->[ \\t]*([^<>]+)$`);
   const namesByBranch = new Map();
-  for (const line of lines.slice(start + 1, end)) {
+  // OP1631: Renovate puts its lookup warning between two rules after the last of these lists
+  // (getDepWarningsDashboard). The section ends there, if nothing but the warning follows.
+  const rows = lines.slice(start + 1, end).map(line => line.trim()).join('\n').replace(/\n---\n+> \[!WARNING\]\n> Renovate failed to look up .*(?:\n>.*)*\n+---\s*$/, '');
+  for (const line of rows.split('\n')) {
     const row = line.trim();
     // Renovate can start the label immediately after the checkbox marker.
     if (!row || row.startsWith(intro) || /^### [^#]/.test(row) || bulkRow.test(row)) continue;
@@ -215,8 +218,8 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     else if (r.verdict === 'replaced' && inWindow(r.verdict_at)) (facts.replaced ??= []).push({ ...base, by: clean(uniq((r.replaced_by || []).map(x => x.to)).join(', '), 24), by_pr: r.replaced_by?.[0]?.pr ?? null });
     else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, ...(r.others_down && !r.needs_person && { others_down: r.others_down }), why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
     const finalPractice = r.practice === true && r.final === true;
-    if (r.needs_person && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
-      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, why: clean(String(r.why || '').replace(/^NEEDS A PERSON: [^;]*; /, ''), R) });
+    if ((r.needs_person || r.unchecked) && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
+      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, ...(r.unchecked && { unchecked: true }), why: clean(String(r.why || '').replace(/^(?:NEEDS A PERSON|COULD NOT BE CHECKED): [^;]*; /, ''), R) });
     }
     if (String(r.pin?.state || '').startsWith('awaiting') && !r.final) facts.waits.awaiting_pin.push({ ...base, why: clean(String((r.facts || []).find(f => f.fact === 'pin')?.detail || r.pin.state).replace(/^awaiting the digest pin of [^:]+: /, ''), R) });
   }
@@ -379,12 +382,14 @@ function waitGroups(waits, records, cfg) {
   }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {
+    // OP1631: only the proof was missing, so nobody is asked
+    if (x.unchecked) { add(itemFor(x), 'unchecked', `open ${x.nights} night${x.nights === 1 ? '' : 's'}`); continue; }
     add(itemFor(x), 'action', ...heldWords(x), Number.isInteger(x.nights) ? `open ${x.nights} night${x.nights === 1 ? '' : 's'}` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
   }
   for (const x of waits.awaiting_pin ?? []) add(itemFor(x), null, 'pin pending');
   for (const x of waits.blocked ?? []) addPrWait(x, false);
   for (const x of waits.owner ?? []) addPrWait(x, true);
-  const groups = { action: [], ci: [], held: [], waiting: [], checkFailures: 0, holds: 0, unreadablePrs: [] };
+  const groups = { action: [], ci: [], held: [], waiting: [], unchecked: [], checkFailures: 0, holds: 0, unreadablePrs: [] };
   for (const x of waiting.values()) {
     groups[x.section ?? 'waiting'].push(`- ${prName(x, cfg)}: ${[...x.reasons].join('; ')}`);
     if (x.classes.has('check-failing') || x.classes.has('check-failing-after-retry')) groups.checkFailures++;
@@ -448,6 +453,7 @@ function composeLines(facts, { now, cfg, tz, finished, records }, unifi) {
     `${waits.holds} held`,
     `${waits.waiting.length} waiting`,
   ];
+  if (waits.unchecked.length) counts.push(`${waits.unchecked.length} could not be checked`);
   if (checksKnown && facts.checking.length) counts.push(`${facts.checking.length} still being checked`);
   const pending = facts.renovate_pending_approval;
   const modeLabel = facts.mode === 'live' ? '' : ' (dry-run)';
@@ -494,6 +500,7 @@ function composeLines(facts, { now, cfg, tz, finished, records }, unifi) {
   group('PR CHECKS:', waits.ci);
   group('HELD:', waits.held);
   group('WAITING:', waits.waiting);
+  group('COULD NOT BE CHECKED:', waits.unchecked);
   if (unifi) lines.push(unifi);
   // This is activity during the span, not a live inventory: explicitly mark a rolled-back
   // target. Recovery timestamps must not make a later re-merge look reverted. Older facts

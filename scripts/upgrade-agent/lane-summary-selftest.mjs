@@ -228,6 +228,13 @@ section('3. waiting items, combined reasons and fixed vocabulary');
   ok(lines(t).filter(l => l === 'NEED YOU:').length === 1, 'one waiting heading');
   ok(m.morning.facts.waits.needs_person[0].why === 'pin not built' && m.morning.facts.waits.awaiting_pin[0].why === 'pin PR is blocked', 'raw waiting explanations stay in facts');
   ok(m.morning.facts.waits.blocked.find(x => x.pr === 4757).why.includes('Build and Push ControlFoley'), 'failed workflow name stays in facts');
+  // OP1631: given up only because no proof could be read: said under its own heading, and nobody is asked
+  const unproved = { ...verify.a, pr: 5339, name: 'ghcr.io/dragonflydb/dragonfly', verdict: 'cannot-tell', needs_person: false, unchecked: true, why: 'COULD NOT BE CHECKED: open on 2 nights; cannot tell: image' };
+  const alone = compose({ verify: { c: unproved } }), beside = compose({ verify: { a: verify.a, c: unproved } });
+  ok(first(alone).endsWith(': 0 in, 0 reverted, 0 failed verification, 0 need you, 0 PR check failures, 0 held, 0 waiting, 1 could not be checked') && lines(alone.morning.text).slice(1).join('\n') === 'COULD NOT BE CHECKED:\n- #5339 dragonfly: open 2 nights', 'OP1631: an update without proof says "could not be checked" and is not in "need you"', alone.morning.text);
+  ok(first(beside).includes(' 1 need you,') && first(beside).endsWith(', 1 could not be checked') && beside.morning.text.includes('NEED YOU:\n- #4810 upgrade-agent: open 2 nights; checks abandoned\nCOULD NOT BE CHECKED:\n- #5339 '), 'OP1631: beside it, one that needs a person keeps its words', beside.morning.text);
+  ok(alone.morning.facts.waits.needs_person[0]?.why === 'cannot tell: image' && alone.morning.facts.waits.needs_person[0].unchecked === true && !('unchecked' in beside.morning.facts.waits.needs_person[0]), 'OP1631: the stored fact has the reason and the mark');
+  ok(compose({ verify: { c: { ...unproved, verdict_at: '2026-11-11T09:00:00.000Z' } } }).morning.text === compose().morning.text, 'OP1631: it is said on one morning only');
   // OP1601: the verifier adds the apps whose check is switched off in git to a record's why
   const open = note => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`u${i}`, vrec(4900 + i, `registry/app-${i}`, { verdict: 'not-yet', final: false, needs_person: true, nights: ['2026-11-12', '2026-11-13'], why: `NEEDS A PERSON: open on 2 nights; not yet${note}` })]));
   const plain = compose({ verify: open('') }), noted = compose({ verify: open(`; not checked: switched off in git (${Array.from({ length: 40 }, (_, i) => `app-${i}`).join(', ')})`) });
@@ -775,6 +782,21 @@ const liveBody = readFileSync(join(dashboardFixtures, 'renovate-dashboard-202612
       .map(b => ` - [ ] <!-- ${b}-branch=renovate/x -->x\n`).join('')} - [ ] <!-- create-all-rate-limited-prs -->x\n\n## Vulnerabilities\n\n- [CVE-1](https://osv.dev/vulnerability/CVE-1)\n\n## Open\n`);
     ok(same(parse(full), []), `${title}: every section Renovate can write is known, so a missing one is still zero`);
   }
+
+  // OP1631: the warning of 2026-12-31 (paths shortened), which Renovate puts after the last of its waiting lists
+  const warning = '\n---\n\n> [!WARNING]\n> Renovate failed to look up the following dependencies: `Could not determine new digest for update (docker package ghcr.io/thaynes43/haynes-studio-segmentation)`, `Could not determine new digest for update (docker package ghcr.io/thaynes43/haynes-studio-matting)`.\n> \n> Files affected: `kubernetes/main/apps/ai/a.yaml`, `kubernetes/main/apps/ai/b.yaml`\n\n---\n\n\n';
+  for (const [parse, title, body, want] of [[S.parseAwaitingSchedule, 'Awaiting Schedule', liveBody, awaiting], [S.parsePendingApproval, 'Pending Approval', cut('Awaiting Schedule'), pending]]) {
+    const put = text => body.replace(new RegExp(`^## ${title}\\n[\\s\\S]+?(?=^## )`, 'm'), section => section + text), row = ' - [ ] <!-- other-branch=renovate/x -->x\n';
+    const both = put(warning);
+    ok(same(parse(both), want) && same(S.parsePendingApproval(both), pending) && same(S.parseAwaitingSchedule(both), title === 'Awaiting Schedule' ? awaiting : []), `OP1631: ${title} ends at Renovate's lookup warning`);
+    ok(same(parse(put(warning).replaceAll('\n', '\r\n')), want), `OP1631: ... also with other line ends (${title})`);
+    const strange = { 'a row after it': put(warning + row), 'a broken row before it': put(`\n - [ ] broken\n${warning}`), 'text between its rules': put(warning.replace('\n\n---\n\n\n', '\n\nmore\n\n---\n\n\n')), 'another warning': put(warning.replace('Renovate failed to look up', 'Something else')), 'another kind of note': put(warning.replace('WARNING', 'NOTE')),
+      'no rule before it': put(warning.replace('\n---\n\n>', '\n>')), 'no rule after it': put(warning.replace(/---\n\n\n$/, '')), 'a rule alone': put('\n---\n\n'), 'the warning twice': put(warning + warning) };
+    const known = Object.entries(strange).filter(([, b]) => parse(b) !== null).map(([name]) => name);
+    ok(!known.length, `OP1631: ${title}: ${Object.keys(strange).length} other rows are unknown as before`, known.join('; '));
+  }
+  const told = compose({ pendingApproval: S.parsePendingApproval(cut('Awaiting Schedule').replace(/^## Pending Approval\n[\s\S]+?(?=^## )/m, section => section + warning)) });
+  ok(/, 4 pre-PR pending \(code-server to v4\.151\.0, goauthentik\/server to v2026\.11\.1\)$/.test(first(told)), 'OP1631: with that warning the message names the number that waits', first(told));
 
   const now = compose({ pendingApproval: pending, awaitingSchedule: awaiting, dashboardAt: '2026-12-29T01:47:15Z' });
   ok(same(now.morning.facts.renovate_awaiting_schedule, { count: 7, names: awaiting }) && now.morning.facts.renovate_pending_approval.count === 4
