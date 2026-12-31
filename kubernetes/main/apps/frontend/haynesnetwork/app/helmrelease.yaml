@@ -74,7 +74,7 @@ spec:
           migrate:
             image: &mainImage
               repository: ghcr.io/thaynes43/haynesnetwork
-              tag: v0.138.0
+              tag: v0.138.1
               pullPolicy: IfNotPresent
             command:
               - tsx
@@ -733,9 +733,6 @@ spec:
         pod:
           restartPolicy: Never
         cronjob:
-          # OP1625: a person steps through the first repairs of reported episodes (OPS-020 sections 3 and 7).
-          # Take this out again afterwards. To stop the feature, switch the engine off instead.
-          suspend: true
           schedule: "*/2 * * * *"
           backoffLimit: 0
           concurrencyPolicy: Forbid
