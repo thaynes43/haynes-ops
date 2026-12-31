@@ -1,0 +1,77 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-session-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["*"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE, CONNECT]
+        resources: ["*/*"]
+    excludeResourceRules:
+      # An authorized drain uses the Eviction API, which checks the PDB.
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods/eviction]
+  matchConditions:
+    - name: session-or-summoning-account
+      # Summoned pods run in dev-agents. The checked-in summoning callers run
+      # in upgrade-agent. Update this list before adding another such namespace.
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:(dev-agents|dev-tools|upgrade-agent):[^:]+$')
+    - name: approvals-boundary
+      expression: >-
+        request.namespace == 'dev-env-approvals' ||
+        (request.resource.group == '' && request.resource.resource == 'namespaces' &&
+          (request.name == 'dev-env-approvals' ||
+           (object != null && object.metadata.name == 'dev-env-approvals')))
+  validations:
+    - expression: 'false'
+      reason: Forbidden
+      message: Agent and summoning service accounts cannot change or connect to approval resources.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-session-boundary
+spec:
+  policyName: dev-env-approvals-session-boundary
+  validationActions: [Deny]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-network-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [traefik.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [ingressroutes, middlewares]
+  matchConditions:
+    - name: session-account
+      expression: request.userInfo.username.startsWith('system:serviceaccount:dev-agents:')
+    - name: protected-network-target
+      expression: >-
+        request.namespace == 'network' &&
+        (request.resource.resource == 'ingressroutes'
+         ? request.name == 'dev-env-approvals' || (object != null && object.metadata.name == 'dev-env-approvals')
+         : request.name == 'dev-env-approvals-rate' || (object != null && object.metadata.name == 'dev-env-approvals-rate'))
+  validations:
+    - expression: 'false'
+      reason: Forbidden
+      message: Dev-agents accounts cannot change the approval route or rate-limit middleware.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-network-boundary
+spec:
+  policyName: dev-env-approvals-network-boundary
+  validationActions: [Deny]

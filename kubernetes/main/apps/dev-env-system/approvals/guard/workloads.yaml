@@ -1,0 +1,51 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-workloads
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods, replicationcontrollers]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [deployments, replicasets, daemonsets, statefulsets]
+      - apiGroups: [batch]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [jobs, cronjobs]
+  matchConditions:
+    - name: approvals-namespace
+      expression: request.namespace == 'dev-env-approvals'
+  validations:
+    # The namespace runs one Deployment. Built-in controllers create its
+    # ReplicaSets and pods; Flux does not create those children.
+    - expression: >-
+        (request.resource.resource == 'deployments' &&
+         object.metadata.name == 'dev-env-approvals' &&
+         request.userInfo.username == 'system:serviceaccount:flux-system:kustomize-controller') ||
+        (request.resource.resource == 'replicasets' &&
+         request.userInfo.username == 'system:serviceaccount:kube-system:deployment-controller' &&
+         object.metadata.?ownerReferences.orValue([]).exists(o,
+           o.?controller.orValue(false) && o.apiVersion == 'apps/v1' &&
+           o.kind == 'Deployment' && o.name == 'dev-env-approvals')) ||
+        (request.resource.resource == 'pods' &&
+         request.userInfo.username == 'system:serviceaccount:kube-system:replicaset-controller' &&
+         object.metadata.?ownerReferences.orValue([]).exists(o,
+           o.?controller.orValue(false) && o.apiVersion == 'apps/v1' &&
+           o.kind == 'ReplicaSet' && o.name.matches('^dev-env-approvals-[a-z0-9]+$')))
+      reason: Forbidden
+      message: Flux creates the approval Deployment; only its Kubernetes controllers create its ReplicaSets and pods.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-workloads
+spec:
+  policyName: dev-env-approvals-workloads
+  validationActions: [Deny]

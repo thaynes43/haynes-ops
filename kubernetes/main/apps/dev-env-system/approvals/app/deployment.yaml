@@ -1,0 +1,130 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dev-env-approvals
+  namespace: dev-env-approvals
+  labels:
+    app.kubernetes.io/name: dev-env-approvals
+  annotations:
+    secret.reloader.stakater.com/reload: dev-env-approvals-runtime,dev-env-approvals-tls
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-approvals
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dev-env-approvals
+    spec:
+      serviceAccountName: dev-env-v2-approvals
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      dnsPolicy: ClusterFirst
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: dev-env-approvals
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: approvals
+          # Replace only in the install PR with the verified immutable
+          # dev-env-portal image containing slice 6c's approval-public command.
+          image: ghcr.io/thaynes43/dev-env-portal:op219-held@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: Always
+          args: [approval-public]
+          ports:
+            - name: https
+              containerPort: 8443
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          startupProbe:
+            httpGet: &live
+              path: /healthz
+              port: https
+              scheme: HTTPS
+              httpHeaders:
+                - name: Host
+                  value: approve.haynesnetwork.com
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 12
+          livenessProbe:
+            httpGet: *live
+            periodSeconds: 10
+            timeoutSeconds: 2
+          readinessProbe:
+            httpGet:
+              <<: *live
+              path: /readyz
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - name: config
+              mountPath: /etc/dev-env-approval
+              readOnly: true
+            - name: phones
+              mountPath: /etc/dev-env-approval-phones
+      volumes:
+        - name: config
+          projected:
+            defaultMode: 288 # 0440
+            sources:
+              - secret:
+                  name: dev-env-approvals-runtime
+                  items:
+                    - {key: config.json, path: config.json}
+                    - {key: oidc-secret, path: oidc-secret}
+                    - {key: db-password, path: db-password}
+                    - {key: phone-key, path: phone-key}
+                    - {key: phone-generation, path: phone-generation}
+              - configMap:
+                  name: dev-env-approvals-ca
+                  items:
+                    - {key: issuer-ca.crt, path: issuer-ca.crt}
+                    - {key: operator-ca.crt, path: operator-ca.crt}
+                    - {key: db-ca.crt, path: db-ca.crt}
+              - secret:
+                  name: dev-env-approvals-tls
+                  items:
+                    - {key: tls.crt, path: tls.crt}
+                    - {key: tls.key, path: tls.key}
+              - serviceAccountToken:
+                  path: operator-token
+                  audience: dev-env-operator
+                  expirationSeconds: 600
+        - name: phones
+          persistentVolumeClaim:
+            claimName: dev-env-approval-phones

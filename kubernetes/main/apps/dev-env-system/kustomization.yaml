@@ -38,6 +38,7 @@ resources:
   - ./owned-luna-prep/ks.yaml
   - ./portal/policy/ks.yaml
   - ./portal/ks.yaml
+  - ./approvals/ks.yaml
   # Meatball's front door (DESIGN-060, OpenProject #528). Its own Kustomization
   # states the dependsOn. Nothing else waits on it.
   - ./frontdoor/ks.yaml

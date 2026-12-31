@@ -1,0 +1,68 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dev-env-approvals-pod-reader
+  namespace: dev-env-approvals
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dev-env-approvals-pod-reader
+  namespace: dev-env-approvals
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dev-env-approvals-pod-reader
+subjects:
+  - kind: ServiceAccount
+    name: dev-env-operator
+    namespace: dev-env-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dev-env-approvals-caller-policy-reader
+  namespace: dev-env-system
+rules:
+  - apiGroups: [dev-env.haynesops.com]
+    resources: [callerpolicies]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dev-env-approvals-caller-policy-reader
+  namespace: dev-env-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dev-env-approvals-caller-policy-reader
+subjects:
+  - kind: ServiceAccount
+    name: dev-env-operator
+    namespace: dev-env-system
+---
+# The operator's control-plane namespace has default-deny ingress. Its half
+# of this connection is owned by the approvals lane and starts after the guard.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: dev-env-approvals-operator
+  namespace: dev-env-system
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: dev-env-operator
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: dev-env-approvals
+            io.cilium.k8s.policy.serviceaccount: dev-env-v2-approvals
+            app.kubernetes.io/name: dev-env-approvals
+      toPorts:
+        - ports: [{port: '8443', protocol: TCP}]

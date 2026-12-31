@@ -1,0 +1,70 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: dev-env-approvals-flux-boundary
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [kustomize.toolkit.fluxcd.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [kustomizations, kustomizations/status]
+      - apiGroups: [source.toolkit.fluxcd.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [gitrepositories, gitrepositories/status]
+  matchConditions:
+    - name: session-or-summoning-account
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:(dev-agents|dev-tools|upgrade-agent):[^:]+$')
+    - name: named-approval-flux-chain
+      expression: >-
+        (request.namespace == 'dev-env-system' && request.resource.resource == 'kustomizations' &&
+          (request.name in ['dev-env-approvals-base', 'dev-env-approvals-guard', 'dev-env-approvals-rights',
+                            'dev-env-approvals-app', 'dev-env-approvals-route'] ||
+           (object != null && object.metadata.name in ['dev-env-approvals-base', 'dev-env-approvals-guard',
+                                                       'dev-env-approvals-rights', 'dev-env-approvals-app',
+                                                       'dev-env-approvals-route']))) ||
+        (request.namespace == 'flux-system' &&
+          ((request.resource.resource == 'kustomizations' &&
+            (request.name in ['cluster', 'cluster-apps'] ||
+             (object != null && object.metadata.name in ['cluster', 'cluster-apps']))) ||
+           (request.resource.resource == 'gitrepositories' &&
+            (request.name == 'haynes-ops' || (object != null && object.metadata.name == 'haynes-ops')))))
+  variables:
+    - name: oldAnnotations
+      expression: oldObject.metadata.?annotations.orValue({})
+    - name: newAnnotations
+      expression: object.metadata.?annotations.orValue({})
+    - name: oldSpec
+      expression: oldObject.?spec.orValue({})
+    - name: newSpec
+      expression: object.?spec.orValue({})
+    - name: parentSuspendAllowed
+      expression: request.resource.resource == 'kustomizations'
+  validations:
+    # Preserve the shared source's requestedAt and the two shared ancestors'
+    # reconcile/suspend operations. Pin all other fields affecting this chain.
+    - expression: >-
+        request.namespace == 'flux-system' && request.operation == 'UPDATE' && request.?subResource.orValue('') == '' &&
+        object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([]) &&
+        variables.newAnnotations.all(k, k == 'reconcile.fluxcd.io/requestedAt' ||
+          (k in variables.oldAnnotations && variables.newAnnotations[k] == variables.oldAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k == 'reconcile.fluxcd.io/requestedAt' || k in variables.newAnnotations) &&
+        variables.newSpec.all(k, (variables.parentSuspendAllowed && k == 'suspend') ||
+          (k in variables.oldSpec && variables.newSpec[k] == variables.oldSpec[k])) &&
+        variables.oldSpec.all(k, (variables.parentSuspendAllowed && k == 'suspend') || k in variables.newSpec)
+      reason: Forbidden
+      message: Approval Flux objects are held. Shared ancestors allow reconcile and suspend or resume; the shared source allows reconcile only.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: dev-env-approvals-flux-boundary
+spec:
+  policyName: dev-env-approvals-flux-boundary
+  validationActions: [Deny]

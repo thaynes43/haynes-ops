@@ -1,0 +1,127 @@
+---
+# Held for Tom's decision, OP219
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approvals-guard
+  namespace: dev-env-system
+spec:
+  suspend: true
+  path: ./kubernetes/main/apps/dev-env-system/approvals/guard
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+---
+# Held for Tom's decision, OP219
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approvals-base
+  namespace: dev-env-system
+spec:
+  suspend: true
+  dependsOn:
+    - name: dev-env-approvals-guard
+      namespace: dev-env-system
+    - name: cilium
+      namespace: kube-system
+    - name: rook-ceph-cluster
+      namespace: rook-ceph
+  path: ./kubernetes/main/apps/dev-env-system/approvals/base
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+---
+# Held for Tom's decision, OP219
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approvals-rights
+  namespace: dev-env-system
+spec:
+  suspend: true
+  dependsOn:
+    - name: dev-env-approvals-base
+      namespace: dev-env-system
+    - name: dev-env-crds
+      namespace: dev-env-system
+  path: ./kubernetes/main/apps/dev-env-system/approvals/rights
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+---
+# Held for Tom's decision, OP219
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approvals-app
+  namespace: dev-env-system
+spec:
+  suspend: true
+  dependsOn:
+    - name: dev-env-approvals-rights
+      namespace: dev-env-system
+    - name: cert-manager
+      namespace: cert-manager
+    - name: external-secrets-stores
+      namespace: external-secrets
+  path: ./kubernetes/main/apps/dev-env-system/approvals/app
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
+  wait: true
+  healthCheckExprs:
+    - apiVersion: cert-manager.io/v1
+      kind: Certificate
+      current: status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      current: status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+---
+# Held for Tom's decision, OP219
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/kustomize.toolkit.fluxcd.io/kustomization_v1.json
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: dev-env-approvals-route
+  namespace: dev-env-system
+spec:
+  suspend: true
+  dependsOn:
+    - name: dev-env-approvals-app
+      namespace: dev-env-system
+    - name: traefik-external
+      namespace: network
+  path: ./kubernetes/main/apps/dev-env-system/approvals/route
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: haynes-ops
+    namespace: flux-system
+  interval: 30m
+  retryInterval: 1m
+  timeout: 5m
