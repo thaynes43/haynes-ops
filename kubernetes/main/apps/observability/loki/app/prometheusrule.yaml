@@ -1,0 +1,26 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: loki-rules
+spec:
+  groups:
+    - name: loki.rules
+      rules:
+        # The alerts about the loaders (lokirule-loaders.yaml) reach Loki through one of those
+        # loaders. If it never gets going in a new pod, Loki runs without any log alert, so this
+        # one lives in Prometheus (OP1624). 15 minutes leaves room for a restart of loki-0.
+        # Routing: phone, daytime only (Alertmanager route pushover-daytime, by alert name).
+        - alert: LokiAlertRulesMissing
+          expr: absent(loki_prometheus_rule_group_rules{rule_group=~".*;config-loaders"})
+          for: 15m
+          annotations:
+            summary: >-
+              Loki is not evaluating its log alerts.
+            description: >-
+              Loki has reported no rule group config-loaders for 15 minutes. Either loki-0 is down
+              or its rule loader (container loki-sc-rules, namespace observability) did not deliver
+              the rule files, and then no log alert can fire. Look at both containers of loki-0.
+          labels:
+            severity: warning

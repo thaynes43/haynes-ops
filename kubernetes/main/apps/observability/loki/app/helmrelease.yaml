@@ -161,9 +161,33 @@ spec:
       enabled: false
     test:
       enabled: false
+    # RULE LOADER (OP1624, 2026-12-30). The chart's default loader, k8s-sidecar 2.5.0, runs one watch
+    # for Secrets and one for ConfigMaps. One of them hung on 2026-10-29, the other on 2026-11-03
+    # when a control-plane node rebooted: their connections went silent, and until 2026-12-30 no new
+    # loki_rule ConfigMap reached the ruler. Now:
+    #   * image 2.15.0 or newer. Older ones ignore WATCH_CLIENT_TIMEOUT from the environment, and
+    #     this chart always sets it there, so the watches had no timeout at all (upstream #680).
+    #   * watchClientTimeout above watchServerTimeout (60). Otherwise the loader raises it itself
+    #     and logs a warning.
+    #   * a liveness probe, for any other stall. /healthz sees a dead watch only from 2.11.2 on
+    #     (upstream #621), so never go below that with the tag. Slow on purpose (20 x 30 s): while
+    #     this container is down, loki-0 is not ready and Loki has no endpoint, so an API server
+    #     outage of some minutes must not make it restart. The rule files are on an emptyDir and stay.
+    # Alerts for what gets past these: lokirule-loaders.yaml and prometheusrule.yaml.
+    # Every new tag restarts loki-0, so Renovate moves it once a month (.renovate/groups.json5).
+    # Drop the tag when the chart itself ships 2.15.0 or newer (grafana-community/loki does).
     sidecar:
       image:
         repository: ghcr.io/kiwigrid/k8s-sidecar
+        tag: 2.20.1
+      livenessProbe:
+        httpGet:
+          path: /healthz
+          port: 8080
+        initialDelaySeconds: 30
+        periodSeconds: 30
+        timeoutSeconds: 5
+        failureThreshold: 20
       resources:
         requests:
           cpu: 10m
@@ -175,3 +199,5 @@ spec:
         # Both the loki container and this sidecar mount the shared emptyDir at this path.
         folder: /rules/fake
         searchNamespace: ALL
+        watchServerTimeout: 60
+        watchClientTimeout: 75
