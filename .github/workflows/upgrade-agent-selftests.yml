@@ -23,7 +23,7 @@
 #
 # Advisory: "Upgrade Agent Selftests - Success" is NOT a required check. Branch
 # protection is the owner's; making it required is his call. Read-only token, no
-# secrets, nice -n 19 and one suite at a time.
+# secrets, nice -n 19 and one suite at a time in each job.
 name: Upgrade Agent Selftests
 
 on:
@@ -71,13 +71,13 @@ jobs:
   lane:
     name: Upgrade Agent Selftests - Night lane
     runs-on: ubuntu-latest
-    # A full pass takes 7.5 to over 10 minutes on this runner; the dry-run tick step is most of it.
-    timeout-minutes: 20
+    # 3 to 4 minutes on this runner. The longest suite, the dry-run tick, is the job `tick`.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Use the Node major of the upgrade-shepherd image (node:24-slim)
+      - name: Use the Node major of the upgrade-shepherd image (node:26-slim)
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.1'
@@ -96,8 +96,6 @@ jobs:
           jq -e . kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-release.json > /dev/null
       - name: Classifier, rules and check-map drift
         run: nice -n 19 node scripts/upgrade-agent/lane-classify-selftest.mjs
-      - name: Dry-run tick against stubs
-        run: nice -n 19 node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs
       - name: Order plan preview (OP602)
         run: nice -n 19 node scripts/upgrade-agent/lane-orders-selftest.mjs
       - name: Merge step and change lock against stubs (story 752)
@@ -117,6 +115,31 @@ jobs:
         run: nice -n 19 node scripts/upgrade-agent/lane-claim-selftest.mjs
       - name: The morning summary (story 554)
         run: nice -n 19 node scripts/upgrade-agent/lane-summary-selftest.mjs
+
+  # The dry-run tick against stubs, in parts that run at the same time (OP1638): in one run it
+  # took 11 to 15 minutes. The test holds the number of parts and refuses another total, and
+  # the total and the part come from this matrix, so a part left out here fails the others.
+  tick:
+    name: Upgrade Agent Selftests - Night lane tick, part ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Use the Node major of the upgrade-shepherd image (node:26-slim)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.1'
+      - name: Dry-run tick against stubs, one part
+        env:
+          INDEX: ${{ strategy.job-index }}
+          TOTAL: ${{ strategy.job-total }}
+        run: nice -n 19 node scripts/upgrade-agent/lane-night-dryrun-selftest.mjs --part "$((INDEX + 1))/$TOTAL"
 
   shell:
     name: Upgrade Agent Selftests - Shell
@@ -194,6 +217,7 @@ jobs:
     if: ${{ always() }}
     needs:
       - lane
+      - tick
       - shell
       - deliver
       - page
