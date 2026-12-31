@@ -953,7 +953,7 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   const fileOf = entry => JSON.stringify({ schema: R.RELEASE_SCHEMA, release: entry });
   // GitHub, as the lane reads it: the newest commit that changed the file, what it did, its pull request, and the revert
   const github = (text, over = {}) => { const calls = [], g = { list: [{ sha: DECIDED }], commit: { sha: DECIDED, commit: { message: 'chore: release #9001 (#9100)\n\n(#7)' }, files: [{ filename: 'x', sha: '1' }, { filename: PATH, sha: R.blobSha(text) }] },
-      pull: { number: 9100, state: 'closed', merged: true, merged_at: iso(NOW - 3600e3), merge_commit_sha: DECIDED, merged_by: { login: 'haynes-dev-bot[bot]' }, base: { ref: 'main' } }, revert: { number: 9002, state: 'closed' }, ...over };
+      pull: { number: 9100, state: 'closed', merged: true, merged_at: iso(NOW - 3600e3), merge_commit_sha: DECIDED, merged_by: { login: 'haynes-dev-bot[bot]' }, base: { ref: 'main' } }, revert: { number: 9002, state: 'closed', merged_at: null }, ...over };
     return { calls, run: (cmd, argv) => { const path = argv[1].replace(`repos/${REPO}/`, ''); calls.push(path);
       const a = path === `commits?sha=main&path=${encodeURIComponent(PATH)}&per_page=1` ? g.list : path === `commits/${DECIDED}` ? g.commit : path === 'pulls/9100' ? g.pull : path === 'pulls/9002' ? g.revert : undefined;
       if (cmd !== 'gh' || argv[0] !== 'api' || argv.length !== 2 || a === undefined || a === 'throw') throw new Error(`unexpected read ${argv.join(' ')}`); return a === null ? null : JSON.stringify(a); } }; };
@@ -968,10 +968,13 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
     ok(entry.class === klass && entry.item === id && entry.pr === PR && entry.merge_commit === MERGE && entry.attempt === 1 && entry.escalated_at === events.at(-1).at, `OP1604 ${klass}: the log's entry names the held merge`, JSON.stringify(entry));
     ok(/still needs verification or recovery/.test(gate(doc)) && rel.status === 'ready' && p.ok && p.events.length === 1 && stateOf(p.doc, id) === 'done' && gate(p.doc) === null, `OP1604 ${klass}: held before the event, free after it`, JSON.stringify([gate(doc), rel, p.why, p.notes?.unrecorded]));
     ok(!p.doc || R.releasable(H.replay(p.doc), p.doc).length === 0, `OP1604 ${klass}: and there is nothing left to release`);
-    // the app runs the old version: the memory. For a replaced merge a version of a later one is no sign of that
-    const on = version => { const r = decided(doc, { ...entry, runs: [{ name: NAME, version }] }); return r.event ? [r.event.class ?? null, blocked(wrote(doc, r).doc)].join() : r.why; };
-    const later = klass === 'replaced' ? ',false' : 'taken-back,true', was = klass === 'not-ready' ? ',true' : ',false';
-    ok(on('1.1.0') === was && on('1.0.0') === 'taken-back,true' && on('1.2.0') === later, `OP1604 ${klass}: the update's version stays remembered as bad when the app runs another one`, [on('1.1.0'), on('1.0.0'), on('1.2.0')].join(' / '));
+    // the app runs another version: the one from before, or an older one, is the update taken back, whatever
+    // the class; a later one says nothing about this one, and the file has to say that it replaced it
+    const on = (version, klass = entry.class) => { const r = decided(doc, { ...entry, class: klass, runs: [{ name: NAME, version }] }); return r.event ? [r.event.class ?? null, blocked(wrote(doc, r).doc)].join() : `${r.status}: ${r.why}`; };
+    const was = klass === 'not-ready' ? ',true' : ',false', all = v => [on(v), on(v, 'replaced')].join(' / ');
+    ok(on('1.1.0') === was && ['1.0.0', '0.9.0', 'v1.0.9'].every(v => all(v) === 'taken-back,true / taken-back,true'), `OP1604 ${klass}: the update's version stays remembered as bad when the app runs the one from before or an older one`, [on('1.1.0'), all('1.0.0'), all('0.9.0')].join(' | '));
+    const hint = `refused: runs names 1.2.0 for ${NAME}, not 1.1.0 or older: if a later merge replaced it, say "class": "replaced"`;
+    ok(on('1.2.0', 'replaced') === was && on('1.2.0') === (klass === 'replaced' ? was : hint), `OP1604 ${klass}: a later version counts only when the file says that it replaced the update, and then nothing is remembered`, all('1.2.0'));
   }
   const doc = docOf(WAYS.replaced), entry = entryFor(doc), without = (o, k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k));
   const free = wrote(doc, decided(doc, entry)).doc;
@@ -987,6 +990,11 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
     const p = H.planHistory({ doc: d, records: [], openPrs: [], verdict: null, at: t, repo: REPO, cfg, rules, backfilling: false, renovateAuthors: AUTHORS, verifyEvents, reverts: new Map([[9050, { targets: [PR], titles: new Map([[PR, TITLE]]) }]]),
       scan: scanOf([{ number: 9050, title: `Revert "${TITLE}"`, author: { login: 'app/haynes-dev-bot' }, mergedAt, mergedBy: { login: 'app/haynes-dev-bot' }, mergeCommit: { oid: sha('8') }, labels: [], files: [] }], iso(NOW - DAY), t) }); return p.ok ? stateOf(p.doc, id) : p.why; };
   ok(scanned(taken, iso(NOW - 7200e3)) === 'done' && scanned(taken, iso(NOW + 60e3)) === 'reverted_unverified' && scanned(doc, iso(NOW - 7200e3)) === 'escalated' && scanned(doc, iso(NOW - 7200e3), [decided(doc, entry).event]) === 'done', 'OP1604: the hand\'s revert that the decision looked at does not hold the lane again; one after it does', [scanned(taken, iso(NOW - 7200e3)), scanned(taken, iso(NOW + 60e3))].join());
+
+  // ... but one between the decision and the event is new: Flux had not applied it when the lane read the app
+  const free2 = wrote(doc, decided(doc, entry)), between = iso(NOW - 1800e3), ev = free2.events[0];
+  ok(ev.at === iso(NOW - 3600e3) && ev.recorded_at === iso(NOW) && RF.checkEvent(ev).length === 0, 'OP1604: the event has the time of the decision, and when it was written beside it', JSON.stringify(ev));
+  ok(scanned(free2.doc, between) === 'reverted_unverified' && scanned(doc, between, [decided(doc, entry).event]) === 'reverted_unverified' && scanned(free2.doc, iso(NOW - 3600e3)) === 'reverted_unverified' && scanned(taken, between) === 'done', 'OP1604: a revert merged after the decision is recorded, in the same run or a later one; not when the file already said that the update was taken back', [scanned(free2.doc, between), scanned(doc, between, [decided(doc, entry).event]), scanned(taken, between)].join());
 
   // ... and a release of one merge says nothing about a revert of another
   const beside = docOf(story([...START, ['verified', 'merged_unverified', 'done', { evidence: { checks: ['pods: pass'] } }]])), id2 = `renovate-pr:${'2'.repeat(24)}`;
@@ -1005,9 +1013,14 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
     ok(p.status === 'unreadable' && p.why && p.calls.length === 0 && !/hunter2222|10\.1\.2\.3/.test(p.why), `OP1604: a file with ${name} is refused as unreadable, before any read`, JSON.stringify(p));
   }
 
+  // ... and says so in a few words, on one line
+  const many = Object.fromEntries(Array.from({ length: 5000 }, (_, n) => [`x\n${n}\u202e`, 1])), long1 = `https://example.com/${'y'.repeat(270)}`;
+  for (const [name, p] of [['5,000 unknown fields', planned(doc, null, { text: fileOf({ ...entry, ...many }) })], ['a class of 290 characters', planned(doc, { ...entry, class: 'z'.repeat(290) })], ['50 other packages', planned(doc, { ...entry, runs: Array.from({ length: 50 }, (_, n) => ({ name: `${long1}${n}`, version: '1' })) })]])
+    ok(['unreadable', 'refused'].includes(p.status) && p.why.length > 200 && p.why.length <= 300 && !/[\p{Cc}\p{Cf}]/u.test(p.why) && p.calls.length === 0, `OP1604: ${name}: refused in at most 300 characters`, `${p.status} ${p.why.length}`);
+
   // ── only the merge that is held now ──
   for (const [name, o, re] of [['another item', { item: `renovate-pr:${'2'.repeat(24)}` }, /^the history does not hold its item$/], ['another PR', { pr: 9009 }, /^the file says pr 9009, the history has 9001$/], ['another commit', { merge_commit: sha('9') }, /^the file says merge commit 9{40}, the history has a{40}$/],
-    ['another attempt', { attempt: 2 }, /^the file says attempt 2, the history has 1$/], ['another class', { class: 'unknown' }, /^the file says class unknown, the history has replaced$/], ['another time', { escalated_at: iso(T1) }, /^the file says escalated at 2027-01-04T06:00:00\.000Z, the history has /],
+    ['another attempt', { attempt: 2 }, /^the file says attempt 2, the history has 1$/], ['another class', { class: 'unknown' }, /^the file says class unknown, the history has replaced$/], ['another class for a version from before', { class: 'unknown', runs: [{ name: NAME, version: '1.0.0' }] }, /^the file says class unknown, the history has replaced$/], ['another time', { escalated_at: iso(T1) }, /^the file says escalated at 2027-01-04T06:00:00\.000Z, the history has /],
     ['another package', { runs: [{ name: 'ghcr.io/example/other', version: '1.1.0' }] }, /^runs names ghcr\.io\/example\/other, the update is of ghcr\.io\/example\/app$/], ['one package too many', { runs: [...entry.runs, { name: 'ghcr.io/example/other', version: '1' }] }, /^runs names /]]) {
     const p = planned(doc, { ...entry, ...o });
     ok(says(p, 'refused', re) && p.calls.length === 0, `OP1604: ${name} is refused, before any read`, JSON.stringify(p));
@@ -1015,6 +1028,8 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   const two = docOf(WAYS.replaced); two.items[id].pk = [[NAME, '1.1.0', '1.0.0'], ['ghcr.io/example/side', '2.0.0', '1.9.0']];
   ok(says(planned(two, entry), 'refused', /^runs names ghcr\.io\/example\/app, the update is of ghcr\.io\/example\/app, ghcr\.io\/example\/side$/) && planned(two, { ...entry, runs: [{ name: 'ghcr.io/example/side', version: '1.9.0' }, entry.runs[0]] }).status === 'check', 'OP1604: every package of a group must be named');
   ok(decided(two, { ...entry, runs: [{ name: 'ghcr.io/example/side', version: '1.9.0' }, entry.runs[0]] }).event.class === 'taken-back', 'OP1604: one package back on its old version is an update taken back');
+  const group = (a, b, klass = 'replaced', from = WAYS['revert-write-denied']) => { const d = docOf(from); d.items[id].pk = two.items[id].pk; const r = decided(d, { ...entryFor(d), class: klass, runs: [{ name: NAME, version: a }, { name: 'ghcr.io/example/side', version: b }] }); return r.event ? r.event.class ?? 'free' : r.why; };
+  ok(group('1.2.0', '2.0.0') === 'free' && group('1.2.0', '1.9.0') === 'taken-back' && /^runs names 2\.1\.0 for ghcr\.io\/example\/side, not 2\.0\.0 or older: /.test(group('1.0.0', '2.1.0', 'revert-write-denied')), 'OP1604: each package of a group follows the same rule, and one that went back marks the whole update', [group('1.2.0', '2.0.0'), group('1.2.0', '1.9.0'), group('1.0.0', '2.1.0', 'revert-write-denied')].join(' | '));
   const same2 = docOf(WAYS.replaced); same2.items[id].pk = [[NAME, '1.1.0', '1.0.0'], [NAME, '1.1.0', '1.0.5']];
   ok(entryFor(same2).runs.length === 1 && decided(same2, entryFor(same2)).status === 'ready', 'OP1604: a package that the update moves from two old versions is named once', JSON.stringify(decided(same2, entryFor(same2))));
   ok(says(planned(free, entry), 'refused', /^its item is done now, not escalated$/), 'OP1604: an entry works once');
@@ -1048,6 +1063,10 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   ok(planned(doc, entry, pull({ merged_at: iso(NOW - 7 * DAY) })).status === 'check', 'OP1604: at exactly 7 days it still counts');
   const reverting = docOf(WAYS['revert-time-box']), rentry = entryFor(reverting);
   ok(planned(reverting, rentry).calls.at(-1) === 'pulls/9002' && says(planned(reverting, rentry, { over: { revert: { number: 9002, state: 'open' } } }), 'waits', /^still open: its revert, pull request 9002$/) && says(planned(reverting, rentry, { over: { revert: null } }), 'waits', /^unreadable: its revert, pull request 9002$/), 'OP1604: a revert that is still open, or cannot be read, holds the release');
+  // the lane's own revert, merged by somebody: before the decision the facts show it; after it, nobody looked at it
+  const merged = (at, o) => planned(reverting, { ...rentry, ...o }, { over: { revert: { number: 9002, state: 'closed', merged: true, merged_at: at } } }), back = { runs: [{ name: NAME, version: '1.0.0' }] };
+  ok(merged(iso(NOW - 7200e3)).status === 'check' && [between, iso(NOW - 3600e3), iso(NOW)].every(t => says(merged(t), 'refused', /^its revert, pull request 9002, was merged after the decision$/) && merged(t, back).status === 'check'), 'OP1604: its revert merged after the decision refuses the release, unless the file says that the app runs the old version', JSON.stringify([merged(iso(NOW - 7200e3)), merged(between), merged(between, back)]));
+  ok([undefined, '', 'soon', iso(NOW + 1000)].every(t => says(merged(t), 'waits', /^unreadable: its revert, pull request 9002$/)), 'OP1604: whether and when it was merged must be readable');
   const errs = H.replay(doc); errs.errors.push('x');
   ok([planned(doc, entry, { paused: 'x' }), planned(doc, entry, { snapshot: null }), planned(null, entry, { snapshot: H.replay(doc) }), planned(doc, entry, { snapshot: errs })].every((p, n) => says(p, 'waits', n ? /^unreadable: the history$/ : /^the lane is paused$/) && p.calls.length === 0), 'OP1604: a paused lane, or a history that cannot be read, waits and reads nothing');
 
@@ -1059,10 +1078,20 @@ const phase = (f, recs, o = {}) => H.historyPhase({ rules, run: f.run, env: {}, 
   const drilled = docOf(story([...START, ['verified', 'merged_unverified', 'done', { evidence: { checks: ['pods: pass'] } }], ['drill-requested', 'done', 'failed', { drill: true, attempt: 2 }], ['escalated', 'failed', 'escalated', { drill: true, attempt: 2, class: 'revert-write-denied' }]]));
   const dr = H.replay(drilled).errors.length ? null : decided(drilled, { ...entryFor(drilled), runs: [{ name: NAME, version: '1.0.0' }] }), drp = dr?.event && wrote(drilled, dr);
   ok(drp?.ok && dr.event.drill === true && !dr.event.class && stateOf(drp.doc, id) === 'done' && !blocked(drp.doc), 'OP1604: a drill that got stuck is released too, and its version is not remembered as bad', JSON.stringify([H.replay(drilled).errors, dr, drp?.notes?.unrecorded]));
-  // versions as the inventories write them
-  const inHex = (to, runs) => { const d = docOf(WAYS['cannot-tell-which-change']); d.items[id].to = to; return decided(d, { ...entryFor(d), runs: [{ name: NAME, version: runs }] }).event.class ?? 'kept'; };
-  ok(inHex('1.1.0', 'v1.1.0') === 'kept' && inHex('ab12cd3', `sha256:ab12cd3${'0'.repeat(57)}`) === 'kept' && inHex(`sha256:ab12cd3${'0'.repeat(57)}`, 'ab12cd3') === 'kept' && inHex('ab12cd3', 'ab12cd4') === 'taken-back' && inHex('1234567', '12345678') === 'taken-back' && inHex(null, '1.1.0') === 'taken-back',
-    'OP1604: v1.1.0 is 1.1.0 and a short digest is its long one; whatever is not surely the same counts as taken back');
+  ok(decided(drilled, { ...entryFor(drilled), runs: [{ name: NAME, version: '1.2.0' }] }).event && !decided(drilled, { ...entryFor(drilled), runs: [{ name: NAME, version: '1.2.0' }] }).event.class, 'OP1604: after a drill any version will do');
+  // versions as the inventories write them; type: what the history says about the update
+  const long = (h, n = '0') => `sha256:${h}${n.repeat(64 - h.length)}`, inHex = (to, runs, { type = 'digest', klass, from = '7654321' } = {}) => { const d = docOf(WAYS['cannot-tell-which-change']); Object.assign(d.items[id], { to, type, from }); const r = decided(d, { ...entryFor(d), runs: [{ name: NAME, version: runs }], ...(klass && { class: klass }) }); return r.event ? r.event.class ?? 'free' : `${r.status}: ${r.why}`; };
+  ok(inHex('1.1.0', 'v1.1.0', { type: 'minor' }) === 'free' && inHex('ab12cd3', long('ab12cd3')) === 'free' && inHex(long('ab12cd3'), 'ab12cd3') === 'free' && inHex('1234567', long('1234567')) === 'free' && inHex('ab12cd3', long('ab12cd3'), { type: 'digest+minor' }) === 'free', 'OP1604: v1.1.0 is 1.1.0 and a short digest is its long one, also one of digits only');
+  const other = [['ab12cd3', 'ab12cd4'], ['1234567', long('1234568')], [null, '1.1.0', { type: 'minor' }], ['1.1.0', long('ab12cd3'), { type: 'minor' }], ['ab12cd3', long('ab12cd4'), { type: 'digest+minor' }], ['1234567', '12345678', { type: 'minor' }], ['1234567', '1234566'], ['99ab12c', '1.1.0', { type: 'minor' }], ['ab12cd3', 'ab12cd4', { from: null }]];
+  ok(other.every(([to, v, o]) => /^refused: .*, say "class": "replaced"$/.test(inHex(to, v, o)) && inHex(to, v, { ...o, klass: 'replaced' }) === 'free'), 'OP1604: a digest has no order: another one counts only when the file says that it replaced the update', JSON.stringify(other.map(([to, v, o]) => [inHex(to, v, o), inHex(to, v, { ...o, klass: 'replaced' })])));
+  ok(['7654321', long('7654321')].every(v => inHex('ab12cd3', v) === 'taken-back' && inHex('ab12cd3', v, { klass: 'replaced' }) === 'taken-back') && inHex(null, '1.0.0', { type: 'minor', from: '1.0.0', klass: 'replaced' }) === 'taken-back' && inHex('1.1.0', '1.2.0', { type: 'minor', from: '1.2.0', klass: 'replaced' }) === 'taken-back' && inHex('ab12cd3', '1.1.0', { type: 'minor', from: '1.1.0' }) === 'taken-back', 'OP1604: the version from before is always the update taken back, also when it cannot be compared or is the higher one');
+  ok(['1.2.0-ls5', '1.2.0-ls7', '1.2'].every(v => inHex('1.2.0-ls6', v, { type: 'minor', klass: 'replaced' }) === 'taken-back') && inHex('1.2.0-ls6', '1.2.1-ls1', { type: 'minor', klass: 'replaced' }) === 'free', 'OP1604: a version that differs only behind its numbers is not newer');
+  const tag = (o = {}) => inHex('ab12cd3', '1.1.0', o);
+  ok([tag(), tag({ klass: 'replaced' }), tag({ from: '1.1.0' }), tag({ type: 'digest+minor', klass: 'replaced' }), inHex('1234567', '2026.12', { klass: 'replaced' })].every(x => /^refused: runs names (1\.1\.0|2026\.12) for ghcr\.io\/example\/app, an update of a digest: name the digest that runs$/.test(x)), 'OP1604: for an update of a digest a tag does not say what runs', tag());
+  const typed = (type, d = docOf(WAYS.replaced)) => { d.items[id].type = type; d.items[id].to = 'ab12cd3'; return planned(d, { ...entryFor(d), runs: [{ name: NAME, version: 'ab12cd3' }] }); };
+  const drillOf = type => { const d = structuredClone(drilled); Object.assign(d.items[id], { type, to: 'ab12cd3' }); return planned(d, { ...entryFor(d), runs: [{ name: NAME, version: '1.1.0' }] }); };
+  ok(drillOf('digest').status === 'check' && drillOf('digest').digest === false && drillOf('digest').back === false, 'OP1604: none of that is asked after a drill', JSON.stringify(drillOf('digest')));
+  ok(typed('digest').digest === true && typed('minor').digest === false && typed('digest').merged === iso(T1 + 120e3) && planned(thin, tentry).merged === iso(T1 + 120e3), 'OP1604: the facts are told that it is a digest, and when the held merge was made', JSON.stringify([typed('digest'), planned(thin, tentry)]));
 
   // ── after the write ──
   const rel = decided(reverting, rentry), after = (s, d = reverting) => R.settleRelease(rel, { summary: s, ctx: { doc: d } }), written = wrote(reverting, rel).doc;

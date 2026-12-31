@@ -12,7 +12,7 @@ import * as L from './lane-classify.mjs';
 import * as M from './night-merge.mjs';
 import * as H from './upgrade-history.mjs';
 import * as V from './night-verify.mjs';
-import { attemptCount } from './record-format.mjs';
+import { attemptCount, versionKind } from './record-format.mjs';
 
 export const RELEASE_SCHEMA = 'haynes.upgrade-release/v1';
 export const RELEASE_PATH = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-release.json';
@@ -28,11 +28,13 @@ const plain = o => o !== null && typeof o === 'object' && !Array.isArray(o);
 const count = n => Number.isSafeInteger(n) && n > 0;
 const line = (s, max) => typeof s === 'string' && s === s.trim() && s.length > 0 && s.length <= max && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
 const word = s => line(s, 300) && !/\s/.test(s);
+// a why can quote the file
+const cut = s => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?').slice(0, 300);
 
 // ── the file ──
 // The first six name one held merge; runs is what the app runs now. app_check, the only optional
 // one: "none" says that the app has no check of its own, so only the session checked it.
-const IDENTITY = ['pr', 'merge_commit', 'attempt', 'class', 'escalated_at'];
+const IDENTITY = ['pr', 'merge_commit', 'attempt', 'escalated_at'];
 const FIELDS = {
   item: v => word(v) && /^renovate-pr:[0-9a-f]{24}$/.test(v), pr: count, merge_commit: v => word(v) && SHA.test(v), attempt: count,
   class: v => word(v) && /^[a-z0-9-]+$/.test(v), escalated_at: v => word(v) && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v,
@@ -41,7 +43,7 @@ const FIELDS = {
   reason: v => line(v, 160), evidence: v => word(v) && /^https:\/\/[^/]/.test(v), app_check: v => v === 'none',
 };
 export function parseRelease(text) {
-  const bad = why => ({ ok: false, why }), file = parse(text);
+  const bad = why => ({ ok: false, why: cut(why) }), file = parse(text);
   if (!plain(file) || Object.keys(file).sort().join() !== 'release,schema' || file.schema !== RELEASE_SCHEMA) return bad(`it is not { "schema": "${RELEASE_SCHEMA}", "release": ... }`);
   const e = file.release;
   if (e === null) return { ok: true, entry: null };
@@ -69,6 +71,25 @@ function mismatch(entry, history, doc) {
   if (k) return `the file says ${k.replace('_', ' ')} ${entry[k]}, the history has ${has[k]}`;
   const names = l => namesOf(l).map(V.normRepo).sort().join(', '), wanted = names(V.packagesOf(doc.items[entry.item] || {}));
   return names(entry.runs) === wanted ? null : `runs names ${names(entry.runs)}, the update is of ${wanted || 'no known package'}`;
+}
+
+// The app runs another version than the update's. Not newer: the update was taken back, and stays
+// remembered as bad (upgrade-history.mjs track). Newer, or a digest (no order): a later merge replaced
+// it, and the file has to say so. A drill's version was good.
+const bare = v => L.bareVersion(String(v ?? '').replace(/^sha256:/, '')), hex = v => /^[0-9a-f]{7,64}$/.test(bare(v));
+const same = (a, b, digest) => bare(a) === bare(b) || (digest && hex(b) && (bare(a).startsWith(bare(b)) || bare(b).startsWith(bare(a))));
+function versionsOf(entry, desc, drill) {
+  const kind = V.versionKindOf(desc.type), r = { digest: !drill && kind === 'digest', other: false, back: false, why: null };
+  for (const p of drill ? [] : V.packagesOf(desc)) {
+    const v = entry.runs.find(x => V.normRepo(x.name) === V.normRepo(p.name)).version, digest = r.digest || (kind === 'either' && versionKind(p.to) === 'digest');
+    // under a tag the image fact takes any digest
+    if (digest && !hex(v)) r.why ??= `runs names ${v} for ${p.name}, an update of a digest: name the digest that runs`;
+    if (same(v, p.to, digest)) continue;
+    r.other = true;
+    if (same(v, p.from, digest) || (!digest && [v, p.to].every(x => versionKind(x) === 'semver') && L.compareVersions(v, p.to) <= 0)) r.back = true;
+    else if (entry.class !== 'replaced') r.why ??= `runs names ${v} for ${p.name}, not ${p.to} or older: if a later merge replaced it, say "class": "replaced"`;
+  }
+  return r;
 }
 
 export const blobSha = text => { const b = Buffer.from(text, 'utf8'); return createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex'); };
@@ -100,19 +121,24 @@ export function planRelease({ text, history, doc, repo, run, now, rules, paused 
   const { ok, why: bad, entry } = parseRelease(text);
   if (!ok) return { status: 'unreadable', why: bad };
   if (!entry) return { status: 'none' };
-  const out = o => ({ item: entry.item, pr: entry.pr, ...o });
+  const out = o => ({ item: entry.item, pr: entry.pr, ...o, ...(o.why && { why: cut(o.why) }) });
   if (paused) return out({ status: 'waits', why: 'the lane is paused' });
   if (!history || !doc || history.errors.length) return out({ status: 'waits', why: 'unreadable: the history' });
-  const why = mismatch(entry, history, doc);
-  if (why) return out({ status: 'refused', why });
+  const refused = why => out({ status: 'refused', why }), why = mismatch(entry, history, doc);
+  if (why) return refused(why);
+  const { item } = history.items.get(entry.item), drill = item.attempts.at(-1)?.drill === true, klass = identityOf(entry.item, item, doc).class;
+  const { digest, other, back, why: odd } = versionsOf(entry, doc.items[entry.item], drill);
+  if (odd) return refused(odd);
+  if (entry.class !== klass && !(other && entry.class === 'replaced')) return refused(`the file says class ${entry.class}, the history has ${klass}`);
   const decision = readDecision(text, { repo, run, now, rules });
   if (decision.status !== 'check') return out(decision);
-  const { item } = history.items.get(entry.item), revert = item.rollback.revert_pr;
+  const revert = item.rollback.revert_pr;
   if (revert) {
-    const state = M.readPull(repo, revert, run)?.state;
-    if (state !== 'closed') return out({ status: 'waits', until: decision.until, why: `${state === 'open' ? 'still open' : 'unreadable'}: its revert, pull request ${revert}` });
+    const p = M.readPull(repo, revert, run), at = p?.merged_at;
+    if (p?.state !== 'closed' || !(at === null || Date.parse(at) <= now)) return out({ status: 'waits', until: decision.until, why: `${p?.state === 'open' ? 'still open' : 'unreadable'}: its revert, pull request ${revert}` });
+    if (at && !back && Date.parse(at) >= Date.parse(decision.at)) return refused(`its revert, pull request ${revert}, was merged after the decision`);
   }
-  return out({ status: 'check', until: decision.until, entry, decision, attempt: attemptCount(item), drill: item.attempts.at(-1)?.drill === true, packages: V.packagesOf(doc.items[entry.item]) });
+  return out({ status: 'check', until: decision.until, entry, decision, attempt: attemptCount(item), drill, back, digest, merged: item.rollback.at });
 }
 
 // ── the facts of the app now ──
@@ -122,7 +148,7 @@ export const blocks = (f, entry) => f.result !== 'pass' && !(f.result === 'not-a
 
 // ctx: what the verifier hands its own judge(), which excuses what was broken before the merge. Here
 // every failure counts as new (since 1970), and one that needs a second read to be charged waits.
-export async function releaseFacts({ entry, decision }, ctx) {
+export async function releaseFacts({ entry, decision, merged, digest }, ctx) {
   const facts = [], say = (fact, result, detail) => { facts.push({ fact, result, detail }); };
   const files = ctx.filesOf(entry.merge_commit);
   let idle = false;
@@ -131,13 +157,16 @@ export async function releaseFacts({ entry, decision }, ctx) {
     const sc = M.settleScope({ cluster_effect: 'immediate', targets: L.clusterEffect(files, ctx.rules).targets }, ctx.ks, ctx.hr);
     const wide = L.clusterWide([...files, ...L.componentReach(files, ctx.rules).via.map(v => v.path)], ctx.rules);
     const w = V.workloadsOf(sc, ctx.ks, ctx.hr, ctx.controllers()), always = iso(0);
-    const runs = { packages: entry.runs.map(r => ({ name: r.name, from: null, to: r.version })), type: null }, u = V.updatedOf(runs.packages, w.workloads, w.helmreleases, ctx), ro = V.factRollout(w.workloads, ctx);
+    const runs = { packages: entry.runs.map(r => ({ name: r.name, from: null, to: r.version })), type: digest ? 'digest' : null }, u = V.updatedOf(runs.packages, w.workloads, w.helmreleases, ctx), ro = V.factRollout(w.workloads, ctx);
     idle = ro.noPodRan === true;
     facts.push(V.factApplied(decision.sha, sc, ctx), V.factHelmReleases(w.helmreleases, ctx.hr, ctx), ro.fact, V.factPods(always, w.workloads, u, ctx), V.factAlerts(always, sc, wide, ctx), V.factImage(runs, u, ro.per, ctx));
     if (w.unread.length) say('workloads', 'unreadable', w.unread.join('; '));
     // the verifier passes an image by its containers alone
     const off = u.crons.find(c => V.versionMatches(c, c.pkg.to) !== true);
     if (off) say('image', 'waiting', `CronJob ${off.w.ns}/${off.w.name} names ${off.image}, not ${off.pkg.to}`);
+    // since the held merge, not 1970: after a revert, a Job from before the merge would count as proof
+    const jobs = V.factExercised(u, merged, 'either', ctx);
+    if (jobs) say('exercised', jobs.result, `a CronJob counts by its newest Job since the held merge: ${jobs.detail}`);
     // one read has no soak behind it: the pods must have been Ready for that long already
     const ready = w.workloads.filter(x => x.kind !== 'CronJob').flatMap(x => V.podsOf(x, ctx.pods(x.ns)?.pods?.items || []))
       .flatMap(p => (p.status?.conditions || []).filter(c => c.type === 'Ready' && c.status === 'True').map(c => Date.parse(c.lastTransitionTime)));
@@ -155,20 +184,14 @@ export async function releaseFacts({ entry, decision }, ctx) {
 }
 
 // ── the event ──
-const bare = v => L.bareVersion(String(v ?? '').replace(/^sha256:/, '')), hex = v => /^[0-9a-f]{7,64}$/.test(v) && /[a-f]/.test(v);
-const same = (a, b) => { const [x, y] = [bare(a), bare(b)]; return x === y || (hex(x) && hex(y) && (x.startsWith(y) || y.startsWith(x))); };
-// Class taken-back: the app runs another version, so the update's stays remembered as bad
-// (upgrade-history.mjs track). Not when a later merge replaced it, unless the app is back on the
-// version from before, and not after a drill: that version was good.
+// at: the decision's merge, so that a revert after it is a new one (upgrade-history.mjs planHistory)
 export function decideRelease(plan, facts, { repo, at, mode, write, unread = null }) {
-  const { entry, decision, attempt, drill, packages, ...rel } = plan, waits = why => ({ ...rel, status: 'waits', why });
+  const { entry, decision, attempt, drill, back, digest, merged, ...rel } = plan, waits = why => ({ ...rel, status: 'waits', why });
   if (!facts) return waits(`unreadable: the facts of the app (${unread ?? 'the verifier did not finish'})`);
   if (!facts.ok) return waits(facts.why);
   if (!WRITES_IN.includes(mode)) return waits(`every fact passed; a ${mode} run does not write a release`);
   if (!write) return waits('every fact passed; a local run writes nothing');
-  const run = p => entry.runs.find(r => V.normRepo(r.name) === V.normRepo(p.name))?.version;
-  const back = !drill && packages.some(p => !same(run(p), p.to) && (entry.class !== 'replaced' || same(run(p), p.from)));
-  const event = H.makeEvent({ item_id: entry.item, type: 'resolved', from: 'escalated', to: 'done', at, actor: decision.by, recorded_by: 'lane', attempt, ...(drill ? { drill: true } : {}), ...(back ? { class: 'taken-back' } : {}),
+  const event = H.makeEvent({ item_id: entry.item, type: 'resolved', from: 'escalated', to: 'done', at: decision.at, recorded_at: at, actor: decision.by, recorded_by: 'lane', attempt, ...(drill ? { drill: true } : {}), ...(back ? { class: 'taken-back' } : {}),
     reason: [`released through #${decision.pr}: ${entry.reason}`, ...facts.notes].join('; '), carrier: { repo, pr: entry.pr },
     evidence: { url: entry.evidence, merge_commit: entry.merge_commit, checks: [`runs: ${entry.runs.map(r => `${r.name} ${r.version}`).join(', ')}`, ...facts.checks] } });
   return { ...rel, status: 'ready', event, by: decision.by.kind, through: decision.pr, notes: [...facts.notes, ...(back ? ['its version stays remembered as bad'] : [])] };

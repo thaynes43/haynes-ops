@@ -1865,7 +1865,7 @@ process.exit(0);
       }
       const conflict = await release(doc, NIGHT + 15, { entry, mut: w => { w.historyConflict = true; } }), again = await release(conflict.doc, NIGHT + 30, { entry });
       ok(said(conflict, /NOT YET: not written: conflict; nothing written; read again next run, until /) && again.state === 'done', 'OP1604: a write conflict writes nothing, and the next run writes it', seen(conflict));
-      const week = await release(doc, NIGHT + 15, { entry, age: 7 * 1440 });
+      const week = await release(doc, NIGHT + 15 + 7 * 1440, { entry, age: 7 * 1440 });
       ok(week.state === 'done', 'OP1604: at exactly 7 days it still counts', seen(week));
       // paused, with another merge of the lane still to be judged (without one a paused run reads nothing at all)
       const more = structuredClone(doc), OTHER_ID = 'renovate-pr:' + 'fe'.repeat(12), step = (type, from, to, n, o) => more.events.push(History.makeEvent({ item_id: OTHER_ID, type, from, to, at: new Date(T(NOW) + (LIMIT + n) * 60e3).toISOString(), actor: { kind: 'lane' }, recorded_by: 'lane', reason: 'made up', carrier: { repo: M.REPO, pr: 4003, head: PILOT_HEAD }, lane: 'A-night', ...o }));

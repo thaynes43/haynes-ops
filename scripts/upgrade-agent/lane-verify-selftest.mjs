@@ -2005,8 +2005,8 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const good = (edit = () => {}, more) => { const w = later(world(), { sha: DECIDED, at: iso(D0), subject: 'chore: release', pr: 9100, files: [R.RELEASE_PATH] }, ...(more ? [more] : []));
     for (const p of podsIn(w, 'media', 'seerr-')) for (const c of p.status.conditions) c.lastTransitionTime = iso(T1 - 1200e3);
     edit(w); return w; };
-  const ask = async (w, o = {}, t = {}) => { const { decision, ...entry } = { merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }], ...o };
-    return (await tick(w, { prs: [PR], onlyPrs: [], ...t, deps: { release: ctx => R.releaseFacts({ entry, decision: decision ?? { sha: DECIDED, at: iso(D0) } }, ctx) } })).release; };
+  const ask = async (w, o = {}, t = {}) => { const { decision, merged, digest, ...entry } = { merged: src.mergedAt, merge_commit: MERGE, runs: [{ name: NAME, version: 'v3.5.2' }], ...o };
+    return (await tick(w, { prs: [PR], onlyPrs: [], ...t, deps: { release: ctx => R.releaseFacts({ entry, merged, digest, decision: decision ?? { sha: DECIDED, at: iso(D0) } }, ctx) } })).release; };
   const runs = version => w => { const p = seerr(w); p.spec.containers[0].image = `${NAME}:${version}`; for (const c of p.status.containerStatuses) c.image = `${NAME}:${version}`; };
   const all = ['applied', 'helmreleases', 'rollout', 'pods', 'alerts', 'image', 'stable', 'app-check'];
 
@@ -2064,11 +2064,37 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const hole = await ask(many((key, name, t) => (t > T1 - 1500e3 && t < T1 - 900e3 ? null : '1')));
   ok(!hole.ok && /^outside: unreadable \(no Gatus sample between /.test(hole.why), 'OP1604: nor while that cannot be read', JSON.stringify(hole.why));
 
-  // a CronJob of the same image that still names another version
-  const tool = version => good(w => { w.pods.media.cronjobs = { items: [{ metadata: { name: 'seerr-tool', namespace: 'media' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } } } }, status: {} }] };
-    hrOf(w, 'media/seerr').status.inventory.entries.push({ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }); });
-  const cron = await ask(tool('v3.4.0')), cronOk = await ask(tool('v3.5.2'));
-  ok(!cron.ok && /^image: waiting \(CronJob media\/seerr-tool names .*v3\.4\.0, not v3\.5\.2\)$/.test(cron.why) && cronOk.ok, 'OP1604: nor while a CronJob of it names another version', JSON.stringify([cron.why, cronOk.why]));
+  // a CronJob of the same image: it names the version, and the newest Job of that version since the held
+  // merge (03:11:56Z) succeeded. None yet, one that failed, a suspended one: nobody knows if it works
+  const ran = (made, cond, version = 'v3.5.2') => ({ metadata: { name: `seerr-tool-${made.slice(8, 13)}`, namespace: 'media', creationTimestamp: made, ownerReferences: [{ kind: 'CronJob', name: 'seerr-tool' }] }, spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } },
+    status: { ...(cond === 'Complete' && { completionTime: iso(Date.parse(made) + 14e3) }), conditions: cond ? [{ type: cond, status: 'True', ...(cond === 'Failed' && { reason: 'BackoffLimitExceeded' }) }] : [] } });
+  const tool = (version, jobs = [], edit = () => {}) => good(w => { w.pods.media.cronjobs = { items: [{ metadata: { name: 'seerr-tool', namespace: 'media' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: `${NAME}:${version}` }] } } } } }, status: { lastSuccessfulTime: jobs.map(x => x.status.completionTime).filter(Boolean).sort().at(-1) } }] };
+    w.pods.media.jobs = { items: jobs }; hrOf(w, 'media/seerr').status.inventory.entries.push({ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }); edit(w); });
+  const OLD = '2026-11-13T03:00:00Z', A = '2026-11-13T05:00:00Z', B = '2026-11-13T06:00:00Z', C = '2026-11-13T07:00:00Z', done = ran(A, 'Complete');
+  const cron = await ask(tool('v3.4.0', [done])), cronOk = await ask(tool('v3.5.2', [done]));
+  ok(!cron.ok && /^image: waiting \(CronJob media\/seerr-tool names .*v3\.4\.0, not v3\.5\.2\)$/.test(cron.why) && cronOk.ok && cronOk.checks.some(c => /^exercised: pass \(a CronJob counts by its newest Job since the held merge: CronJob media\/seerr-tool: Job seerr-tool-13T05 /.test(c)), 'OP1604: nor while a CronJob of it names another version', JSON.stringify([cron.why, cronOk.why]));
+  // the same for an app that is a CronJob and nothing else; app_check "none" excuses none of it
+  const alone = w => { hrOf(w, 'media/seerr').status.inventory.entries = [{ id: 'media_seerr-tool_batch_CronJob', v: 'v1' }]; const k = ksOf(w, 'media/seerr'); k.status.inventory.entries = k.status.inventory.entries.filter(e => !/gatus-ep/.test(e.id)); };
+  const NEVER = 'no Job from the new template since the merge';
+  for (const [name, jobs, re, edit = () => {}] of [['has not run since the merge', [], new RegExp(`waiting \\(.*${NEVER}`)], ['ran only before the merge', [ran(OLD, 'Complete')], new RegExp(`waiting \\(.*${NEVER}`)], ['ran since the merge with another version only', [ran(A, 'Complete', 'v3.5.1')], new RegExp(`waiting \\(.*${NEVER}`)], ['is running for the first time', [ran(A)], /waiting \(.*seerr-tool-13T05 from the new template is running/],
+    ['failed three times', [ran(A, 'Failed'), ran(B, 'Failed'), ran(C, 'Failed')], /unreadable \(.*seerr-tool-13T07 from the new template failed/], ['failed, and worked until the merge', [ran(OLD, 'Complete', 'v3.5.1'), ran(A, 'Failed')], /fail \(.*seerr-tool-13T05 from the new template failed/], ['failed the last time', [done, ran(B, 'Failed')], /unreadable \(.*seerr-tool-13T06 from the new template failed/],
+    ['is suspended, also after a success', [done], /unreadable \(.*is suspended/, w => { w.pods.media.cronjobs.items[0].spec.suspend = true; }], ['has Jobs that cannot be read', [done], /unreadable \(.*Jobs in media/, w => { w.fail = { jobs: true }; }]]) {
+    const beside = await ask(tool('v3.5.2', jobs, edit)), only = await ask(tool('v3.5.2', jobs, w => { alone(w); edit(w); }), { app_check: 'none' });
+    ok([beside, only].every(r => r?.ok === false && r.why.startsWith('exercised: ') && re.test(r.why)), `OP1604: no release while its CronJob ${name}, beside a healthy Deployment or alone`, JSON.stringify([beside, only]));
+  }
+  const again = [ran(A, 'Failed'), ran(B, 'Complete')], [healed, lone] = [await ask(tool('v3.5.2', again)), await ask(tool('v3.5.2', again, alone), { app_check: 'none' })];
+  ok(healed.ok && lone.ok && lone.notes[0] === NONE, 'OP1604: a later Job that succeeded is enough', JSON.stringify([healed.why, lone]));
+  // taken back: a Job of the old version from before the held merge proves nothing about now
+  const OLDV = { runs: [{ name: NAME, version: 'v3.5.1' }] }, returned = jobs => ask(tool('v3.5.1', [ran(OLD, 'Complete', 'v3.5.1'), ran(A, 'Failed'), ...jobs], runs('v3.5.1')), OLDV);
+  const [stale, works, broken] = [await returned([]), await returned([ran(B, 'Complete', 'v3.5.1')]), await returned([ran(B, 'Failed', 'v3.5.1')])];
+  ok(!stale.ok && new RegExp(`^exercised: waiting \\(.*${NEVER}`).test(stale.why) && works.ok && !broken.ok && /^exercised: unreadable \(.*13T06 from the new template failed/.test(broken.why), 'OP1604: after a revert the old version must have run again since the held merge, and a failure of it holds the release', JSON.stringify([stale.why, works.why, broken.why]));
+  ok(/^exercised: waiting /.test((await ask(tool('v3.5.2', [done]), { merged: undefined })).why), 'OP1604: without the time of the held merge no Job counts');
+
+  // a digest: the tag beside it says nothing, for the pods and for the CronJob and its Jobs
+  const [D1, D2] = ['7'.repeat(64), '8'.repeat(64)], AT = d => `v3.5.2@sha256:${d}`, pinned = (jobs = [ran(A, 'Complete', AT(D1))], named = D1) => tool(AT(named), jobs, w => { runs(AT(D1))(w); for (const c of seerr(w).status.containerStatuses) c.imageID = `${NAME}@sha256:${D1}`; });
+  const digest = (version, w = pinned()) => ask(w, { digest: true, runs: [{ name: NAME, version }] });
+  const [byDigest, byTag, wrong, cronOff, jobOff] = [await digest(D1.slice(0, 7)), await digest('v3.5.2'), await digest(D2), await digest(D1, pinned(undefined, D2)), await digest(D1, pinned([ran(A, 'Complete', AT(D2))]))];
+  ok(byDigest.ok && [byTag, wrong, cronOff].every(r => !r.ok && /^image: /.test(r.why)) && /^image: unreadable /.test(byTag.why) && !jobOff.ok && /^exercised: waiting /.test(jobOff.why), 'OP1604: for an update of a digest only the digest counts', JSON.stringify([byDigest, byTag, wrong, cronOff, jobOff].map(r => r.why)));
 
   // the verdicts of the same tick are the same with and without the question
   const strip = r => JSON.stringify([r.memory, r.table, r.events, r.summary.evaluated, r.summary.deferred]), plain = await tick(good(), { prs: PRS }), asked = await tick(good(), { prs: PRS, deps: { release: async () => ({ ok: true, x: 1 }) } });

@@ -138,17 +138,22 @@ the wiring in `run-night.mjs`.
 | --- | --- | --- |
 | Written in dry run and in live | **Dry run only.** A live run checks the file and says that it writes nothing. No rule or variable changes that. | The story's note 16028: no way to change a live lane before Tom says yes. |
 | `not-applicable` is enough for the app check | An app without its own check waits, unless the file says `"app_check": "none"`. Then the log line and the event say that the lane did not check that the app answers. | "Not checked" is not a pass (OP1601), and a silent release would hide it. A plain refusal would hold the lane for good. The reviewer sees the field in the diff. |
-| The seven facts | Two more: the pods are Ready for 600 seconds, and no three other apps fail together (OP1605). A CronJob may not name another version. | A verdict needs two reads 10 minutes apart. This is one read. |
+| The seven facts | Two more: the pods are Ready for 600 seconds, and no three other apps fail together (OP1605). | A verdict needs two reads 10 minutes apart. This is one read. |
+| Nothing said about CronJobs | Each CronJob of the image names the version in `runs`, and its newest finished Job of that version, made after the held merge, succeeded. Failed, suspended, unreadable and not yet run all hold the release. `"app_check": "none"` does not excuse it. | From the review: a healthy Deployment hid a CronJob that failed three times. The rarest active CronJob runs weekly, so a run comes inside the 7 days. Counting from the held merge keeps an old success of the old version from passing after a revert. |
 | The facts as the verifier reads them | Nothing counts as "broken before the merge", and a failure seen once does not pass. | The verifier asks who is to blame. A release asks if the app is well. |
 | Mounted copy differs from main: refused | It waits. | Flux needs some minutes to bring the file, so the next run can be right. |
-| `planHistory` unchanged | One condition: a revert by hand that merged before the event is not recorded after it. | Otherwise the freed item would become `reverted_unverified` in the same run or the next, and hold the lane again. |
-| `taken-back` for every class but `replaced` | Also for `replaced`, when the app runs the version from before the update. Never for a drill. | That is an update taken back too. A drill's version was good. |
+| `planHistory` unchanged | One condition: a revert by hand that merged before the decision is not recorded after the event. | Otherwise the freed item would become `reverted_unverified` in the same run or the next, and hold the lane again. |
+| The event has the time of the run | `at` is when the decision was merged, `recorded_at` is the time of the run. A revert merged between the two is recorded, except for `taken-back`. The lane's own revert pull request, merged after the decision, refuses the file, with the same exception. | From the review: Flux may not have applied that revert when the lane read the app. Its version would have been forgotten. |
+| `taken-back` for every class but `replaced` | One rule for every class. Not newer than the update: `taken-back`. Newer: the file must say `replaced`, and nothing is remembered. Digests have no order: the old one is `taken-back`, any other needs `replaced`. Never for a drill. | Who replaced a version by a later one did not judge it. The reviewer sees the word in the diff. |
+| `class` is the history's class | The file may also say `replaced`, but only when the app runs another version than the update's. | Otherwise nobody could follow the rule above for a merge that escalated for another reason. |
+| `runs` takes any version | For an update of a digest it takes only a digest. | The image fact accepts every digest under a tag. |
 | Nothing said about a pause | A paused lane reads and writes nothing of this. | A pause stops all other writes too. |
 | `class` always known | It is `unknown` once rotation has dropped the event that escalated the merge. The logged entry says so. | The item itself does not keep the class. |
 
 **Left as it is.** A merge that works only through a later pin of one of our own images cannot be released, and neither can an app that was
-removed from git. Both stay held, which is the safe side. Only the revert pull request that the lane recorded is checked, not one that
-somebody opened by hand.
+removed from git. Both stay held, which is the safe side. An open revert pull request holds the release only when the lane recorded it, not
+when somebody opened it by hand. After a chart update no Jobs of its CronJobs are read, as in the lane's verdicts. In a group update one
+package that went back marks the whole update as taken back, and no event of the history can clear that mark.
 
-**Size.** The scripts' ConfigMap grows by 19,838 bytes, to 965,420 of the 1,048,576 it can hold. That includes four small repairs of
+**Size.** The scripts' ConfigMap grows by 21,826 bytes, to 967,408 of the 1,048,576 it can hold. That includes four small repairs of
 [OP1631](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1631), which are their own commit.

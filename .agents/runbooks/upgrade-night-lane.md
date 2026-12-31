@@ -2273,7 +2273,8 @@ and stays held. That changes only when Tom has said yes to it together with regu
 
 The five steps, for a session:
 
-1. **Copy the entry.** Each run logs it for a held merge. Fill in the last three fields only:
+1. **Copy the entry.** Each run logs it for a held merge. Fill in the last three fields. Change
+   `class` only as the table says:
 
    ```bash
    kubectl -n upgrade-agent logs job/<latest upgrade-shepherd-upgrade-night job> | grep ' release: '
@@ -2281,14 +2282,16 @@ The five steps, for a session:
 
    | Field | What to write |
    |---|---|
-   | `runs` | Each package of the update, with the version that the app runs **now**. This can be the update's version, the old one or a later one. |
+   | `runs` | Each package of the update, with the version that the app runs **now**. This can be the update's version, the old one or a later one. For an update of a digest, write the digest that runs (7 characters or more), not the tag. |
+   | `class` | Leave it, unless the app runs a **newer** version than the update's, or another digest that is not the old one. Then write `"replaced"`: a later merge replaced this one. Without it the lane refuses the file. |
    | `reason` | One line, at most 160 characters. |
    | `evidence` | The https link of the note from step 3. |
    | `app_check` | Only when the app has no check of its own (see below): `"none"`. |
 
 2. **Check the app.** Find out why the merge escalated, which version main names now and which one
    runs. Look at what the lane cannot see: its data, its logs, one real use. Close a revert pull
-   request that is still open.
+   request that is still open. For a CronJob, look at its last Job: if it failed, or none ran since
+   the merge, the release waits for the next run that succeeds.
 3. **Write it down** in a note on the tracker item.
 4. **Open a pull request** that changes only `night-release.json` (`"release": { ... }`). A second agent
    reviews it, and the pull request names that review. `Upgrade Agent Selftests` must be green. Then
@@ -2309,9 +2312,15 @@ What the lane checks before it writes:
 
 - The first six fields are the held merge in the history, and `runs` names exactly its packages.
 - The mounted file is the newest one on main. The pull request that set it was merged by a session or a
-  person, at most 7 days ago. The recorded revert pull request is closed.
+  person, at most 7 days ago. The recorded revert pull request is closed. If somebody merged it, then
+  before the decision, or the file says that the app runs the old version.
 - Every fact passes for exactly `runs`: applied (with the decision's own commit), HelmReleases,
   rollout, pods, alerts, image and app check. Nothing is excused because it was broken before.
+- **Each CronJob of the image names the version in `runs`, and its newest finished Job of that version
+  succeeded.** Only Jobs made after the held merge count. A CronJob that has not run since then, whose
+  last Job failed, that is suspended, or whose Jobs cannot be read holds the release (the log line says
+  `exercised`). `"app_check": "none"` does not excuse it. After a chart update the lane reads no Jobs,
+  as in its verdicts: look at them yourself.
 - The pods have been Ready for `min_stable_seconds` (600), and no other apps are failing together.
 
 **An app without a check of its own** (no Gatus endpoint, or it is switched off, or it only asks DNS)
@@ -2319,10 +2328,18 @@ is "not checked", which is not a pass. The lane then waits until the file says
 `"app_check": "none"`. With it, the log line and the event say that the lane did not check that the app
 answers. Say in the note how you checked it. This never excuses a check that is red or unreadable.
 
-**The version stays blocked when it was taken back.** If the app runs another version than the update's,
-the event has the class `taken-back`, and the lane will not pick that version again. For a merge that a later
-one replaced, this counts only when the app runs the version from before the update. A version that is
-remembered as reverted is never freed here: only a person may do that.
+**The version stays blocked when it was taken back.** If the app runs the version from before the update, or
+any other that is not newer, the event has the class `taken-back`, and the lane will not pick the update's
+version again. This also counts when the file says `replaced`. Two versions that differ only behind the
+numbers (`1.2.0-ls5` and `1.2.0-ls6`) count as not newer. After a drill nothing is remembered.
+
+- In a group update, one package that went back marks the whole update: the lane will not pick any of its
+  versions again.
+- **Nobody can take that mark away.** The item is `done`, and the history has no event that clears the mark
+  from there. The next version of the app is not affected.
+
+A revert that somebody merges **after** the decision is new: the lane records it, and it holds the lane
+again. If the file already said that the app runs the old version, only a revert after the event is new.
 
 The other states that hold the lane, as the message names them. This file settles none of them, and
 nothing in the lane writes their events:

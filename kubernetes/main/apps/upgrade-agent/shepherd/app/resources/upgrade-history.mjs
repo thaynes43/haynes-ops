@@ -736,8 +736,8 @@ export function planHistory({ doc, records, openPrs, verdict, at, repo, cfg, rul
     const want = revertedTitle(e.title);
     const target = r.targets.find(t => r.titles?.get(t) === want);
     if (!Number.isInteger(target)) { notes.revert_unmatched.push({ pr: e.number, why: r.targets.length ? `no PR its body names (${r.targets.map(t => `#${t}`).join(', ')}) has the title it quotes` : 'its body names no reverted PR of this repository' }); continue; }
-    // OP1604: a revert merged before its item was resolved is not a new one
-    const settled = x => [...doc.events, ...out].some(ev => ev.item_id === x && ev.type === 'resolved' && Date.parse(ev.at) >= Date.parse(e.mergedAt));
+    // OP1604: a decision (at) covers a revert merged before it; taken back, also one before the event
+    const settled = x => [...doc.events, ...out].some(ev => ev.item_id === x && ev.type === 'resolved' && Date.parse((ev.class === 'taken-back' && ev.recorded_at) || ev.at) > Date.parse(e.mergedAt));
     const id = (prIndex(st).get(target) || []).find(x => REVERTABLE.includes(st.items.get(x).item.state) && !settled(x));
     if (!id) { notes.revert_unmatched.push({ pr: e.number, reverts: target, why: 'the reverted PR carries no merged item in the history' }); continue; }
     const a = actorOf(e.mergedBy?.login ?? e.mergedBy, cfg), s = st.items.get(id), mc = e.mergeCommit?.oid ?? e.mergeCommit;
