@@ -147,13 +147,19 @@ the wiring in `run-night.mjs`.
 | `taken-back` for every class but `replaced` | One rule for every class. Not newer than the update: `taken-back`. Newer: the file must say `replaced`, and nothing is remembered. Digests have no order: the old one is `taken-back`, any other needs `replaced`. Never for a drill. | Who replaced a version by a later one did not judge it. The reviewer sees the word in the diff. |
 | `class` is the history's class | The file may also say `replaced`, but only when the app runs another version than the update's. | Otherwise nobody could follow the rule above for a merge that escalated for another reason. |
 | `runs` takes any version | For an update of a digest it takes only a digest. | The image fact accepts every digest under a tag. |
+| Nothing said about the other kinds of item | The file takes all three: `renovate-pr`, `image-pin` (an update of a digest) and `own-image` (an update inside one of our own images). For the last one the facts are those of the build that main pins, found by the verifier's own search for the pin. The versions inside the image are the word of the file, and the event says so. | From the second look: the lane logged an entry for such a merge and then refused it. |
+| One version is one text | `18.7` and `18.7.0` are one version. Nothing else was loosened: `1.2.0-ls5` and `1.2.0-ls6` stay different. | From the second look: #4872 and #5002 list one image with both, and a healthy version would have been marked as bad. |
+| Nothing said about tags without an order | The refusal says that the order is not readable, and that `replaced` is right only after a later merge. | From the second look: the old text advised `replaced` even when the app ran an older version. The bad version would have been forgotten. |
 | Nothing said about a pause | A paused lane reads and writes nothing of this. | A pause stops all other writes too. |
 | `class` always known | It is `unknown` once rotation has dropped the event that escalated the merge. The logged entry says so. | The item itself does not keep the class. |
 
-**Left as it is.** A merge that works only through a later pin of one of our own images cannot be released, and neither can an app that was
-removed from git. Both stay held, which is the safe side. An open revert pull request holds the release only when the lane recorded it, not
-when somebody opened it by hand. After a chart update no Jobs of its CronJobs are read, as in the lane's verdicts. In a group update one
-package that went back marks the whole update as taken back, and no event of the history can clear that mark.
+**Left as it is.** An app that was removed from git cannot be released, and neither can one of our own images that no automatic pin brings to the
+cluster (`"cluster_effect": "none"`). Both stay held, which is the safe side. An update that lists one name with two really different versions
+(#4378, #5355) does not fit the file, because `runs` has one version for each name: the lane refuses it, or counts a healthy version as taken
+back. For a merge that changes two of our own images the lane follows the first pin it finds, as in its verdicts. An open revert pull request
+holds the release only when the lane recorded it, not when somebody opened it by hand. After a chart update no Jobs of its CronJobs are read, as
+in the lane's verdicts; the log line and the event say so. In a group update one package that went back marks the whole update as taken back,
+and no event of the history can clear that mark.
 
-**Size.** The scripts' ConfigMap grows by 21,826 bytes, to 967,408 of the 1,048,576 it can hold. That includes four small repairs of
+**Size.** The scripts' ConfigMap grows by 22,890 bytes, to 968,472 of the 1,048,576 it can hold. That includes four small repairs of
 [OP1631](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1631), which are their own commit.

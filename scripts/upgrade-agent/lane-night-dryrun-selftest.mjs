@@ -873,12 +873,13 @@ process.exit(0);
   const healthRow = (value = '1', age = 30, group = 'internal', name = 'fixture-leaf') => ({
     metric: { group, name, key: `${group}_${name}` }, values: [[T(NOW) / 1000 - age, value]],
   });
+  let asDigest = false; // OP1604: the same leaf, with an update of its digest only
   function pilotWorld() {
-    const w = baseWorld([PILOT_PR]);
-    const f = { ...fact(4477), number: PILOT_PR, branch: 'renovate/fixture-leaf', title: 'fix(container): update image ghcr.io/fixture/leaf to 1.2.4',
-      head_sha: PILOT_HEAD, head_committed_at: PRIOR_AT, files: [PILOT_PATH], labels: ['type/patch'],
+    const w = baseWorld([PILOT_PR]), toTag = asDigest ? '1.2.3' : '1.2.4';
+    const f = { ...fact(4477), number: PILOT_PR, branch: 'renovate/fixture-leaf', title: `fix(container): update image ghcr.io/fixture/leaf to ${asDigest ? '3333333' : '1.2.4'}`,
+      head_sha: PILOT_HEAD, head_committed_at: PRIOR_AT, files: [PILOT_PATH], labels: [`type/${asDigest ? 'digest' : 'patch'}`],
       commits: [{ sha: PILOT_HEAD, authors: ['renovate[bot]'] }],
-      packages: [{ name: IMAGE, update: 'patch', from: '1.2.3', to: '1.2.4' }],
+      packages: [asDigest ? { name: IMAGE, update: 'digest', from: '2222222', to: '3333333' } : { name: IMAGE, update: 'patch', from: '1.2.3', to: '1.2.4' }],
       checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED',
         conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })),
     };
@@ -937,7 +938,7 @@ process.exit(0);
       actor: { kind: 'lane' }, recorded_by: 'lane', carrier: { repo: M.REPO, pr: PILOT_PR, head: PILOT_HEAD }, lane: 'A-night', class: 'cluster-change', reason: 'isolated leaf fixture' }));
     w.commitFiles = { [PILOT_HEAD]: { sha: PILOT_HEAD, parents: [{ sha: K8S0.sha }],
       files: [{ filename: PILOT_PATH, status: 'modified', additions: 1, deletions: 1, patch:
-        `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: 1.2.3@${OLD_DIGEST}\n+          tag: 1.2.4@${NEW_DIGEST}` }] } };
+        `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: 1.2.3@${OLD_DIGEST}\n+          tag: ${toTag}@${NEW_DIGEST}` }] } };
     const merged = 'f'.repeat(40), bt = 'b'.repeat(40), mt = 'c'.repeat(40);
     const tree = sha => ({ sha, truncated: false, tree: [{ path: PILOT_PATH, type: 'blob', mode: '100644', sha }] });
     w.revertApi = {
@@ -1799,11 +1800,11 @@ process.exit(0);
       cpSync(RES, REL, { recursive: true });
       const NEXT_PR = 60124, NEXT_HEAD = '7'.repeat(40), NEXT_DIGEST = `sha256:${'5'.repeat(64)}`, HELD = /an earlier lane merge still needs verification or recovery/;
       const releaseLog = r => r.stderr.split('\n').filter(l => / release: /.test(l)).map(l => l.slice(l.indexOf('release: ')));
-      const release = async (doc, minutes, { entry = null, text = JSON.stringify({ schema: 'haynes.upgrade-release/v1', release: entry }), onMain = text, by = 'haynes-dev-bot[bot]', age = 30, red = () => false, version = '1.2.4', mut = () => {}, env = {}, args } = {}) => {
+      const release = async (doc, minutes, { entry = null, text = JSON.stringify({ schema: 'haynes.upgrade-release/v1', release: entry }), onMain = text, by = 'haynes-dev-bot[bot]', age = 30, red = () => false, version = '1.2.4', digest = version === '1.2.3' ? OLD_DIGEST : NEW_DIGEST, mut = () => {}, env = {}, args } = {}) => {
         const { w, at } = landed(minutes, false), ago = m => new Date(T(at) - m * 60e3).toISOString(), k8s = kind => w.k8s[kind].items;
         w.historySeed = structuredClone(doc); w.lock = over.r.lock;
         // the app was put in order by hand: it runs version@digest, and Flux applied the decision's commit
-        const image = `${IMAGE}:${version}@${version === '1.2.3' ? OLD_DIGEST : NEW_DIGEST}`, pod = k8s('pods@fixture')[0];
+        const image = `${IMAGE}:${version}@${digest}`, pod = k8s('pods@fixture')[0];
         k8s('deployments.apps').at(-1).spec.template.spec.containers = pod.spec.containers = [{ name: 'main', image }];
         pod.status.containerStatuses[0].imageID = image; pod.status.conditions[0].lastTransitionTime = ago(20);
         k8s('gitrepositories.source.toolkit.fluxcd.io')[0].status.artifact.revision = `main@sha1:${DECIDED}`;
@@ -1814,10 +1815,10 @@ process.exit(0);
           return health({ ...healthRow(), values }); };
         // the next update of the same app waits for the lane
         const f = { ...fact(4477), number: NEXT_PR, branch: 'renovate/fixture-leaf-next', title: 'fix(container): update image ghcr.io/fixture/leaf to 1.2.5', head_sha: NEXT_HEAD, head_committed_at: PRIOR_AT, files: [PILOT_PATH], labels: ['type/patch'],
-          commits: [{ sha: NEXT_HEAD, authors: ['renovate[bot]'] }], packages: [{ name: IMAGE, update: 'patch', from: '1.2.4', to: '1.2.5' }],
+          commits: [{ sha: NEXT_HEAD, authors: ['renovate[bot]'] }], packages: [{ name: IMAGE, update: 'patch', from: version, to: '1.2.5' }],
           checks: L.expectedChecks([PILOT_PATH], rules).expected.map(({ workflow, check }) => ({ workflow, name: check, status: 'COMPLETED', conclusion: 'SUCCESS', started_at: PRIOR_AT, completed_at: '2026-11-02T06:40:00Z' })) };
         w.list.unshift({ number: NEXT_PR, author: { login: 'app/renovate' } }); w.prs[NEXT_PR] = toGh(f); w.pilotPr = NEXT_PR; w.pilotMergedAt = at;
-        w.commitFiles[NEXT_HEAD] = { sha: NEXT_HEAD, parents: [{ sha: K8S0.sha }], files: [{ filename: PILOT_PATH, status: 'modified', additions: 1, deletions: 1, patch: `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: 1.2.4@${NEW_DIGEST}\n+          tag: 1.2.5@${NEXT_DIGEST}` }] };
+        w.commitFiles[NEXT_HEAD] = { sha: NEXT_HEAD, parents: [{ sha: K8S0.sha }], files: [{ filename: PILOT_PATH, status: 'modified', additions: 1, deletions: 1, patch: `@@ -10,2 +10,2 @@\n           repository: ${IMAGE}\n-          tag: ${version}@${digest}\n+          tag: 1.2.5@${NEXT_DIGEST}` }] };
         // the mounted file, and what GitHub says of the commit and the pull request that made it
         writeFileSync(join(REL, 'night-release.json'), text);
         Object.assign(w.revertApi, { [PILOT_REVERT_PULLS.replaceAll(PILOT_PR, NEXT_PR)]: [],
@@ -1875,6 +1876,50 @@ process.exit(0);
       ok(/^release: PR 60123 NOT YET: the lane is paused; nothing written; read again next run$/.test(paused.log[0] || '') && paused.reads === 0 && paused.state === 'escalated', 'OP1604: a paused lane reads and releases nothing', seen(paused));
       const local = await release(doc, NIGHT + 15, { entry, args: [] });
       ok(local.r.status === 0 && local.r.writes.length === 0 && /NOT YET: every fact passed; a local run/.test(local.log[0]), 'OP1604: a run without --write-state checks and writes nothing', seen(local));
+
+      // the two other kinds of item go the same way: the entry of the log, only the empty fields filled in,
+      // is accepted, the event is written, and the next live run merges the next update
+      const wayOut = async (name, kind, held, fill, o = {}) => {
+        const wait = await release(held, NIGHT, o), copy = JSON.parse(wait.log[0]?.slice(wait.log[0].indexOf('{')) ?? '{}'), filled = { ...copy, reason: entry.reason, evidence: entry.evidence, runs: (copy.runs || []).map(r => ({ ...r, version: fill })) };
+        ok(copy.item?.startsWith(`${kind}:`) && copy.pr === PILOT_PR && copy.class === 'revert-time-box' && copy.runs.length === 1 && copy.runs[0].version === '' && copy.reason === '' && copy.evidence === '', `OP1604: ${name}: the held merge is a ${kind} item, and the log has its entry`, seen(wait));
+        const shut = await release(wait.doc, NIGHT + 15, { ...o, env: LIVE2 }), used = await release(wait.doc, NIGHT + 15, { ...o, entry: filled }), event = used.doc.events.find(e => e.type === 'resolved'), live = await release(used.doc, NIGHT + 30, { ...o, entry: filled, env: LIVE2 });
+        ok(shut.r.merges.length === 0 && HELD.test(shut.held) && used.state === 'done' && used.log.length === 1 && /^release: PR 60123 written: done, by hand through PR 9100; /.test(used.log[0]) && used.r.summary.release?.status === 'written', `OP1604: ${name}: with that entry the dry run writes the event`, seen(used));
+        ok(event?.item_id === copy.item && event.to === 'done' && !('class' in event) && event.evidence.checks[0] === `runs: ${copy.runs[0].name} ${fill}` && event.evidence.checks.some(c => c.startsWith('image: pass (')), `OP1604: ${name}: the event names the item and what runs`, JSON.stringify(event));
+        ok(live.r.status === 0 && live.r.merges.length === 1 && live.r.merges[0].argv[2] === String(NEXT_PR), `OP1604: ${name}: the next run is free, and live merges the next update`, seen(live));
+        return { wait, filled, used, event };
+      };
+      // an update of a digest: merged by the lane, failed, never taken back
+      asDigest = true;
+      const pinNight = await failNight(), pinOver = await after(pinNight, LIMIT), pinDoc = docNow(), DIGEST = { version: '1.2.3', digest: NEW_DIGEST };
+      ok(pinOver.state === 'escalated' && pinOver.last.class === 'revert-time-box', 'OP1604: the lane merges an update of a digest, and gives its revert up', JSON.stringify(pinOver.last));
+      const pinned = await wayOut('an update of a digest', 'image-pin', pinDoc, NEW_DIGEST, DIGEST), named = version => ({ ...pinned.filled, runs: [{ name: IMAGE, version }] });
+      const byTag = await release(pinned.wait.doc, NIGHT + 15, { ...DIGEST, entry: named('1.2.3') }), third = await release(pinned.wait.doc, NIGHT + 15, { ...DIGEST, digest: NEXT_DIGEST, entry: named(NEXT_DIGEST) }), undone = await release(pinned.wait.doc, NIGHT + 15, { version: '1.2.3', entry: named('2222222') });
+      ok(said(byTag, /REFUSED: runs names 1\.2\.3 for ghcr\.io\/fixture\/leaf, an update of a digest: name the digest that runs; nothing written$/) && said(third, /REFUSED: runs names sha256:5{64} for ghcr\.io\/fixture\/leaf, and its order with 3333333 is not readable: only if /) && undone.state === 'done' && undone.doc.events.at(-1).class === 'taken-back',
+        'OP1604: ... the tag says nothing, an unknown digest is refused, and the old digest is the update taken back', [seen(byTag), seen(third), seen(undone)].join(' '));
+      asDigest = false;
+
+      // our own image: the merge changed its source, and the cluster got it by the digest that main pins later.
+      // The pilot merges no such update, so this is the history of the merge above with the item of one
+      const PIN_PR = 60125, PIN = 'ab'.repeat(20), SOURCE = 'scripts/audio-authoring/Dockerfile', soon = m => new Date(T(NOW) + m * 60e3).toISOString(), ownRules = structuredClone(rules);
+      Object.assign(ownRules.own_images.find(o => o.id === 'audio-authoring'), { image: IMAGE, pins: [PILOT_PATH] });
+      const own = History.laneItem(toGh({ ...fact(4477), number: PILOT_PR, title: 'fix(deps): update dependency PyYAML to v6.0.4', files: [SOURCE], labels: ['type/patch'], packages: [{ name: 'PyYAML', update: 'patch', from: '==6.0.3', to: '==6.0.4' }] }), M.REPO, ownRules, PRIOR_AT);
+      const ownDoc = JSON.parse(JSON.stringify(overDoc).replaceAll(heldId, own.id)); ownDoc.items[own.id] = { ...own.desc, pilot: overDoc.items[heldId].pilot }; ownDoc.events = ownDoc.events.map(({ id: _, ...e }) => History.makeEvent(e));
+      const PIN_ITEM = 'image-pin:' + '7'.repeat(24); ownDoc.items[PIN_ITEM] = { name: IMAGE, from: '2222222', to: '3333333', type: 'digest', pr: PIN_PR };
+      for (const [type, from, to, m, o] of [['merged', null, 'merged_unverified', 10, { actor: { kind: 'renovate', login: 'renovate[bot]' }, evidence: { merge_commit: PIN } }], ['verified', 'merged_unverified', 'done', 40, { actor: { kind: 'lane' }, evidence: { checks: ['pods: pass'] } }]])
+        ownDoc.events.push(History.makeEvent({ item_id: PIN_ITEM, type, from, to, at: soon(m), recorded_by: 'lane', attempt: 1, carrier: { repo: M.REPO, pr: PIN_PR }, ...o }));
+      const builtAs = pinnedAt => w => {
+        writeFileSync(join(REL, 'upgrade-rules.json'), JSON.stringify(ownRules));
+        w.commitFiles[PIN] = { ...w.commitFiles[LANDED], sha: PIN }; w.commitFiles[LANDED] = { ...w.commitFiles[LANDED], files: [{ filename: SOURCE, status: 'modified', patch: '@@ -1 +1 @@' }] };
+        w.mainNewest = { ...w.mainNewest, [PILOT_PATH]: [...(pinnedAt ? [{ sha: PIN, at: pinnedAt, message: `chore: pin (#${PIN_PR})` }] : []), { sha: '0'.repeat(40), at: '2026-10-01T00:00:00Z', message: 'feat: the app (#1)' }] };
+        w.revertApi[`${API}compare/${PIN}...${DECIDED}?per_page=1`] = { status: 'ahead' };
+        w.prs[PIN_PR] = { commits: [{ oid: '6'.repeat(40), committedDate: soon(8) }] };
+        w.revertApi[`${API}actions/runs?head_sha=${LANDED}&per_page=50`] = { workflow_runs: [{ path: '.github/workflows/audio-authoring-build.yml', status: 'completed', conclusion: 'success', created_at: soon(1), updated_at: soon(6) }] };
+      };
+      const built = await wayOut('our own image', 'own-image', ownDoc, '6.0.4', { mut: builtAs(soon(10)) }), UNSEEN = 'our own image: the versions inside it were not checked';
+      ok(built.event?.reason.includes(UNSEEN) && built.used.log[0].includes(`; ${UNSEEN}; `) && built.event.evidence.checks.some(c => c.startsWith(`pin: pass (pinned by #${PIN_PR} `)), 'OP1604: ... the event and the log say that the versions inside it are the word of the file', JSON.stringify(built.event));
+      const unpinned = await release(built.wait.doc, NIGHT + 15, { entry: built.filled, mut: builtAs(null) });
+      ok(unpinned.r.status === 0 && unpinned.state === 'escalated' && unpinned.doc.events.every(e => e.type !== 'resolved') && /NOT YET: pin: waiting \(awaiting the digest pin of audio-authoring: the build finished at /.test(unpinned.log[0]), 'OP1604: ... and as long as main does not pin the new build, nothing is released', seen(unpinned));
+      cpSync(join(RES, 'upgrade-rules.json'), join(REL, 'upgrade-rules.json'));
 
       // a file nobody can read, or a module that does not load, costs the run nothing else
       const plain = r => JSON.stringify([r.r.summary.would_merge, r.r.recs.map(x => [x.pr, x.lane, x.gates?.blockers]), r.r.writes.map(c => c.argv), r.doc]);

@@ -2282,8 +2282,8 @@ The five steps, for a session:
 
    | Field | What to write |
    |---|---|
-   | `runs` | Each package of the update, with the version that the app runs **now**. This can be the update's version, the old one or a later one. For an update of a digest, write the digest that runs (7 characters or more), not the tag. |
-   | `class` | Leave it, unless the app runs a **newer** version than the update's, or another digest that is not the old one. Then write `"replaced"`: a later merge replaced this one. Without it the lane refuses the file. |
+   | `runs` | Each package of the update, with the version that the app runs **now**. This can be the update's version, the old one or a later one. For an update of a digest, write the digest that runs (7 characters or more), not the tag. For one of our own images, write the version inside it (see below). |
+   | `class` | Leave it, unless the app runs a **newer** version than the update's, or another digest that is not the old one. Then write `"replaced"`, if a later merge did replace this one. Without it the lane refuses the file. |
    | `reason` | One line, at most 160 characters. |
    | `evidence` | The https link of the note from step 3. |
    | `app_check` | Only when the app has no check of its own (see below): `"none"`. |
@@ -2291,7 +2291,8 @@ The five steps, for a session:
 2. **Check the app.** Find out why the merge escalated, which version main names now and which one
    runs. Look at what the lane cannot see: its data, its logs, one real use. Close a revert pull
    request that is still open. For a CronJob, look at its last Job: if it failed, or none ran since
-   the merge, the release waits for the next run that succeeds.
+   the merge, the release waits for the next run that succeeds. After a chart update it does **not**
+   wait: the lane reads no Jobs then, and the log line and the event say so. Only you look at them.
 3. **Write it down** in a note on the tracker item.
 4. **Open a pull request** that changes only `night-release.json` (`"release": { ... }`). A second agent
    reviews it, and the pull request names that review. `Upgrade Agent Selftests` must be green. Then
@@ -2317,10 +2318,11 @@ What the lane checks before it writes:
 - Every fact passes for exactly `runs`: applied (with the decision's own commit), HelmReleases,
   rollout, pods, alerts, image and app check. Nothing is excused because it was broken before.
 - **Each CronJob of the image names the version in `runs`, and its newest finished Job of that version
-  succeeded.** Only Jobs made after the held merge count. A CronJob that has not run since then, whose
+  succeeded**, with the digest that the CronJob names now, if it names one. Only Jobs made after the held merge count. A CronJob that has not run since then, whose
   last Job failed, that is suspended, or whose Jobs cannot be read holds the release (the log line says
-  `exercised`). `"app_check": "none"` does not excuse it. After a chart update the lane reads no Jobs,
-  as in its verdicts: look at them yourself.
+  `exercised`). `"app_check": "none"` does not excuse it. A suspended CronJob holds a release until
+  someone resumes it (`dev/audio-authoring-provision` is one today). After a chart update the lane reads
+  no Jobs, as in its verdicts, and says `the runs of its CronJobs were not read`.
 - The pods have been Ready for `min_stable_seconds` (600), and no other apps are failing together.
 
 **An app without a check of its own** (no Gatus endpoint, or it is switched off, or it only asks DNS)
@@ -2328,10 +2330,22 @@ is "not checked", which is not a pass. The lane then waits until the file says
 `"app_check": "none"`. With it, the log line and the event say that the lane did not check that the app
 answers. Say in the note how you checked it. This never excuses a check that is red or unreadable.
 
+**One of our own images** (the item starts with `own-image:`). The merge changed the source of the image,
+and the app gets the new build when main pins its digest. The lane looks for that pin as in its verdicts,
+waits until it is merged, and then checks the build that runs: the pinned one or a later one. A CronJob of
+it must name the same build as the pods. The lane cannot see the versions inside the image. So `runs` is your word for them, and the log line and the event say
+`the versions inside it were not checked`. An image without such a pin (`"cluster_effect": "none"` in
+`upgrade-rules.json`) cannot be released.
+
+**Tags without an order**, such as `RELEASE.2026-08-01`, and digests: the lane cannot tell which of two is
+newer. It refuses the file with `its order with ... is not readable`. Write `"replaced"` only if a later
+update did replace this one, because the lane then forgets that the version was bad. If the app runs an
+older version, bring it to the version from before the update first. The lane knows that one.
+
 **The version stays blocked when it was taken back.** If the app runs the version from before the update, or
 any other that is not newer, the event has the class `taken-back`, and the lane will not pick the update's
 version again. This also counts when the file says `replaced`. Two versions that differ only behind the
-numbers (`1.2.0-ls5` and `1.2.0-ls6`) count as not newer. After a drill nothing is remembered.
+numbers (`1.2.0-ls5` and `1.2.0-ls6`) count as not newer. `18.7` and `18.7.0` are one version. After a drill nothing is remembered.
 
 - In a group update, one package that went back marks the whole update: the lane will not pick any of its
   versions again.

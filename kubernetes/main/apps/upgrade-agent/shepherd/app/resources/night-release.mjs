@@ -1,11 +1,8 @@
-// night-release.mjs: a reviewed decision in git that releases the night lane from one merge of its own.
+// night-release.mjs: a reviewed decision in git that releases the night lane from one merge of its own
+// (OP1604). Why: .agents/handoffs/2026-12-30-night-lane-release-design.md. Steps: the runbook.
 //
-// Story: https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1604. Reasons:
-// .agents/handoffs/2026-12-30-night-lane-release-design.md. Steps: the runbook upgrade-night-lane.md.
-//
-// night-release.json names one escalated merge that holds the lane. This module checks the file
-// against the history and GitHub, reads the facts of the app again with the verifier's functions,
-// and makes the one `resolved` event, which historyPhase writes like any other.
+// This module checks night-release.json against the history and GitHub, reads the facts of the app
+// again with the verifier's functions, and makes the one `resolved` event, which historyPhase writes.
 // FAIL CLOSED: whatever is missing, unreadable, waiting or changed writes nothing; the log says why.
 import { createHash } from 'node:crypto';
 import * as L from './lane-classify.mjs';
@@ -32,11 +29,11 @@ const word = s => line(s, 300) && !/\s/.test(s);
 const cut = s => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?').slice(0, 300);
 
 // ── the file ──
-// The first six name one held merge; runs is what the app runs now. app_check, the only optional
-// one: "none" says that the app has no check of its own, so only the session checked it.
+// The first six name one held merge; runs is what the app runs now. app_check (optional): "none" says
+// that the app has no check of its own.
 const IDENTITY = ['pr', 'merge_commit', 'attempt', 'escalated_at'];
 const FIELDS = {
-  item: v => word(v) && /^renovate-pr:[0-9a-f]{24}$/.test(v), pr: count, merge_commit: v => word(v) && SHA.test(v), attempt: count,
+  item: v => word(v) && /^(renovate-pr|image-pin|own-image):[0-9a-f]{24}$/.test(v), pr: count, merge_commit: v => word(v) && SHA.test(v), attempt: count,
   class: v => word(v) && /^[a-z0-9-]+$/.test(v), escalated_at: v => word(v) && Number.isFinite(Date.parse(v)) && iso(Date.parse(v)) === v,
   runs: v => Array.isArray(v) && v.length > 0 && v.length <= 50 && v.every(r => plain(r) && Object.keys(r).sort().join() === 'name,version' && word(r.name) && word(r.version))
     && new Set(v.map(r => V.normRepo(r.name))).size === v.length,
@@ -77,7 +74,9 @@ function mismatch(entry, history, doc) {
 // remembered as bad (upgrade-history.mjs track). Newer, or a digest (no order): a later merge replaced
 // it, and the file has to say so. A drill's version was good.
 const bare = v => L.bareVersion(String(v ?? '').replace(/^sha256:/, '')), hex = v => /^[0-9a-f]{7,64}$/.test(bare(v));
-const same = (a, b, digest) => bare(a) === bare(b) || (digest && hex(b) && (bare(a).startsWith(bare(b)) || bare(b).startsWith(bare(a))));
+// 18.7 is 18.7.0, and nothing else is: not 18, not 18.7.0-ls5
+const zeros = v => bare(v).replace(/^(\d+\.\d+)\.0$/, '$1');
+const same = (a, b, digest) => zeros(a) === zeros(b) || (digest && hex(b) && (bare(a).startsWith(bare(b)) || bare(b).startsWith(bare(a))));
 function versionsOf(entry, desc, drill) {
   const kind = V.versionKindOf(desc.type), r = { digest: !drill && kind === 'digest', other: false, back: false, why: null };
   for (const p of drill ? [] : V.packagesOf(desc)) {
@@ -86,15 +85,16 @@ function versionsOf(entry, desc, drill) {
     if (digest && !hex(v)) r.why ??= `runs names ${v} for ${p.name}, an update of a digest: name the digest that runs`;
     if (same(v, p.to, digest)) continue;
     r.other = true;
-    if (same(v, p.from, digest) || (!digest && [v, p.to].every(x => versionKind(x) === 'semver') && L.compareVersions(v, p.to) <= 0)) r.back = true;
-    else if (entry.class !== 'replaced') r.why ??= `runs names ${v} for ${p.name}, not ${p.to} or older: if a later merge replaced it, say "class": "replaced"`;
+    const order = !digest && [v, p.to].every(x => versionKind(x) === 'semver') ? L.compareVersions(v, p.to) : NaN;
+    if (same(v, p.from, digest) || order <= 0) r.back = true;
+    else if (entry.class !== 'replaced') r.why ??= `runs names ${v} for ${p.name}, ${order > 0 ? `newer than ${p.to}: if` : `and its order with ${p.to} is not readable: only if`} a later merge replaced the update, say "class": "replaced"`;
   }
   return r;
 }
 
 export const blobSha = text => { const b = Buffer.from(text, 'utf8'); return createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex'); };
-// The newest commit on main that changed the file must have made exactly the mounted copy, in a pull
-// request that a session or a person merged at most MAX_AGE_DAYS ago.
+// The newest commit on main that changed the file made exactly the mounted copy, in a pull request
+// that a session or a person merged at most MAX_AGE_DAYS ago.
 export function readDecision(text, { repo, run, now, rules }) {
   const api = path => { try { return parse(run('gh', ['api', `repos/${repo}/${path}`], { allowFail: true })); } catch { return null; } };
   const waits = why => ({ status: 'waits', why }), refused = why => ({ status: 'refused', why });
@@ -147,25 +147,36 @@ const NONE = 'the app has no check of its own', words = f => `${f.fact}: ${f.res
 export const blocks = (f, entry) => f.result !== 'pass' && !(f.result === 'not-applicable' && !['applied', 'image'].includes(f.fact) && (f.fact !== 'app-check' || entry.app_check === 'none'));
 
 // ctx: what the verifier hands its own judge(), which excuses what was broken before the merge. Here
-// every failure counts as new (since 1970), and one that needs a second read to be charged waits.
+// every failure counts as new (since 1970); one that needs a second read waits.
 export async function releaseFacts({ entry, decision, merged, digest }, ctx) {
   const facts = [], say = (fact, result, detail) => { facts.push({ fact, result, detail }); };
-  const files = ctx.filesOf(entry.merge_commit);
-  let idle = false;
+  let files = ctx.filesOf(entry.merge_commit), own = null;
+  const ce = files && L.clusterEffect(files, ctx.rules), notes = [];
+  // our own image reaches the cluster by its pin, which the verifier finds
+  if (ce?.effect === 'delayed') {
+    own = await V.judge({ merge_commit: entry.merge_commit, merged_at: merged, files, packages: [] }, ctx);
+    facts.push(own.facts[0]);
+    files = own.pin?.commit && ctx.filesOf(own.pin.commit);
+    notes.push('our own image: the versions inside it were not checked');
+  }
   if (!files || !ctx.ks || !ctx.hr) say('applied', 'unreadable', files ? 'kustomizations or helmreleases' : `the files of ${short(entry.merge_commit)}`);
   else {
     const sc = M.settleScope({ cluster_effect: 'immediate', targets: L.clusterEffect(files, ctx.rules).targets }, ctx.ks, ctx.hr);
     const wide = L.clusterWide([...files, ...L.componentReach(files, ctx.rules).via.map(v => v.path)], ctx.rules);
     const w = V.workloadsOf(sc, ctx.ks, ctx.hr, ctx.controllers()), always = iso(0);
-    const runs = { packages: entry.runs.map(r => ({ name: r.name, from: null, to: r.version })), type: digest ? 'digest' : null }, u = V.updatedOf(runs.packages, w.workloads, w.helmreleases, ctx), ro = V.factRollout(w.workloads, ctx);
-    idle = ro.noPodRan === true;
-    facts.push(V.factApplied(decision.sha, sc, ctx), V.factHelmReleases(w.helmreleases, ctx.hr, ctx), ro.fact, V.factPods(always, w.workloads, u, ctx), V.factAlerts(always, sc, wide, ctx), V.factImage(runs, u, ro.per, ctx));
+    const runs = { packages: own ? ctx.rules.own_images.filter(o => ce.own_images.includes(o.id)).map(o => ({ name: o.image })) : entry.runs.map(r => ({ name: r.name, to: r.version })), type: digest ? 'digest' : null }, u = V.updatedOf(runs.packages, w.workloads, w.helmreleases, ctx), ro = V.factRollout(w.workloads, ctx);
+    for (const c of [...u.hits, ...u.crons]) if (same(c.tag, c.pkg.to)) c.tag = c.pkg.to;
+    const im = own ? own.facts.find(f => f.fact === 'image') : V.factImage(runs, u, ro.per, ctx);
+    if (own && im.result === 'not-applicable') im.result = 'pass'; // a later pin
+    if (ro.noPodRan) notes.push('no pod of it runs (zero replicas)');
+    if (u.charts.length && w.workloads.some(x => x.kind === 'CronJob' && !u.crons.some(c => c.w === x))) notes.push('a chart update: the runs of its CronJobs were not read');
+    facts.push(V.factApplied(decision.sha, sc, ctx), V.factHelmReleases(w.helmreleases, ctx.hr, ctx), ro.fact, V.factPods(always, w.workloads, u, ctx), V.factAlerts(always, sc, wide, ctx), im);
     if (w.unread.length) say('workloads', 'unreadable', w.unread.join('; '));
     // the verifier passes an image by its containers alone
-    const off = u.crons.find(c => V.versionMatches(c, c.pkg.to) !== true);
-    if (off) say('image', 'waiting', `CronJob ${off.w.ns}/${off.w.name} names ${off.image}, not ${off.pkg.to}`);
+    const off = u.crons.find(c => (own ? u.hits.length && !u.hits.some(h => h.image === c.image) : V.versionMatches(c, c.pkg.to) !== true));
+    if (off) say('image', 'waiting', `CronJob ${off.w.ns}/${off.w.name} names ${off.image}, not ${off.pkg.to ?? 'what its pods run'}`);
     // since the held merge, not 1970: after a revert, a Job from before the merge would count as proof
-    const jobs = V.factExercised(u, merged, 'either', ctx);
+    const jobs = V.factExercised({ crons: u.crons.map(c => ({ ...c, pkg: { to: c.digest ?? V.parseImage(c.image).tag } })) }, merged, 'either', ctx);
     if (jobs) say('exercised', jobs.result, `a CronJob counts by its newest Job since the held merge: ${jobs.detail}`);
     // one read has no soak behind it: the pods must have been Ready for that long already
     const ready = w.workloads.filter(x => x.kind !== 'CronJob').flatMap(x => V.podsOf(x, ctx.pods(x.ns)?.pods?.items || []))
@@ -180,7 +191,7 @@ export async function releaseFacts({ entry, decision, merged, digest }, ctx) {
   }
   const bad = facts.find(f => blocks(f, entry)), app = facts.find(f => f.fact === 'app-check');
   return { ok: !bad, why: !bad ? null : bad === app && bad.result === 'not-applicable' ? `app-check: ${NONE}, and the file does not say "app_check": "none" (${bad.detail})` : words(bad), checks: facts.map(words),
-    notes: [app?.result === 'not-applicable' && `${NONE}, so the lane did not check that it answers`, app?.result === 'pass' && app.not_checked, idle && 'no pod of it runs (zero replicas)'].filter(Boolean) };
+    notes: [app?.result === 'not-applicable' && `${NONE}, so the lane did not check that it answers`, app?.result === 'pass' && app.not_checked, ...notes].filter(Boolean) };
 }
 
 // ── the event ──
@@ -203,7 +214,7 @@ export function settleRelease(rel, hist) {
   return { ...r, status: 'waits', why: `not written: ${s.notes?.unrecorded?.find(n => n.item === event.item_id && n.type === event.type)?.why ?? (s.write === 'conflict' ? 'conflict' : s.why_not ?? s.error ?? 'the history does not confirm it')}` };
 }
 
-// The word of the morning message for a held merge (night-summary.mjs holdWords), or null.
+// The morning message's word for a held merge (night-summary.mjs holdWords), or null.
 export const releaseState = (rel, held) => (rel?.status === 'unreadable' || (rel?.status === 'refused' && (rel.item === held.item || rel.pr === held.pr)) ? 'refused' : rel?.status === 'waits' && rel.item === held.item ? 'waits' : null);
 // The log lines, and for each merge that holds the lane the entry to copy.
 export function releaseLines(rel, held = []) {
