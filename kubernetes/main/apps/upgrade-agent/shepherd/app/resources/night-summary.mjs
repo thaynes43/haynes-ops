@@ -219,7 +219,7 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, ...(r.others_down && !r.needs_person && { others_down: r.others_down }), why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
     const finalPractice = r.practice === true && r.final === true;
     if ((r.needs_person || r.unchecked) && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
-      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, ...(r.unchecked && { unchecked: true }), why: clean(String(r.why || '').replace(/^(?:NEEDS A PERSON|COULD NOT BE CHECKED): [^;]*; /, ''), R) });
+      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, ...(r.known && { known: r.known }), ...(r.unchecked && { unchecked: true }), why: clean(String(r.why || '').replace(/^(?:NEEDS A PERSON|COULD NOT BE CHECKED): [^;]*; /, ''), R) });
     }
     if (String(r.pin?.state || '').startsWith('awaiting') && !r.final) facts.waits.awaiting_pin.push({ ...base, why: clean(String((r.facts || []).find(f => f.fact === 'pin')?.detail || r.pin.state).replace(/^awaiting the digest pin of [^:]+: /, ''), R) });
   }
@@ -385,7 +385,7 @@ function waitGroups(waits, records, cfg) {
   for (const x of waits.needs_person ?? []) {
     // OP1631: only the proof was missing, so nobody is asked
     if (x.unchecked) { add(itemFor(x), 'unchecked', `open ${x.nights} night${x.nights === 1 ? '' : 's'}`); continue; }
-    add(itemFor(x), 'action', ...heldWords(x), Number.isInteger(x.nights) ? `open ${x.nights} night${x.nights === 1 ? '' : 's'}` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
+    add(itemFor(x), 'action', ...failureWords(x.known), ...heldWords(x), Number.isInteger(x.nights) ? `open ${x.nights} night${x.nights === 1 ? '' : 's'}` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
   }
   for (const x of waits.awaiting_pin ?? []) add(itemFor(x), null, 'pin pending');
   for (const x of waits.blocked ?? []) addPrWait(x, false);
@@ -406,7 +406,7 @@ const FAILURE_WORDS = [
   [/not-applied/, 'rollout failed'], [/critical-alert/, 'critical alert'],
   [/wrong-image/, 'wrong image'], [/churn/, 'pods replaced'],
   [/restart-growth/, 'restarts growing'], [/not-ready/, 'not ready'],
-  [/image-pull/, 'image pull failed'], [/pin-timeout/, 'pin timed out'],
+  [/image-pull/, 'image pull failed'], [/pin-timeout/, 'pin timed out'], [/build failed/, 'build failed'],
 ];
 const failureWords = why => FAILURE_WORDS.filter(([re]) => re.test(why || '')).map(([, words]) => words);
 const displayName = (x, cfg) => shortName(x.short_name || x.name, cfg.max_name_chars || 40) || 'unknown';

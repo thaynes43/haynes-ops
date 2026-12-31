@@ -1876,7 +1876,11 @@ own heading. Anything else keeps `NEEDS A PERSON`: a failure, a sign of trouble 
 crash, an alert), a pin that never came, a failed build, an unreadable cluster. One read that fails
 on the last tick does not hide those: only the proof must have been missing on half of
 `needs_person_min_ticks` (4) ticks in a row (`blind` in the record), and a failed build stays known
-until a run is read again.
+until a run is read again or a pin is merged, which carries a later build.
+
+**What is known to have failed is named.** A practice item that is given up has `known` in its record:
+`build failed`, or the class of a failure that was not charged because other apps failed too. The table
+and the morning message name it. A failed build is named also when the last reads do not show it.
 
 **When it runs.** Once per tick, after the merge step and before the history, inside a
 guarded step: a verifier that fails or does not load is an ERROR line and
@@ -2231,7 +2235,8 @@ longer holds is named in `summary.verify.forgotten` when it is dropped. `data.ve
 they were finished and not by when they merged (OP1631: an update given up after two nights has an
 old merge). One that the next morning message must still name (a person, could not be checked, failed,
 finished this night) stays: like an open record it only loses its details, and an open record keeps
-its recorded pods. Then the oldest `done` entries go, then the named final records, and an open
+its recorded pods. Then the oldest `done` entries go (a practice item is not judged again while
+its final record is still there), then the named final records, and an open
 record is dropped only last (`summary.verify.trimmed_open`). A finished practice record keeps no rows
 of its pods, because only a next read needs them. With Ceph's 52 pods that is about 6 KB for it
 instead of 23 KB; while it is open it needs the 23 KB.
@@ -2856,7 +2861,7 @@ item are separated by commas or semicolons. No raw explanations or bracketed des
 | Owner decisions | `major`, `v1 restart window`, `prerelease`, `owner decision` |
 | A merge of the lane that a person must settle | `lane held`, `needs release file`, `release refused`, `release waits`, `closed, lane still held`, `see runbook`, `not settled` |
 | An update not charged because other apps failed too (OP1605; the one longer phrase) | `held: N other apps were down too` |
-| Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned`, `pin pending` |
+| Overdue verifier, abandoned checks, pending digest pin | `open N nights`, `checks abandoned` (after `build failed` or a failed category, when one is known), `pin pending` |
 | History review, unknown blocked class | `needs review`, `blocked` |
 | Failed verification categories | `job failed`, `pods crashing`, `rollout failed`, `critical alert`, `wrong image`, `pods replaced`, `restarts growing`, `not ready`, `image pull failed`, `pin timed out` |
 | Other failed category | `checks failed` |

@@ -149,3 +149,6 @@ the wiring in `run-night.mjs`.
 **Left as it is.** A merge that works only through a later pin of one of our own images cannot be released, and neither can an app that was
 removed from git. Both stay held, which is the safe side. Only the revert pull request that the lane recorded is checked, not one that
 somebody opened by hand.
+
+**Size.** The scripts' ConfigMap grows by 19,838 bytes, to 965,420 of the 1,048,576 it can hold. That includes four small repairs of
+[OP1631](https://work.haynesnetwork.com/projects/haynes-engineering/work_packages/1631), which are their own commit.

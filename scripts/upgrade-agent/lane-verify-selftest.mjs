@@ -1580,7 +1580,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 // 2026-11-09 it has its own real samples, on 2026-12-25 it plays `as`, an app that really failed.
 {
   const outages = JSON.parse(readFileSync(join(ROOT, 'scripts/upgrade-agent/fixtures/gatus-outages.json'), 'utf8')).outages;
-  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {}, minute = i => i * 15 }) => {
+  const night = async ({ day = '2026-12-25', at, n, pr = 4869, own = true, as = null, check = null, gatus = null, edit = () => {}, cfg = {}, minute = i => i * 15, keep = m => m }) => {
     const { first, failed } = outages[day], t0 = Date.parse(first), start = Date.parse(`${day}T${at}Z`), shift = T1 - start, hhmm = t => iso(t).slice(11, 16);
     const asId = fg.definitions.find(d => as && d.names.includes(as.split('_')[1]))?.ks, out = { path: [], events: [], lines: [] };
     let prev = null, doc = null;
@@ -1597,7 +1597,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
       };
       edit(w, when, now);
       const r = await tick(w, { prs: [pr], own, now, prev, doc, cfg: { write_history_events: true, ...cfg } });
-      prev = r.memory; doc = r.doc; out.items = JSON.parse(r.memory).items; out.now = now; out.rec = r.rec(pr); out.table = r.table; out.events.push(...r.events.map(e => e.type)); out.lines.push(V.verifyLine(r.summary));
+      prev = keep(r.memory, i); doc = r.doc; out.items = JSON.parse(r.memory).items; out.now = now; out.rec = r.rec(pr); out.table = r.table; out.events.push(...r.events.map(e => e.type)); out.lines.push(V.verifyLine(r.summary));
       out.path.push(`${when} ${out.rec.verdict}`);
       (out.recs ||= {})[when] = out.rec;
       if (out.rec.final) break;
@@ -1736,6 +1736,13 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(breaks.path.at(-1) === '13:00 not-yet' && morning(breaks) === 'CHECKING: | - #4869 seerr: held: 4 other apps were down too', '1605: the morning message names an update that is held at the end of the night', morning(breaks));
   const asked1 = await night({ ...late, pr: 4873, gatus: allFrom('12:20') });
   ok(/^NEED YOU: \| - #4873 traefik: held: \d\d other apps were down too; open 1 night$/.test(morning(asked1)), '1605: the morning message says why it asks about a shared part', morning(asked1));
+
+  // the review of 12393e66a (OP1604): a practice item given up while it is held names what failed; a record without its pods' rows does not stop the tick
+  const heldUp = await night({ ...late, n: 4, own: false, check: from('12:20'), gatus: (key, when) => (four4.includes(key.split('_')[1]) && when >= '12:20' ? false : null), cfg: { needs_person_after_nights: 1, needs_person_min_ticks: 3 } });
+  ok(heldUp.rec.gave_up && heldUp.table.includes(': GIVEN UP, NEEDS A PERSON: not-ready; NOT-YET at ') && morning(heldUp) === 'NEED YOU: | - #4869 seerr: not ready; held: 4 other apps were down too; open 1 night; checks abandoned', '1631 c: an item given up while it is held: the table and the message name what failed', `${said(heldUp)}\n${morning(heldUp)}`);
+  const bald = (m, i) => { const x = JSON.parse(m); if (!i) for (const r of Object.values(x.items)) r.baseline = { at: r.baseline.at }; return JSON.stringify(x); };
+  const rowless = await night({ ...crash25, own: false, keep: bald }).catch(e => ({ path: [String(e)], rec: {} }));
+  ok(rowless.recs?.['14:32']?.facts.some(f => f.held === 'crash-loop') && rowless.rec.verdict === 'verified', '1631 a: a held failure and a record without the rows of its pods: the tick goes on, and they are recorded again', said(rowless));
 
   // f. Prometheus or Gatus down: nobody can tell
   for (const [what, o] of [['Prometheus gives no answer', { edit: (w, when) => { CRASH('12:20', '23:59')(w, when); if (when >= '12:20') w.gatusUnreadable = true; } }], ['Gatus had no samples for ten minutes', { edit: CRASH('12:20', '23:59'), gatus: (k, when) => (when >= '12:20' && when < '12:30' ? 'none' : null) }]]) {
@@ -1961,6 +1968,28 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const cf = V.fitMemory(crammed, { max_items_kept: 99, max_state_bytes: 9000 }, id => id === 'open', () => '', r => !!r.needs_person), kept80 = Object.keys(crammed.items);
   ok(Buffer.byteLength(cf.text) <= 9000 && kept80.includes('open') && kept80.includes('n79') && !kept80.includes('n00') && cf.counts.trimmed > 0 && !cf.counts.trimmed_open && crammed.items.n79.compacted && crammed.items.n79.unchecked && crammed.items.open.compacted && crammed.items.open.blind === 3 && crammed.items.open.pin.build.state === 'failure',
     '1631 e: when even the named ones do not fit, the oldest of them goes, never an open one; that one keeps what is known of its pin', `${Buffer.byteLength(cf.text)} ${kept80} ${JSON.stringify(cf.counts)}`);
+
+  // the review of 12393e66a (OP1604)
+  // a. the list of finished items is cut first; one whose record is still there is not judged again
+  const cut = { ...JSON.parse(quiet.r.memory), since: '2026-11-01T00:00:00.000Z', done: {} };
+  for (const [name, m, n] of [['the list of finished items was cut', cut, 0], ['neither the list nor the record is left', { ...cut, items: {} }, 1]]) {
+    const next = await tick(fly(noOwner), { ...F, onlyPrs: null, cfg: { ...C3, practice: true }, now: D1 + DAY + Q, prev: JSON.stringify(m), doc: quiet.r.doc });
+    ok(next.summary.candidates === n && next.summary.evaluated.length === n && (n || next.rec(5339).verdict_at === quiet.rec.verdict_at && next.rec(5339).item in JSON.parse(next.memory).done), `1631 a: ${name}: ${n} to judge`, JSON.stringify([next.summary.candidates, next.summary.evaluated, next.summary.why_not]));
+  }
+  // ... but the lane's own merge is, until the history has its verdict: the write may have failed
+  const ownAll = { ...F, own: true, onlyPrs: null, cfg: { write_history_events: true } }, own1 = await tick(fly(), ownAll), own2 = await tick(fly(), { ...ownAll, now: D1 + Q, prev: own1.memory, doc: own1.doc }), own3 = await tick(fly(), { ...ownAll, now: D1 + 2 * Q, prev: own2.memory, doc: own1.doc });
+  ok(own2.rec(5339).final && [own2, own3].every(r => r.summary.evaluated.join() === '5339' && r.events.map(e => e.type).join() === 'verified'), '1631 a: the lane\'s own merge is judged again while the history has no verdict of it', JSON.stringify([own2.summary.evaluated, own3.summary.evaluated, own3.events.map(e => e.type)]));
+  // b. a failed build counts until a later build is pinned: this one carried the change
+  const unseen = edit => hand({ head: at(12), edit: w => { w.runs[S0][0].conclusion = 'failure'; w.pods.dev.pods.items[0].spec.containers[0].image = 'x/y:1'; w.pods.dev.pods.items[0].status.containerStatuses[0].imageID = 'x/y:1'; edit?.(w); } });
+  const P = { ...O, prs: [9101, 9102], onlyPrs: [9101], views: [src, renovate] }, repaired = await giveUp(unseen(), P), lost = await giveUp([broken(), unseen(), unseen(w => { w.fail = { log: true }; })], P);
+  ok(repaired.rec.pin.state === 'merged' && repaired.rec.pin.build.state === 'failure' && repaired.rec.unchecked && !repaired.rec.needs_person && !repaired.rec.known && /, 1 could not be checked/.test(repaired.said) && !/build failed/.test(repaired.said), '1631 b: a failed build, a later one is pinned and healthy, and no container shows the image: nobody is asked', `${repaired.rec.why}\n${repaired.said}`);
+  ok(lost.rec.gave_up && lost.rec.needs_person && lost.rec.known === 'build failed', '1631 b: ... but it counts again when the pin cannot be read any more', lost.rec.why);
+  // c. what is known to have failed is in the words of an item given up, also when the last reads do not say it
+  for (const [name, x] of [['on the last read', trouble.find(t => t[0] === 'a failed build')[1]], ['before the last reads', await giveUp([broken(), broken(), dark({ runs: {} })], O)]]) ok(/: GIVEN UP, NEEDS A PERSON: build failed; (NOT-YET|CANNOT-TELL) at /.test(x.r.table) && x.said.includes('NEED YOU:\n- #9101 python: build failed; open 2 nights; checks abandoned'), `1631 c: a build that failed, seen ${name}: the table and the message name it`, `${x.rec.why}\n${x.said}`);
+  ok(trouble.filter(([n]) => n !== 'a failed build').every(([, x]) => !x.rec.known && !/build failed/.test(x.said)), '1631 c: no failure is named where none is known');
+  // d. a shortened record still says which merge it is of, and whether that is a revert
+  const short2 = { items: Object.fromEntries([filled('r', { recovery: true, merge_commit: S0, known: 'build failed', final: false }, 9000)]), done: {} }; V.fitMemory(short2, { max_items_kept: 9, max_state_bytes: 9000 }, () => true, () => '');
+  ok(short2.items.r.compacted && short2.items.r.recovery === true && short2.items.r.merge_commit === S0 && short2.items.r.known === 'build failed', '1631 d: a shortened record keeps recovery, merge_commit and what failed', JSON.stringify(short2.items.r));
 
   const mine = await giveUp(fly(noOwner), { ...F, own: true });
   ok(!mine.rec.gave_up && !mine.rec.unchecked && mine.rec.needs_person && / 1 need you,/.test(mine.said), '1631 c: the lane\'s own merge always asks', mine.said);
