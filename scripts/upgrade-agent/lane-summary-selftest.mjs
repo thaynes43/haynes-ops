@@ -179,6 +179,10 @@ section('3. waiting items, combined reasons and fixed vocabulary');
   ok(lines(t).filter(l => l === 'NEED YOU:').length === 1, 'one waiting heading');
   ok(m.morning.facts.waits.needs_person[0].why === 'pin not built' && m.morning.facts.waits.awaiting_pin[0].why === 'pin PR is blocked', 'raw waiting explanations stay in facts');
   ok(m.morning.facts.waits.blocked.find(x => x.pr === 4757).why.includes('Build and Push ControlFoley'), 'failed workflow name stays in facts');
+  // OP1601: the verifier adds the apps whose check is switched off in git to a record's why
+  const open = note => Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`u${i}`, vrec(4900 + i, `registry/app-${i}`, { verdict: 'not-yet', final: false, needs_person: true, nights: ['2026-11-12', '2026-11-13'], why: `NEEDS A PERSON: open on 2 nights; not yet${note}` })]));
+  const plain = compose({ verify: open('') }), noted = compose({ verify: open(`; not checked: switched off in git (${Array.from({ length: 40 }, (_, i) => `app-${i}`).join(', ')})`) });
+  ok(noted.morning.text === plain.morning.text && bytes(noted.morning.text) <= 1000 && noted.morning.facts.waits.needs_person.every(x => /^not yet; not checked: /.test(x.why) && [...x.why].length <= rules.night.summary.max_reason_chars), 'an unchecked app in twelve reasons does not lengthen the message, and each stored reason stays within its limit', noted.morning.text);
   const own = vrec(4811, 'upgrade-shepherd', { verdict: 'not-yet', final: false, needs_person: true, nights: ['a', 'b'], pin: { state: 'awaiting' }, facts: [{ fact: 'pin', detail: 'pin PR blocked' }] });
   const both = compose({ verify: { own }, records: [{ pr: 4811, package: 'upgrade-shepherd', lane: 'LANE-B-OWNER', class: 'major' }] });
   ok(first(both).includes('1 need you'), 'overdue, pin and owner reasons count as one PR');

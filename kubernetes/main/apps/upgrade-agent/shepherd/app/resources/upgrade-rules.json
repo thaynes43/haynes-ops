@@ -426,6 +426,28 @@
         ]
       },
       {
+        "id": "gatus-map-test",
+        "source": ".github/workflows/gatus-map-test.yml",
+        "workflow": "Gatus map test",
+        "filter": "on.pull_request.paths",
+        "paths": [
+          "kubernetes/main/apps/**/*gatus*.yaml",
+          "kubernetes/main/apps/**/kustomization.yaml",
+          "kubernetes/main/apps/**/ks.yaml",
+          "kubernetes/shared/components/gatus/**",
+          "kubernetes/shared/components/common/gatus/**",
+          "kubernetes/main/apps/upgrade-agent/shepherd/app/resources/upgrade-rules.json",
+          "kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs",
+          "scripts/upgrade-agent/gatus-map-selftest.mjs",
+          "scripts/tests/studio-release/install-flux.sh",
+          ".github/workflows/gatus-map-test.yml"
+        ],
+        "checks": [
+          "Gatus Map Matches Git"
+        ],
+        "note": "OP1601: compares night.verify.gatus_endpoints with every Gatus definition in git. Not a required check."
+      },
+      {
         "id": "gpu-cap-test",
         "source": ".github/workflows/gpu-cap-test.yml",
         "workflow": "Card B startup cap tests",
@@ -1282,6 +1304,20 @@
       "max_replacements": 3,
       "prometheus_restart_slack_seconds": 300,
       "gatus_sample_max_age_seconds": 300,
+      "gatus_endpoints": {
+        "ai/ollama-prime-gatus-ep": { "names": ["ollama-prime"], "off": ["ollama-prime"] },
+        "frontend/cigar-journal-gatus-ep": { "names": ["cigar-journal", "cigar-journal-mcp"] },
+        "frontend/haynesnetwork-gatus-ep": { "names": ["haynesnetwork", "haynesnetwork-mcp", "haynesnetwork-oauth-metadata"] },
+        "frontend/panel-trial-gatus-ep": { "names": ["panel-trial", "panel-trial-probe"] },
+        "frontend/wowforever-gatus-ep": { "names": ["wowforever", "wowforever-mcp"] },
+        "home-automation/panel-gateway-gatus-ep": { "names": ["panel-gateway-shell", "panel-gateway-unlisted", "panel-gateway-upstream"], "other": { "panel-gateway-upstream": "another-system" } },
+        "network/traefik-external-dashboard-gatus-ep": { "names": ["traefik-external-dashboard"], "other": { "traefik-external-dashboard": "dns" } },
+        "network/traefik-internal-dashboard-gatus-ep": { "names": ["traefik-internal-dashboard"], "other": { "traefik-internal-dashboard": "dns" } },
+        "observability/prometheus-gatus-ep": { "names": ["prometheus"], "other": { "prometheus": "dns" } },
+        "rook-ceph/rgw-gatus-ep": { "names": ["rgw"], "other": { "rgw": "dns" } },
+        "rook-ceph/rook-dashboard-gatus-ep": { "names": ["rook"], "other": { "rook": "dns" } }
+      },
+      "gatus_endpoints_note": "OP1601. What the Gatus definitions declare (<namespace>/<ConfigMap>), only where it is not exactly one endpoint named <APP> that is switched on and tests the app: names is every endpoint the ConfigMap declares, off the ones with enabled: false, other the ones that prove nothing about the app, each with its reason: dns (it only asks DNS for a name) or another-system (panel-gateway-upstream asks whether Home Assistant is up). The lane may not read these ConfigMaps, so the verifier takes the names from here. A name without a series is cannot-tell; an off name is said as not checked, unless it has a series, which then decides; an other name is no proof when it passes and cannot-tell when it does not, never a failure. An app with only off and other names has no check of its own: while those others pass, app-check is not-applicable and names them as not checked. The pilot does not read this map. An invalid map makes app-check cannot-tell. scripts/upgrade-agent/gatus-map-selftest.mjs renders every definition in git and fails when it differs from this map.",
       "max_state_bytes": 131072,
       "note": "Story 553, facts not clocks (Tom's ruling Q-548-04), fixed after the review of PR 4880: failed, the update's own regression, needs positive evidence that the update did it; where the evidence is only absence, or points elsewhere, the verdict is not-yet or cannot-tell, shown in data.verify_table with what it waits for and since when, and marked needs a person once it stays open on needs_person_after_nights of the lane's nights and needs_person_min_ticks of its ticks; a practice item then is given up (kept, not judged again). night-verify.mjs, once per tick before upgrade selection and before the history write, judges each update the history (upgrade-ledger) holds in merged_unverified or awaiting_pin: source (Flux's GitRepository revision contains the merge), applied (the target's own Kustomizations applied a revision that contains it and are Ready; chain and appliers settled, as the settle gate reads them), helmreleases (settled, last release deployed; failing on two reads at least min_stable_seconds apart is not-applied; a failing Kustomization of the target likewise fails only on two reads), pods (in pods made since the merge the update's containers are not in CrashLoopBackOff or failing to pull; a container start error on two such reads fails; elsewhere, or a Pending pod, is cannot-tell), alerts (no critical alert of the target or its chain that started at or after the merge; one that started within prometheus_restart_slack_seconds of a Prometheus restart after the merge is cannot-tell), image (the update's containers run the new version, digest or tag by the update type the history recorded; or a CronJob template, or the HelmRelease's chart), exercised (a Job from the new template of such a CronJob completed since the merge), rollout (each Deployment, StatefulSet and DaemonSet in the inventories has pods of one template, none terminating, all Ready) and stable (the pods recorded when the rollout was complete are read again at least min_stable_seconds later on the tick's own clock: still Ready, no more restarts of the update's containers; a restart on a node that rebooted or was not Ready since the record, or a pod moved while Ready, is recorded again, not failed; a workload whose pods are replaced max_replacements times after they were not Ready or restarting is churn; once passed, stable stays passed). An own image whose digest pin Renovate auto-merges is verified through its pin: the history item that updates the image, made (its PR's last commit) after the source's build run started, whose commit changes one of its pins files. Before the pin has merged nothing is failed: a failed or cancelled build, a blocked pin PR or no pin keep the item awaiting its pin with the reason; only its rollout after the pin can fail. Every verdict lists the other changes on main since the merge that reach the target, its chain or a cluster-wide part (night-merge.mjs otherChanges), and earlier merges to the same scope not verified yet; a failure with one, or with that list unreadable, is cannot-tell-which-change. practice: verdicts on merges the lane did not make, merged at or after the first commit on main that added night-verify.mjs; they go to upgrade-lane-state (data.verify and data.verify_table under field manager upgrade-night-verify, written at the end of the tick) and never to the history. write_history_events: the lane's own merges' verdicts become history events (verified, verification-failed, escalated, awaiting-pin) only when true; git ships false. Per tick at most max_items_per_tick items (least recently judged first), one commit-range read of at most max_range_commits commits, and no read once the tick has run time_budget_seconds, inside the commit-range read and the per-merge reads too. data.verify keeps at most max_items_kept records within max_state_bytes: final records go first, an open record keeps its recorded pods (its details are cut), then the oldest done entries go, and an open record last."
     },
