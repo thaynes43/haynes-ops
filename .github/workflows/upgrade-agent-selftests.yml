@@ -117,7 +117,7 @@ jobs:
         run: nice -n 19 node scripts/upgrade-agent/lane-summary-selftest.mjs
 
   # The dry-run tick against stubs, in parts that run at the same time (OP1638): in one run it
-  # took 9 to 15 minutes. The test holds the number of parts and refuses another total, and
+  # took 11 to 15 minutes. The test holds the number of parts and refuses another total, and
   # the total and the part come from this matrix, so a part left out here fails the others.
   tick:
     name: Upgrade Agent Selftests - Night lane tick, part ${{ matrix.part }}

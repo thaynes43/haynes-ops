@@ -3462,7 +3462,7 @@ the two shared shell sources the selftests execute (`coordination-lib.sh`,
   `scripts/tests/upgrade-exporter/run.py`, with a promtool pinned by version and sha256.
 
 **The dry-run tick runs in parts (OP1638).** In one run `lane-night-dryrun-selftest.mjs` takes
-about 8 minutes in a session and 9 to 15 in CI, because each tick starts some 60 processes.
+about 9 minutes in a session and 11 to 15 in CI, because each tick starts some 60 processes.
 `--part 2/4` runs the sections of part 2, and without it all of them run. A section is
 `await part(2, '<its name>', async () => { … })` in the test, so it is in exactly one part.
 
