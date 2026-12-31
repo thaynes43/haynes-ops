@@ -1776,7 +1776,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   mem.at = iso(now);
   const mergedAt = new Map(cands.list.map(c => [memoryKey(c), c.merged_at]));
   const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '',
-    r => (r.needs_person || r.unchecked || r.verdict === 'failed') && nightOf(Date.parse(r.verdict_at), rules.night?.timezone) === nightOf(now, rules.night?.timezone));
+    r => (r.needs_person || r.unchecked || r.verdict === 'failed') && Number.isFinite(Date.parse(r.verdict_at)) && nightOf(Date.parse(r.verdict_at), rules.night?.timezone) === nightOf(now, rules.night?.timezone));
   Object.assign(sum, fit.counts);
   sum.kept_final = Object.keys(mem.done).length;
   sum.events_for_history = ev.length;
