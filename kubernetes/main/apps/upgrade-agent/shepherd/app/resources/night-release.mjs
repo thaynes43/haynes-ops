@@ -151,14 +151,17 @@ export const blocks = (f, entry) => f.result !== 'pass' && !(f.result === 'not-a
 export async function releaseFacts({ entry, decision, merged, digest }, ctx) {
   const facts = [], say = (fact, result, detail) => { facts.push({ fact, result, detail }); };
   let files = ctx.filesOf(entry.merge_commit), own = null;
-  const ce = files && L.clusterEffect(files, ctx.rules), notes = [];
+  const ce = files && L.clusterEffect(files, ctx.rules), notes = [], images = ce?.own_images ?? [];
   // our own image reaches the cluster by its pin, which the verifier finds
   if (ce?.effect === 'delayed') {
     own = await V.judge({ merge_commit: entry.merge_commit, merged_at: merged, files, packages: [] }, ctx);
     facts.push(own.facts[0]);
     files = own.pin?.commit && ctx.filesOf(own.pin.commit);
     notes.push('our own image: the versions inside it were not checked');
+    if (own.pin?.build?.state !== 'success') notes.push('its own build is not known to have succeeded, so the pin can carry an older one');
   }
+  // the facts follow one pin, or the app: what they leave out is said
+  if (images.length > (own ? 1 : 0)) notes.push(`it changed ${own ? 'more than one' : 'the source'} of our own images (${images.join(', ')}): ${own ? 'only the first pin found was checked' : 'not checked'}`);
   if (!files || !ctx.ks || !ctx.hr) say('applied', 'unreadable', files ? 'kustomizations or helmreleases' : `the files of ${short(entry.merge_commit)}`);
   else {
     const sc = M.settleScope({ cluster_effect: 'immediate', targets: L.clusterEffect(files, ctx.rules).targets }, ctx.ks, ctx.hr);

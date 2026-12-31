@@ -982,6 +982,16 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
     'OP1604 own image: every fact of the pinned image passes, and what was not checked is said', JSON.stringify(fine));
   const newerPin = await free(w6n, [src, pin, pin2]);
   ok(newerPin?.ok && newerPin.checks.some(c => /^image: pass \(.*was replaced by a newer build/.test(c)), 'OP1604 own image: a later pin of a newer build is as good', JSON.stringify(newerPin));
+  // the facts follow one pin: a second own image of the merge, and a build that is not known as good, are said
+  const twoImages = pinned(); twoImages.extraCommits[0].files.push('scripts/blender-authoring/Dockerfile');
+  const blender = rules.own_images.find(x => x.id === 'blender-authoring');
+  twoImages.oldCommits.push({ sha: 'ba'.repeat(20), at: '2026-10-01T05:00:00Z', subject: 'feat: the other app', pr: 8002, files: [...blender.pins], patches: Object.fromEntries(blender.pins.map(f => [f, `@@ -0,0 +1,3 @@\n+image:\n+  repository: ${blender.image}\n+  tag: 0.1.1@sha256:${'1'.repeat(64)}`])) });
+  const TWO = 'it changed more than one of our own images (audio-authoring, blender-authoring): only the first pin found was checked', LATE = 'its own build is not known to have succeeded, so the pin can carry an older one', two = await free(twoImages);
+  ok(two?.ok && two.notes.includes(TWO) && two.notes.includes(UNSEEN) && !fine.notes.some(x => x === TWO || x === LATE), 'OP1604 own image: a merge that changed two of them says that one pin was checked, and only then', JSON.stringify(two));
+  for (const [name, edit] of [['failed', w => { w.runs[S][0].conclusion = 'failure'; }], ['is still running', w => { w.runs[S][0].status = 'in_progress'; }], ['cannot be read', w => { w.runs = {}; }]]) {
+    const w = pinned(); edit(w); const r = await free(w);
+    ok(r?.ok ? r.notes.includes(LATE) : /^pin: /.test(r?.why), `OP1604 own image: a pin although the build of the merge ${name}: said, or no release`, JSON.stringify(r));
+  }
   // a CronJob of it: names the same build as the pods, and its newest Job since the merge ran that build
   const job = (d, made = LATER, cond = 'Complete') => ({ metadata: { name: `${DEV}-1`, namespace: 'dev', creationTimestamp: made, ownerReferences: [{ kind: 'CronJob', name: DEV }] }, spec: { template: { spec: { containers: [{ name: 'tool', image: AT(d) }] } } }, status: { completionTime: made, conditions: [{ type: cond, status: 'True' }] } });
   const cron = (named, jobs, edit = () => {}, w = pinned()) => { w.pods.dev.cronjobs = { items: [{ metadata: { name: DEV, namespace: 'dev' }, spec: { schedule: '0 3 * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'tool', image: AT(named) }] } } } } }, status: {} }] }; w.pods.dev.jobs = { items: jobs };
@@ -2093,7 +2103,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   ok(mixed2.ok && mixed2.notes.join('|') === NONE && mixed2.checks.some(c => /^exercised: pass /.test(c)), 'OP1604: ... not when the update names the image of that CronJob too', JSON.stringify(mixed2));
   // a merge that changes an app and the source of one of our own images: the app is what it changed in the cluster
   const wide2 = await ask(good(() => {}, { sha: 'b7'.repeat(20), at: '2026-11-13T12:30:00Z', subject: 'chore: two', pr: 9107, files: ['kubernetes/main/apps/media/seerr/app/helmrelease.yaml', 'scripts/audio-authoring/Dockerfile'] }), { merge_commit: 'b7'.repeat(20) });
-  ok(wide2.ok && wide2.notes.length === 0 && !wide2.checks.some(c => /^pin/.test(c)), 'OP1604: a merge that changes an app and one of our own images is judged by the app', JSON.stringify(wide2));
+  ok(wide2.ok && wide2.notes.join('|') === 'it changed the source of our own images (audio-authoring): not checked' && !wide2.checks.some(c => /^pin/.test(c)), 'OP1604: a merge that changes an app and one of our own images is judged by the app, and says so', JSON.stringify(wide2));
   const plan = { item: `renovate-pr:${'1'.repeat(24)}`, pr: 4873, status: 'check', entry: { item: `renovate-pr:${'1'.repeat(24)}`, pr: 4873, reason: 'healthy', evidence: 'https://example.com/note', ...CHART }, decision: { sha: DECIDED, at: iso(D0), by: { kind: 'hand', login: 'haynes-dev-bot[bot]' }, pr: 9100 }, attempt: 1, drill: false, back: false, digest: false };
   const told = R.decideRelease(plan, withCron, { repo: REPO, at: iso(T1), mode: 'dryrun', write: true }), { event: ofChart, ...rest } = told;
   ok(ofChart.reason === `released through #9100: healthy; ${NONE}; ${UNREAD}` && R.releaseLines({ ...rest, status: 'written' })[0].includes(`; ${UNREAD}; `), 'OP1604: ... in the reason of the event and in the log line', JSON.stringify([ofChart.reason, R.releaseLines({ ...rest, status: 'written' })]));

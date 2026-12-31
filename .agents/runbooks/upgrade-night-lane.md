@@ -2321,7 +2321,7 @@ What the lane checks before it writes:
   succeeded**, with the digest that the CronJob names now, if it names one. Only Jobs made after the held merge count. A CronJob that has not run since then, whose
   last Job failed, that is suspended, or whose Jobs cannot be read holds the release (the log line says
   `exercised`). `"app_check": "none"` does not excuse it. A suspended CronJob holds a release until
-  someone resumes it (`dev/audio-authoring-provision` is one today). After a chart update the lane reads
+  someone resumes it (`dev/audio-authoring-provision` and `upgrade-agent/cigar-curation` on 2026-12-31). After a chart update the lane reads
   no Jobs, as in its verdicts, and says `the runs of its CronJobs were not read`.
 - The pods have been Ready for `min_stable_seconds` (600), and no other apps are failing together.
 
@@ -2334,7 +2334,10 @@ answers. Say in the note how you checked it. This never excuses a check that is 
 and the app gets the new build when main pins its digest. The lane looks for that pin as in its verdicts,
 waits until it is merged, and then checks the build that runs: the pinned one or a later one. A CronJob of
 it must name the same build as the pods. The lane cannot see the versions inside the image. So `runs` is your word for them, and the log line and the event say
-`the versions inside it were not checked`. An image without such a pin (`"cluster_effect": "none"` in
+`the versions inside it were not checked`. They also say when the merge changed more than one of our
+images (only the first pin found was checked: check the other one yourself), and when the merge's own
+build is not known to have succeeded (the pin can then carry an older build). If somebody took the pin
+back by hand, the lane says `image: fail` and waits for a newer pin. An image without such a pin (`"cluster_effect": "none"` in
 `upgrade-rules.json`) cannot be released.
 
 **Tags without an order**, such as `RELEASE.2026-08-01`, and digests: the lane cannot tell which of two is
