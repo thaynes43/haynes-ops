@@ -12,8 +12,9 @@ kubectl -n upgrade-agent get configmap unifi-inventory -o 'jsonpath={.data.inven
 forward while the same name, model and installed version continue to report an
 offer. The clock resets if the offer disappears, the device is renamed or its
 firmware changes. A failed integration read leaves the previous inventory intact.
-The short status line lives in `summary.txt` and the Job log. The existing morning
-digest only consumes the PR lane's summary.
+The short status line lives in `summary.txt` and the Job log. The morning message of the
+night lane has one line about it when an update has waited 7 days or the inventory is older
+than 2 days: [the runbook](../../.agents/runbooks/upgrade-night-lane.md), "The morning summary".
 
 On failure, the Job logs a `STOP` with the failing stage. The inventory stages
 are `configmap-read`, `mcp-connect`, `mcp-list`, `report`, and `configmap-write`.

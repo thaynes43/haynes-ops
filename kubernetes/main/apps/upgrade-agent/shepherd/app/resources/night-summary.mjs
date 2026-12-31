@@ -153,9 +153,10 @@ function shortReason(klass, reason) {
 // from the tick's pilot shadow; undefined adds nothing), owed ([{ pr, state }]: the lane's
 // own merges whose verdict or revert is still open), held ([{ item, pr, state }]: those that hold
 // the lane until a person settles them, run-night.mjs heldItems) and pilotNight (OP556, only a live run on
-// the pin's night: { pr, name, in_time, late, why }) }.
+// the pin's night: { pr, name, in_time, late, why }) and unifi (OP1606: the data of ConfigMap
+// unifi-inventory, null when it is not there; undefined adds nothing) }.
 export const SHADOW_FACTS_MAX = 40;
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed = null, held = null, pilotNight }) {
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed = null, held = null, pilotNight, unifi }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -168,6 +169,7 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   const listed = names => ({ count: names?.length ?? null, names: (names ?? []).map(name => clean(name, N)) });
   if (pendingApproval !== undefined) facts.renovate_pending_approval = listed(pendingApproval);
   if (awaitingSchedule !== undefined) facts.renovate_awaiting_schedule = listed(awaitingSchedule);
+  if (unifi !== undefined) facts.unifi = unifiFacts(unifi);
   if (dashboardAt !== undefined) facts.renovate_issue_updated_at = Number.isFinite(Date.parse(dashboardAt)) ? iso(Date.parse(dashboardAt)) : null;
 
   const itemOf = pr => Object.values(doc?.items || {}).find(i => i?.pr === pr) || {};
@@ -272,6 +274,29 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     if (pilotShadow?.error || !Array.isArray(pilotShadow?.prs)) facts.pilot_shadow_error = clean(pilotShadow?.error || 'the pilot shadow gave no answer this tick', R * 2);
   }
   return facts;
+}
+
+// OP1606: the device updates that the nightly UniFi job lists (scripts/upgrade-agent/unifi-runner.md).
+// The list and the job's last run have a time each: a new list can stand beside an old run.
+const time = s => { const t = Date.parse(s); return Number.isFinite(t) ? iso(t) : null; };
+function unifiFacts(data) {
+  const devices = parse(data?.['inventory.json']), run = parse(data?.['last-run.json']), observed_at = time(data?.observed_at);
+  if (!Array.isArray(devices) || !devices.length || !observed_at) return { updates: null };
+  const open = devices.filter(d => d?.firmwareUpdatable === true);
+  return { updates: open.length, oldest_since: open.map(d => time(d.firstSeen)).filter(Boolean).sort()[0] ?? null, offline: devices.filter(d => d?.online === false).length,
+    observed_at, last_run_at: time(run?.at), outcome: clean(run?.outcome, 20) || null, live: typeof run?.live === 'boolean' ? run.live : null };
+}
+
+// One line, only when an update has waited 7 days or the list is older than 2 days. "Practice
+// mode" stands in it, because a job that installs nothing must not read like "nothing to do".
+export function unifiLine(u, now) {
+  if (!u) return null;
+  if (u.updates === null) return 'UniFi: the list of device updates cannot be read';
+  const days = at => Math.floor((now - Date.parse(at)) / 86400e3), waits = u.oldest_since ? days(u.oldest_since) : 0;
+  const stale = at => at && now - Date.parse(at) > 2 * 86400e3, old = stale(u.observed_at);
+  if (waits < 7 && !old) return null;
+  const mode = u.live === true ? '' : u.live === false ? ' (practice mode)' : ' (mode unknown)';
+  return `UniFi: ${u.updates} update${u.updates === 1 ? ' waits' : 's wait'}${u.updates ? `, oldest ${waits} day${waits === 1 ? '' : 's'}` : ''}${mode}${old ? `; list is ${days(u.observed_at)} days old` : stale(u.last_run_at) ? `; last run ${days(u.last_run_at)} days ago` : ''}`;
 }
 
 // ── the text ────────────────────────────────────────────────────────────────────────
@@ -389,7 +414,15 @@ export function claimWords(c) {
   return 'fix unclaimed';
 }
 
-export function composeText(facts, { now, cfg, tz, finished, records }) {
+// The UniFi line stands above UPGRADED and below all the rest. If it does not fit there, the
+// message is the one without it, so it never takes the place of a line that needs a person.
+export function composeText(facts, context) {
+  const line = unifiLine(facts.unifi, context.now);
+  const added = line && composeLines(facts, context, line);
+  return added && added.text.split('\n').includes(line) ? added : composeLines(facts, context);
+}
+
+function composeLines(facts, { now, cfg, tz, finished, records }, unifi) {
   const historyKnown = !facts.unreadable.some(u => u.startsWith('the history'));
   const checksKnown = !facts.unreadable.some(u => u.startsWith('the verifier'));
   const waits = waitGroups(facts.waits ?? {}, records, cfg);
@@ -456,6 +489,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
   group('PR CHECKS:', waits.ci);
   group('HELD:', waits.held);
   group('WAITING:', waits.waiting);
+  if (unifi) lines.push(unifi);
   // This is activity during the span, not a live inventory: explicitly mark a rolled-back
   // target. Recovery timestamps must not make a later re-merge look reverted. Older facts
   // have only at, which is the best timestamp available for their revert.
@@ -525,12 +559,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight, unifi }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight, unifi });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.
