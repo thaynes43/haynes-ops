@@ -41,6 +41,8 @@ func TestPodExecGrantAdmission(t *testing.T) {
 			targetLabels: obj{"app.kubernetes.io/managed-by": "goauthentik.io"}, allow: true, lookups: []string{"grant", "pod"}},
 		{name: "exact postgres16 target", targetNamespace: "database", targetAccount: "postgres16",
 			targetLabels: obj{"cnpg.io/cluster": "postgres16"}, allow: true, lookups: []string{"grant", "pod"}},
+		{name: "exact postgres16-pgvecto target", targetNamespace: "database", targetAccount: "postgres16-pgvecto",
+			targetLabels: obj{"cnpg.io/cluster": "postgres16-pgvecto"}, allow: true, lookups: []string{"grant", "pod"}},
 		{name: "other pod", edit: func(f *fixture, _, _ obj) { f.name = "other" }, lookups: []string{"grant"}},
 		{name: "other namespace", edit: func(f *fixture, _, _ obj) { f.namespace = "other" }, lookups: []string{"grant"}},
 		{name: "other container", edit: func(f *fixture, _, _ obj) { f.new["container"] = "sidecar" }, lookups: []string{"grant"}},

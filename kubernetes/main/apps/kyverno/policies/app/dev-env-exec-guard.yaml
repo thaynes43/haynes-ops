@@ -42,6 +42,7 @@
 # pod labels. Authentik servers and outposts share network/default. The Helm chart
 # sets the server/worker template labels, Authentik sets the outpost labels, and
 # CloudNativePG sets the postgres16 labels.
+# OP1602 H2 applies both checks to postgres16-pgvecto, which shares the postgres16 superuser Secret.
 # dev-env-agent can delete Pods but cannot patch their labels. An approved workloads
 # grant can edit Pod labels in its granted namespace. The worker and postgres16
 # ServiceAccounts cannot change on an existing Pod. The agent guard keeps baseline
@@ -114,7 +115,7 @@ spec:
          'upgrade-agent/alert-responder', 'upgrade-agent/upgrade-shepherd',
          'upgrade-agent/upgrade-health-gate', 'upgrade-agent/cigar-curation',
          'database/cloudnative-pg', 'database/dragonfly-operator-controller-manager',
-         'database/postgres16',
+         'database/postgres16', 'database/postgres16-pgvecto',
          'network/multus', 'network/traefik-external', 'network/traefik-internal',
          'network/cloudflare-tunnel', 'network/cloudflare-tunnel-sigoalumni',
          'network/external-dns-cloudflare', 'network/authentik',
@@ -144,6 +145,7 @@ spec:
            'labels': {'app.kubernetes.io/name': 'authentik', 'app.kubernetes.io/instance': 'authentik'}},
           {'target': {'name': 'Authentik outpost', 'namespace': 'network'}, 'labels': {'app.kubernetes.io/managed-by': 'goauthentik.io'}},
           {'target': {'name': 'postgres16', 'namespace': 'database'}, 'labels': {'cnpg.io/cluster': 'postgres16'}},
+          {'target': {'name': 'postgres16-pgvecto', 'namespace': 'database'}, 'labels': {'cnpg.io/cluster': 'postgres16-pgvecto'}},
         ].filter(selector, selector.target.namespace == variables.pod.metadata.namespace &&
           selector.labels.all(label, variables.pod.metadata.?labels.orValue({})[?label].orValue('') == selector.labels[label]))
     - name: serviceAccount

@@ -25,7 +25,12 @@ func TestIdentityPodConnections(t *testing.T) {
 		{"authentik-wrong-name", "network", "default", obj{"app.kubernetes.io/name": "other", "app.kubernetes.io/instance": "authentik"}, ""},
 		{"authentik-wrong-instance", "network", "default", obj{"app.kubernetes.io/name": "authentik", "app.kubernetes.io/instance": "other"}, ""},
 		{"outpost-wrong-manager", "network", "default", obj{"app.kubernetes.io/managed-by": "other"}, ""},
-		{"postgres16-pgvecto", "database", "postgres16-pgvecto", obj{"cnpg.io/cluster": "postgres16-pgvecto"}, ""},
+		{"postgres16-pgvecto", "database", "postgres16-pgvecto", obj{"cnpg.io/cluster": "postgres16-pgvecto"}, "privileged ServiceAccount database/postgres16-pgvecto ("},
+		{"postgres16-pgvecto-labels-removed", "database", "postgres16-pgvecto", nil, "privileged ServiceAccount database/postgres16-pgvecto ("},
+		{"postgres16-pgvecto-label-only", "database", "default", obj{"cnpg.io/cluster": "postgres16-pgvecto"}, "protected pod selector postgres16-pgvecto (OP1599)"},
+		{"ordinary-database-pod", "database", "default", obj{"app": "fixture"}, ""},
+		{"ytdrivarr-postgres16", "downloads", "ytdrivarr-postgres16", obj{"cnpg.io/cluster": "ytdrivarr-postgres16"}, ""},
+		{"postgres16-pgvecto-elsewhere", "downloads", "postgres16-pgvecto", obj{"cnpg.io/cluster": "postgres16-pgvecto"}, ""},
 	} {
 		pod := workload("Pod", "fixture", "")
 		meta := pod["metadata"].(obj)
