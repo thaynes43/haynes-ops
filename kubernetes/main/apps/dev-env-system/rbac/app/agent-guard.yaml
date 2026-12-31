@@ -7,6 +7,7 @@
 #     short list below), mounts no Secret outside the short list, and meets the Pod
 #     Security baseline (not privileged; no hostPath, host network, PID or IPC, hostPort,
 #     added capability, unsafe sysctl, Unconfined seccomp or AppArmor, or unmasked proc);
+#     it mounts only listed PVCs and uses the scheduler instead of setting nodeName;
 #   - Deployment, StatefulSet and DaemonSet patch: only the template annotation
 #     kubectl.kubernetes.io/restartedAt (kubectl rollout restart);
 #   - CronJob patch: only spec.suspend;
@@ -66,6 +67,12 @@ spec:
     # runbook (every ReplicationSource's spec.restic.repository is <app>-volsync-aws-secret).
     - name: allowedSecrets
       expression: "['^[a-z0-9-]+/[a-z0-9-]+-volsync-aws-secret$']"
+    # Exact namespace/claim pairs (OP1603). Audio provisioning writes only its model
+    # cache. The Home Assistant restore check, Immich ML trial and Wan diagnostic read.
+    - name: allowedJobWritableClaims
+      expression: "['dev/audio-authoring-models']"
+    - name: allowedJobReadOnlyClaims
+      expression: "['home-automation/home-assistant-restore-test', 'photos/immich-machine-learning', 'ai/wan-video']"
     # Pod Security Standards "baseline", which these pods must meet whatever Kyverno's
     # pod-security-baseline does (it fails open, and its exceptions match Job names an
     # agent can choose, such as volsync-src-*).
@@ -184,6 +191,21 @@ spec:
       messageExpression: >-
         'dev-env-agent-guard: a Job created by a dev-env agent meets the Pod Security baseline; refused for ' +
         variables.podViolations.join(', ') + ' (DESIGN-001 D-19)'
+      reason: Forbidden
+    # Keep the Job checks in step with identity-guard rule 9. CronJob edits
+    # use the suspend-only validation below.
+    - expression: >-
+        !variables.job || variables.pod.?volumes.orValue([]).all(v,
+          !has(v.ephemeral) && (!has(v.persistentVolumeClaim) ||
+            (request.namespace + '/' + v.persistentVolumeClaim.claimName) in variables.allowedJobWritableClaims ||
+            (v.persistentVolumeClaim.?readOnly.orValue(false) &&
+              (request.namespace + '/' + v.persistentVolumeClaim.claimName) in variables.allowedJobReadOnlyClaims)))
+      message: >-
+        dev-env-agent-guard: Job pod specs may mount only listed PVCs with the required access mode;
+        generic ephemeral volumes are refused (OP1603)
+      reason: Forbidden
+    - expression: "!variables.job || variables.pod.?nodeName.orValue('') == ''"
+      message: "dev-env-agent-guard: Job pod specs must leave nodeName unset (OP1603)"
       reason: Forbidden
     # kubectl rollout restart: the template's restartedAt annotation and nothing else. The
     # API server itself bumps a DaemonSet's deprecated.daemonset.template.generation
