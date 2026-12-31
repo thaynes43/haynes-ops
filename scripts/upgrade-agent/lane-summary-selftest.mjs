@@ -63,6 +63,17 @@ section('1. quiet night and modes');
   const pending = compose({ verify: { a: vrec(1, 'p', { verdict: 'not-yet', final: false, waiting_for: ['stable'] }) } });
   ok(first(pending).endsWith(', 1 still being checked'), 'nonzero checking count appears on line 1');
   ok(pending.morning.facts.checking[0].why === 'stable', 'checking detail survives in facts');
+  // OP1605: held because other apps were down too: named, once, and cut like every other row
+  const heldRec = (pr, extra = {}) => vrec(pr, 'registry/app-' + pr, { verdict: 'not-yet', final: false, others_down: 4, nights: ['2026-11-13'], ...extra });
+  const heldText = compose({ verify: { a: heldRec(1), b: vrec(2, 'p', { verdict: 'not-yet', final: false }) } }).morning.text;
+  ok(heldText.endsWith(', 2 still being checked\nCHECKING:\n- #1 app-1: held: 4 other apps were down too'), 'an update that is held while other apps are down is named, one that only waits is not', heldText);
+  const askText = compose({ verify: { a: heldRec(1, { needs_person: true, verdict: 'cannot-tell' }) } }).morning.text;
+  ok(lines(askText).slice(1).join() === 'NEED YOU:,- #1 app-1: held: 4 other apps were down too; open 1 night', 'one that asks a person stands only under NEED YOU', askText);
+  const heldRows = n => lines(compose({ verify: Object.fromEntries(Array.from({ length: n }, (_, i) => [`h${i}`, heldRec(100 + i)])), records: mfx.records }).morning.text);
+  const rows25 = heldRows(25), from25 = rows25.indexOf('CHECKING:'), after25 = rows25.slice(from25 + 7);
+  ok(rows25.slice(from25 + 1, from25 + 6).every(l => /^- #1\d\d app-1\d\d: held: 4 other apps were down too$/.test(l)) && rows25[from25 + 6] === '- 20 more held' && after25[0] === 'PR CHECKS:' && after25.join() === heldRows(0).slice(-after25.length).join(), 'of 25 held updates five are named and the rest counted; the groups below are not cut', rows25.join(' | '));
+  ok(heldRows(5).filter(l => /held: 4 other/.test(l)).length === 5 && !heldRows(5).some(l => /more held/.test(l)), 'five held updates are all named');
+  ok(!compose({ verify: null }).morning.text.includes('CHECKING'), 'unreadable checks name nothing');
 }
 
 section('1b. UniFi device updates that nobody installs (OP1606)');
