@@ -117,10 +117,10 @@ export function verifyConfig(rules) {
     && int(c.max_range_commits, 1, 250) && int(c.time_budget_seconds, 10, 400) && int(c.min_stable_seconds, 60, 3600) && int(c.needs_person_after_nights, 1, 14) && int(c.needs_person_min_ticks, 1, 100)
     && int(c.max_replacements, 2, 20) && int(c.prometheus_restart_slack_seconds, 30, 1800) && int(c.max_state_bytes, 8192, 262144) && int(c.gatus_sample_max_age_seconds, 60, 1800)
     && sharedOutageOk(c.shared_outage, int);
-  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800; shared_outage: min_apps 2 to 20, window_seconds 900 to 7200, shared_parts a list of kubernetes/main/apps/<domain>/[<app>/]**)' };
+  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800; shared_outage: min_apps 2 to 20, window_seconds 900 to 7200, green_before_merge_seconds 21600 to 604800, shared_parts a list of kubernetes/main/apps/<domain>/[<app>/]**)' };
 }
-// OP1605: { min_apps, window_seconds, shared_parts } and nothing else.
-const sharedOutageOk = (c, int) => !!c && Object.keys(c).sort().join() === 'min_apps,shared_parts,window_seconds' && int(c.min_apps, 2, 20) && int(c.window_seconds, 900, 7200)
+// OP1605: { min_apps, window_seconds, green_before_merge_seconds, shared_parts } and nothing else.
+const sharedOutageOk = (c, int) => !!c && Object.keys(c).sort().join() === 'green_before_merge_seconds,min_apps,shared_parts,window_seconds' && int(c.min_apps, 2, 20) && int(c.window_seconds, 900, 7200) && int(c.green_before_merge_seconds, 21600, 604800)
   && Array.isArray(c.shared_parts) && c.shared_parts.length > 0 && c.shared_parts.every(g => /^kubernetes\/main\/apps\/([a-z0-9-]+\/){1,2}\*\*$/.test(g));
 
 // ── images ──────────────────────────────────────────────────────────────────────
@@ -820,9 +820,16 @@ export function gatusSamples(answer, at, maxAgeSeconds) {
   return rows;
 }
 
-export function gatusQuery(prom, at, maxAgeSeconds) {
+export function gatusQuery(prom, at, maxAgeSeconds, green = false) {
   const q = `gatus_results_endpoint_success[${maxAgeSeconds}s]`;
-  return `${prom}/api/v1/query?query=${encodeURIComponent(q)}&time=${at / 1000}`;
+  return `${prom}/api/v1/query?query=${encodeURIComponent(green ? `max by (key) (max_over_time(${q}))` : q)}&time=${at / 1000}`;
+}
+// The answer to the green query: the keys that passed at least once in the range, or null when it is
+// unreadable. By key, because each restart of Gatus leaves a stored series of the old pod behind.
+export function gatusGreen(answer) {
+  const l = answer?.status === 'success' && answer.data?.resultType === 'vector' && answer.data.result;
+  if (!Array.isArray(l) || !l.length || !l.every(r => typeof r?.metric?.key === 'string' && ['0', '1'].includes(r.value?.[1]))) return null;
+  return new Set(l.filter(r => r.value[1] === '1').map(r => r.metric.key));
 }
 
 const endpointRows = (rows, name) => rows.filter(r => r.name === name &&
@@ -957,26 +964,34 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen =
 // a Gatus check of its own) that failed at one and the same scrape in the window_seconds before
 // `at`: { apps, at } from min_apps on (the worst scrape); { why } when nobody can tell (no answer,
 // or a hole in the samples: Prometheus or Gatus was down); null when fewer failed, or fewer exist.
-export async function outsideDown(sc, ctx, at) {
-  const { min_apps: min, window_seconds: window } = ctx.cfg.shared_outage, hole = ctx.cfg.gatus_sample_max_age_seconds * 1e3;
-  const declared = ctx.cfg.gatus_endpoints, appOf = new Map(), down = new Map();
+// A check that has not passed once since green_before_merge_seconds before the merge is broken for its
+// own reasons and does not count. From the merge (`since`), not from `at`: what this update broke
+// must still count when nobody has repaired it for a day.
+export async function outsideDown(sc, ctx, at, since) {
+  const { min_apps: min, window_seconds: window, green_before_merge_seconds: before } = ctx.cfg.shared_outage, hole = ctx.cfg.gatus_sample_max_age_seconds * 1e3;
+  const declared = ctx.cfg.gatus_endpoints, appOf = new Map();
   if (gatusMapWhy(declared)) return { why: 'night.verify.gatus_endpoints is invalid' };
   for (const id of (ctx.ks?.items || []).map(L.ksId).filter(id => !sc.own.includes(id))) {
     const m = gatusEndpoints({ own: [id] }, ctx.ks, { declared });
     for (const n of m.names) if (!Object.hasOwn(m.other, n)) appOf.set(n, id);
   }
   if (new Set(appOf.values()).size < min) return null;
-  const to = Math.min(ctx.now, at + hole), range = window + Math.ceil((to - at) / 1e3), rows = gatusSamples(await ctx.gatus(to, range), to, range);
+  const to = Math.min(ctx.now, at + hole), range = window + Math.ceil((to - at) / 1e3), rows = gatusSamples(await ctx.gatus(to, range), to, range)?.filter(r => appOf.has(r.name));
   if (!rows) return { why: 'Prometheus Gatus samples unreadable' };
   const times = [to - range * 1e3, to];
-  for (const r of rows.filter(r => appOf.has(r.name))) for (const [t, v] of r.values) {
-    times.push(t * 1e3);
-    if (v === '0') down.set(t, (down.get(t) || new Set()).add(appOf.get(r.name)));
-  }
+  for (const r of rows) times.push(...r.values.map(([t]) => t * 1e3));
   const gap = times.sort((a, b) => a - b).findIndex((t, i) => t - times[i - 1] > hole);
   if (gap > 0) return { why: `no Gatus sample between ${iso(times[gap - 1])} and ${iso(times[gap])}` };
-  const [t, apps] = [...down].sort((a, b) => b[1].size - a[1].size)[0] || [];
-  return apps?.size >= min ? { at: iso(t * 1e3), apps: [...apps].sort() } : null;
+  const worst = counts => {
+    const down = new Map();
+    for (const r of rows.filter(r => counts(r.key))) for (const [t, v] of r.values) if (v === '0') down.set(t, (down.get(t) || new Set()).add(appOf.get(r.name)));
+    const [t, apps] = [...down].sort((a, b) => b[1].size - a[1].size)[0] || [];
+    return apps?.size >= min ? { at: iso(t * 1e3), apps: [...apps].sort() } : null;
+  };
+  const all = worst(() => true);
+  if (!all) return null;
+  const green = gatusGreen(await ctx.gatus(to, before + Math.ceil(Math.max(0, to - since) / 1e3), true));
+  return green ? worst(key => green.has(key)) : { why: `${all.apps.length} other apps failed together at ${all.at}, but whether they had passed since ${before / 3600} h before the merge could not be read` };
 }
 // The facts that a single read fails. Outside the pilot they too count on the second read: in the
 // first minute of an outage no other app is down yet. pods and stable share one memory, because a
@@ -988,7 +1003,7 @@ const ONE_READ = { pods: 'pods', stable: 'pods', alerts: 'alerts', exercised: 'e
 // starts again. For an update of a shared part (Traefik, the CNI, a database) failing apps are no
 // excuse but a question: cannot tell until they answer again, and the next morning message asks a
 // person. The pilot never comes here.
-async function holdShared(rec, sharedPart, sc, ctx) {
+async function holdShared(rec, sharedPart, sc, ctx, since) {
   const fails = rec.facts.filter(f => f.result === 'fail'), prior = ctx.prior || {}, seen = ctx.now - Date.parse(prior.verdict_at) <= CHECK_READ_GAP_MS ? prior.mem?.failing : {};
   const said = o => (o.why ? `cannot tell whether something shared broke (${o.why})` : `${o.apps.length} apps outside this update failed together at ${o.at} (${o.apps.slice(0, 6).join(', ')}${o.apps.length > 6 ? ', ...' : ''}): something shared, or this update, broke them`);
   const gaveUp = fails.find(f => f.fact === 'helmreleases')?.at; // the Kustomization that waits for it fails with it
@@ -996,7 +1011,7 @@ async function holdShared(rec, sharedPart, sc, ctx) {
     const once = f.class !== 'churn' && !(f.fact === 'pods' && f.class === 'not-ready') && ONE_READ[f.fact];
     const read = once ? twice(`once:${once}`, f.detail, f.class, seen, rec.mem.failing, ctx.now, ctx.cfg.min_stable_seconds * 1e3) : { r: 'fail', class: f.class, d: f.detail };
     const when = f.at || (f.fact === 'applied' && gaveUp) || [null], found = [];
-    for (const t of when) found.push(await outsideDown(sc, ctx, t ? Date.parse(t) : ctx.now));
+    for (const t of when) found.push(await outsideDown(sc, ctx, t ? Date.parse(t) : ctx.now, since));
     if (found.includes(null)) { Object.assign(f, { result: read.r, class: read.class, detail: read.d.slice(0, 900) }); continue; }
     Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
     if (found[0].apps) rec.others_down = found[0].apps.length;
@@ -1007,7 +1022,7 @@ async function holdShared(rec, sharedPart, sc, ctx) {
     rec.baseline = { ...rec.baseline, held: true, pods: Object.fromEntries(Object.entries(rec.baseline.pods).map(([uid, p]) => [uid, { ...p, restarts: {} }])) };
     rec.mem.stable = { ...rec.mem.stable, last: {} };
   }
-  const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now) : null;
+  const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now, since) : null;
   if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.others_down = o.apps?.length; rec.ask_now = !!o.apps; }
 }
 
@@ -1344,7 +1359,7 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     return finish(rec, cand, ctx);
   }
   const sharedPart = clusterWide.length > 0 || L.clusterWide(change.files, { cluster_wide_targets: [{ id: 'shared', globs: ctx.cfg.shared_outage.shared_parts }] }).length > 0;
-  const done = async () => { if (!cand.pilot) await holdShared(rec, sharedPart, sc, ctx); for (const f of rec.facts) delete f.at; return finish(rec, cand, ctx); };
+  const done = async () => { if (!cand.pilot) await holdShared(rec, sharedPart, sc, ctx, Date.parse(cand.recovery?.at ?? change.merged_at)); for (const f of rec.facts) delete f.at; return finish(rec, cand, ctx); };
   const ap = factApplied(m, sc, ctx, seen.failing, rec.mem.failing, cand.recovery?.at ?? change.merged_at);
   rec.facts.push(ap);
   const w = workloadsOf(sc, ctx.ks, ctx.hr);
@@ -1609,12 +1624,12 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const promStart = Number.isFinite(Date.parse(rt?.data?.startTime || '')) ? rt.data.startTime : null;
     const gatusCache = new Map();
     let gatusDown = false; // OP1605: after one unreadable answer the tick asks no more about other apps
-    const gatus = async (at, others = null) => {
-      const range = others ?? cfg.gatus_sample_max_age_seconds, key = `${at}/${range}`;
+    const gatus = async (at, others = null, green = false) => {
+      const range = others ?? cfg.gatus_sample_max_age_seconds, key = `${at}/${range}/${green}`;
       if (!gatusCache.has(key)) {
         if (left() <= 0) { budgetHit = true; return null; }
         if (others && gatusDown) return null;
-        gatusCache.set(key, Promise.resolve(gj(gatusQuery(prom, at, range))).catch(() => null));
+        gatusCache.set(key, Promise.resolve(gj(gatusQuery(prom, at, range, green))).catch(() => null));
       }
       gatusDown ||= await gatusCache.get(key) === null;
       return gatusCache.get(key);

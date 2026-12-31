@@ -2052,6 +2052,12 @@ one and the same sample, in the `window_seconds` (2700) before the tick. For a f
 critical alert and a HelmRelease that gave up, it is the 45 minutes before *that* happened and
 the 5 minutes after it.
 
+A check that has not passed once since `green_before_merge_seconds` (24 hours) before the merge
+was broken already and does not count. When 3 or more apps are down, one more Prometheus query
+asks for this. The 24 hours end at the merge, not at the tick: what the update itself broke still
+counts when nobody has repaired it a day later. For a recovery it is the first merge, not the
+revert.
+
 | Case | Result |
 | --- | --- |
 | Fewer than 3 other apps failed together | judged by the table above: `failed` |
@@ -2059,7 +2065,7 @@ the 5 minutes after it.
 | The app is still broken more than 45 minutes after the last such sample | `failed` |
 | A HelmRelease gave up, a Job failed or a critical alert began during the outage | held for as long as it lasts, because it may not go away by itself: the next morning message asks a person |
 | The update is of a shared part (`cluster_wide_targets`, or a file under `shared_parts`: Traefik, cloudflared, the databases) | `cannot-tell`, also when its own facts pass: no automatic revert, and the next morning message asks a person. Once the others have answered for 45 minutes it is judged as always, and can be `verified` |
-| Prometheus gave no answer, or no samples for more than 5 minutes, and a fact failed or the part is shared | `cannot-tell` |
+| Prometheus gave no answer (also to the question whether the apps had passed before), or no samples for more than 5 minutes, and a fact failed or the part is shared | `cannot-tell` |
 | A critical alert of a part the app only depends on | `cannot-tell`, always |
 
 In the first minute of an outage the others have not failed yet: on 2026-12-25 a tick at 14:27:45
@@ -3219,7 +3225,7 @@ bash scripts/upgrade-agent/shepherd-stand-aside-selftest.sh  # the shepherd stan
 node scripts/upgrade-agent/lane-pr-records-selftest.mjs      # story 549: the record, whose record, the retry's facts, limits and ledger, the GitHub writes and their kinds (OP1544)
 bash scripts/upgrade-agent/shepherd-prefilter-selftest.sh    # story 549: vet markers count only from our bot (64 real markers, forged copies)
 node scripts/upgrade-agent/lane-history-selftest.mjs         # story 593: the history: events, backfill, comparison, rotation, conflicts, terminal records
-node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery
+node scripts/upgrade-agent/lane-verify-selftest.mjs          # story 553: the verifier on 2026-11-13's merges: each failure mode, not yet, cannot tell, other changes, the pin, practice never in the history; OP1600 on 2026-12-30's objects: older failures, replaced versions, idle runners; OP1601: declared, switched-off and no-proof checks, a vanished series, a failure read twice; OP1605: two real shared outages, an app updated just before them (also one moment before the others fail), its own regression, a shared part's update, a recovery, apps that were broken long before
 node scripts/upgrade-agent/gatus-map-selftest.mjs            # OP1601: night.verify.gatus_endpoints against every Gatus definition in git (needs flux and yq; about 5 s)
 node scripts/upgrade-agent/lane-claim-selftest.mjs           # story 554: one signature on both sides, who claims first, both at once, unreadable claims, the gate's reading on its own clock, a moved signature, triage.sh run, dry-run writes nothing
 node scripts/upgrade-agent/lane-summary-selftest.mjs         # story 554: the morning summary: counts first, reverts, waits, plain words, the 05:45 tick, too long, hostile text (--sample prints 2026-11-13 and a busy night)

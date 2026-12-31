@@ -76,6 +76,13 @@ to 17 other apps down at some point: 16 on the same tick as today, 3 of slskd 30
 | Only outside addresses fail | works the same: 10 such apps |
 | Prometheus or Gatus down for more than 5 minutes | `cannot-tell` |
 | The tick comes 6 seconds before three apps are seen down (14:27:45 on 12-25) | first read: `not-yet`. The second read sees them: held |
+| Three apps have been broken for days | they do not count: `failed`, as if nothing were down |
+
+**Apps that were broken before (added 2026-12-31).** A check counts only if it passed at least once since 24 hours before the merge. Without
+this, three broken apps would switch the lane's blame off for good. Two simpler rules are wrong (ran): "passed earlier in the 45 minutes"
+blames seerr in the middle of the outage of 11-09, and "passed in the 24 hours before the tick" calls a Traefik update that broke every app
+`verified` a day later. In 90 days no check was red for 24 hours. Two new ones had not passed yet, for two minutes. The query is by key,
+because each restart of Gatus leaves a stored series behind; live it took 0.03 s for 69 checks.
 
 ## 4. While the lane holds
 
@@ -118,6 +125,7 @@ check can page, after the usual 10 failures, so each needs approval.** Each new 
 - A real crash loop, restart, alert or failed Job is charged one tick (15 minutes) later than today.
 - A restart in an outage that no tick saw, for example by day, is still charged if the soak was open: a restart is counted, not timed (ran).
 - When Prometheus gives no answer, the morning message only counts the update as still being checked.
+- An app that broke less than 24 hours before the merge, or after it, for its own reasons still counts for as long as it is down.
 - An outage counts from its third app. On 11-09 qbittorrent and slskd failed half an hour before the third, probably for the same reason. Had
   one of them just been updated, it would have been charged.
 

@@ -128,9 +128,12 @@ const world = () => { const controllers = { deployments: { items: [] }, stateful
   const pods = structuredClone(fx.pods); for (const ns of Object.keys(pods)) for (const p of pods[ns].pods.items) p.spec.nodeName = p.spec.nodeName || 'talosw01'; return { controllers, ks: structuredClone(fx.ks), hr: structuredClone(fx.hr), source: structuredClone(fx.source), pods, alerts: structuredClone(fx.alerts), promStart: '2026-11-01T00:00:00Z', nodes: { items: [READY_NODE('talosw01'), READY_NODE('talosw02')] } }; };
 const views = list => list.map(n => fx.prs.find(p => p.number === n));
 const vrules = over => ({ ...rules, night: { ...rules.night, verify: { ...rules.night.verify, ...over } } });
+// OP1605: what Prometheus answers to the green query, from the raw samples of the same range
+const greenOf = m => m && { status: 'success', data: { resultType: 'vector', result: m.data.result.filter(r => r.values.length).map(r => ({ metric: { key: r.metric.key }, value: [0, r.values.some(v => v[1] === '1') ? '1' : '0'] })) } };
 const gjOf = w => async url => {
   if (/\/api\/v1\/query\?/.test(url)) {
-    const u = new URL(url), at = Number(u.searchParams.get('time')) * 1000;
+    const u = new URL(url), at = Number(u.searchParams.get('time')) * 1000, raw = /^max by \(key\) \(max_over_time\((gatus_results_endpoint_success\[\d+s\])\)\)$/.exec(u.searchParams.get('query'))?.[1];
+    if (raw) { w.greenRequests?.push(`${at} ${raw}`); u.searchParams.set('query', raw); return w.greenUnreadable ? null : greenOf(await gjOf(w)(String(u))); }
     if (!u.searchParams.get('query')?.startsWith('gatus_results_endpoint_success[')) throw new Error('unexpected query');
     if (w.gatusRequests) w.gatusRequests.push({ at, query: u.searchParams.get('query') });
     if (w.gatusUnreadable || (w.gatusBeforeUnreadable && at < T1)) return null;
@@ -275,6 +278,9 @@ const withOlder = (w, dir, edit = () => {}) => {
   const partsAi = { shared_outage: { ...rules.night.verify.shared_outage, shared_parts: ['kubernetes/main/apps/ai/**'] } };
   const calmed = await blips(partsAi, m => m === -20), sickOnce = await blips({}, m => m >= 10 && m <= 25, (v, i) => { if (i === 1) podsIn(v, 'ai', 'piper-')[0].status.containerStatuses[0].state = { waiting: { reason: 'CrashLoopBackOff' } }; });
   ok(calmed.path === 'cannot-tell,cannot-tell,verified' && calmed.events === 'recovery-verified', '1605 M1: the healthy recovery of a shared part waits for the other apps, then is verified', JSON.stringify(calmed));
+  // the first merge, not the revert, is where an app must have worked before: here it is hours older (6 h instead of 24)
+  const firstMerge = (Date.parse(views([pr])[0].mergedAt) - T1) / 60e3, stillRed = await blips({ shared_outage: { ...partsAi.shared_outage, green_before_merge_seconds: 21600 } }, m => m >= firstMerge + 5);
+  ok(firstMerge < -370 && stillRed.path === Array(6).fill('cannot-tell').join() && !stillRed.events, '1605 h: the recovery of a shared part is not verified while the apps that the first merge broke are down', JSON.stringify([firstMerge, stillRed.path, stillRed.events]));
   ok(sickOnce.events === 'recovery-verified', '1605 M1: the recovery of an ordinary app that crash loops in an outage waits, then is verified', JSON.stringify(sickOnce));
   // story 1600: neither new answer excuses a recovery
   const mergedAt = Date.parse(d.merged_at ?? views([pr])[0].mergedAt);
@@ -1570,7 +1576,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
       w.ks.items.push(...checked(checkedIds.filter(id => id !== asId && !ksOf(w, id))));
       w.gatusAt = (to, seconds) => { // on the real minutes; seerr plays `as`, which then has no series of its own
         const all = minutes(to, seconds, t0 + shift, (key, name, t) => {
-          const at = hhmm(t - shift), says = (name === 'seerr' ? check?.(at) : null) ?? gatus?.(key, at) ?? failed[name === 'seerr' && as ? as : key]?.[(t - t0 - shift) / 60e3] !== '0';
+          const at = hhmm(t - shift), says = (name === 'seerr' ? check?.(at) : null) ?? gatus?.(key, at, t) ?? failed[name === 'seerr' && as ? as : key]?.[(t - t0 - shift) / 60e3] !== '0';
           return says === 'none' ? null : says ? '1' : '0';
         });
         all.data.result = all.data.result.filter(r => r.metric.key !== as);
@@ -1648,11 +1654,40 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
   const o2 = { prs: [4869], own: true, cfg: { write_history_events: true } }, n1 = await tick(crashing, o2), n2 = await tick(crashing, { ...o2, now: T1 + 20 * 3600e3, prev: n1.memory, doc: n1.doc }), n3 = await tick(crashing, { ...o2, now: T1 + 20 * 3600e3 + 900e3, prev: n2.memory, doc: n1.doc });
   ok([n1, n2, n3].map(r => r.rec(4869).verdict).join() === 'not-yet,not-yet,failed', '1605 M2: reads of two nights do not count together, two of one night do', [n1, n2, n3].map(r => r.rec(4869).verdict).join());
 
+  // h. an app that was broken long before the merge says nothing about it. merge: the first check of it is hours later
+  const merge = Date.parse(views([4869])[0].mergedAt), OTHERS = ['comfyui', 'studio', 'outline', 'grafana'], nameOf = key => key.split('_')[1];
+  const red = (names, from = -Infinity) => (key, when, t) => (names.includes(nameOf(key)) && t >= from ? false : null), and = (...l) => (...a) => (l.some(f => f(...a) === false) ? false : null), at12 = (names, from, to) => (key, when, t) => (names.includes(nameOf(key)) && t >= T1 && when >= from && when <= to ? false : null);
+  const long3 = OTHERS.slice(0, 3), real3 = ['grafana', 'sigoalumni', 'slskd'], good = { ...noon, n: 9, edit: CRASH('12:29', '23:59') };
+  blames(await night({ ...good, gatus: red(long3) }), 'h a, three apps broken for days and a crash loop of its own', '12:45', 'crash-loop');
+  const b3 = await night({ ...noon, n: 9, edit: CRASH('12:29', '12:46'), gatus: and(red(long3), at12(real3, '12:28', '12:44')) });
+  holds(b3, 'h b, three apps broken for days and a real outage of three others', ['12:45']);
+  blames(await night({ ...good, gatus: and(red(long3), at12(real3, '12:28', '12:44')) }), 'h b, the same, and the crash loop outlives the outage', '13:30', 'crash-loop');
+  ok(b3.recs['12:45']?.others_down === 3 && long3.every(n => !b3.recs['12:45'].why.includes(n)), '1605 h b: only the three that worked before are named', said(b3));
+  const c79 = await night({ day: '2026-11-09', at: '10:15:30', n: 12, edit: CRASH('10:29', '23:59') });
+  blames(c79, 'h c, 2026-11-09, 79 minutes, a crash loop that outlives it', '12:30', 'crash-loop');
+  ok(['11:15', '11:30', '12:15'].every(t => c79.recs[t]?.verdict === 'not-yet' && c79.recs[t].others_down === 3), '1605 h c: still held 60 minutes into the outage, and until 45 minutes after its end', said(c79));
+  blames(await night({ ...good, gatus: and(red(long3.slice(1)), at12(['grafana'], '12:31', '12:31')) }), 'h d, two apps broken for days and one that fails for a minute', '12:45', 'crash-loop');
+  const e24 = await night({ ...good, n: 4, gatus: at12(OTHERS, '12:28', '12:44'), edit: (w, when) => { good.edit(w, when); w.greenUnreadable = true; } });
+  ok(e24.rec.verdict === 'cannot-tell' && !e24.events.length && /not charged: cannot tell whether something shared broke \(4 other apps failed together at [^,]+, but whether they had passed since 24 h before the merge could not be read\)/.test(factOf(e24.recs['12:45'] ?? e24.rec, 'pods').detail), '1605 h e: whether they worked before is unreadable: not charged, and said', said(e24));
+  // the 24 hours are those before the merge: exactly there it starts to count
+  const edge = async h => (await night({ ...good, n: 3, gatus: red(long3, merge - h * 3600e3) })).rec.verdict;
+  ok(await edge(24.1) === 'failed' && await edge(23.9) === 'not-yet', '1605 h: an app that broke more than 24 hours before the merge does not count, one that broke later does');
+  // f. Traefik breaks every app and nobody repairs it: a day later no app was green for 24 hours, and it is still not verified
+  const dnsOnly = fg.definitions.filter(d => d.dns).flatMap(d => d.names), day2 = await night({ ...noon, pr: 4873, n: 4, minute: i => (i < 2 ? i * 15 : 26 * 60 + i * 15), gatus: (key, when, t) => (t >= T1 + 5 * 60e3 && !dnsOnly.includes(nameOf(key)) ? false : null) });
+  ok(day2.path.length === 4 && day2.rec.verdict === 'cannot-tell' && day2.rec.others_down > 40 && !day2.events.length, '1605 h f: what the update itself broke still counts when it has been broken for more than a day', said(day2));
+  // asked only when enough apps are down, once for each moment
+  const calls = world(), calls2 = world(); for (const w of [calls, calls2]) { w.ks.items.push(...checked(checkedIds.filter(id => !ksOf(w, id)))); w.greenRequests = []; CRASH('00:00', '23:59')(w, '12:00'); }
+  calls.gatusAt = (to, s) => minutes(to, s, 0, (key, name, t) => (OTHERS.slice(0, 2).includes(name) ? '0' : '1')); calls2.gatusAt = (to, s) => minutes(to, s, 0, (key, name, t) => (OTHERS.includes(name) && t >= T1 - 600e3 ? '0' : '1'));
+  await tick(calls2, { prs: [4869, 4870], own: true }); await tick(calls, { prs: [4869], own: true });
+  ok(calls.greenRequests.length === 0 && calls2.greenRequests.length >= 1 && new Set(calls2.greenRequests).size === calls2.greenRequests.length, '1605 h: the second question is asked only when enough apps are down, and once for each moment', JSON.stringify(calls2.greenRequests));
+  const vec = l => ({ status: 'success', data: { resultType: 'vector', result: l.map(([key, v]) => ({ metric: { key }, value: [1, v] })) } });
+  ok([...V.gatusGreen?.(vec([['a', '0'], ['a', '1'], ['b', '0']])) ?? []].join() === 'a' && [null, { status: 'error' }, vec([]), vec([['a', 'NaN']]), { status: 'success', data: { resultType: 'matrix', result: [] } }].every(x => V.gatusGreen?.(x) === null), '1605 h: a series that an old Gatus pod left behind does not make a check red, and an odd or empty answer is unreadable');
+
   // d. app-template reaches 47 of the 57 apps with a check: enough others are left on 2026-12-25, not on 2026-11-09
   const wide = [...new Set(fg.definitions.filter(d => d.app_template).map(d => d.ks))], items = checked(checkedIds);
   const others = async (own, day, t) => { const at = Date.parse(`${day}T${t}Z`), { first, failed } = outages[day], t0 = Date.parse(first);
-    const gatus = async (to, s) => minutes(to, s, t0, (key, name, t) => failed[key]?.[(t - t0) / 60e3] ?? '1');
-    return V.outsideDown?.({ own }, { ks: { items }, now: at, cfg: V.verifyConfig(rules), gatus }, at); };
+    const gatus = async (to, s, green) => (green ? greenOf : x => x)(minutes(to, s, t0, (key, name, t) => failed[key]?.[(t - t0) / 60e3] ?? '1'));
+    return V.outsideDown?.({ own }, { ks: { items }, now: at, cfg: V.verifyConfig(rules), gatus }, at, at - 3600e3); };
   const t25 = await others(wide, '2026-12-25', '14:32:55'), t9 = await others(wide, '2026-11-09', '11:15:30');
   ok(t25?.apps?.join() === 'ai/studio,frontend/headlamp,network/authentik,observability/grafana' && t9 === null, '1605 d: an app-template update sees four outside apps down on 2026-12-25, and fewer than three on 2026-11-09 (a limit)', JSON.stringify([t25, t9]));
 
@@ -1718,7 +1753,7 @@ await failure('a chart source failing on two reads 900 s apart (M4)', 4873, w =>
 
   // the setting is checked strictly
   const so = rules.night.verify.shared_outage;
-  for (const bad of [undefined, null, [], 3, {}, { ...so, min_apps: 1 }, { ...so, min_apps: '3' }, { ...so, window_seconds: 60 }, { ...so, more: 1 }, { ...so, shared_parts: [] }, { ...so, shared_parts: 'x' }, { ...so, shared_parts: ['**'] }, { ...so, shared_parts: ['kubernetes/main/apps/**'] }, { ...so, shared_parts: ['kubernetes/main/apps/network/traefik'] }]) ok(!V.verifyConfig(vrules({ shared_outage: bad })).ok, `1605: shared_outage ${JSON.stringify(bad)} is refused`);
+  for (const bad of [undefined, null, [], 3, {}, { ...so, min_apps: 1 }, { ...so, min_apps: '3' }, { ...so, window_seconds: 60 }, { ...so, green_before_merge_seconds: undefined }, { ...so, green_before_merge_seconds: 3600 }, { ...so, green_before_merge_seconds: '86400' }, { ...so, more: 1 }, { ...so, shared_parts: [] }, { ...so, shared_parts: 'x' }, { ...so, shared_parts: ['**'] }, { ...so, shared_parts: ['kubernetes/main/apps/**'] }, { ...so, shared_parts: ['kubernetes/main/apps/network/traefik'] }]) ok(!V.verifyConfig(vrules({ shared_outage: bad })).ok, `1605: shared_outage ${JSON.stringify(bad)} is refused`);
 }
 
 console.log(`\n${passes} passed, ${fails} failed`);
