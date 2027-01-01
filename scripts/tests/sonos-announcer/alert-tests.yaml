@@ -1,0 +1,201 @@
+# Run by alerts.py.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: silent speaker that the app speaks for, and a healthy one
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="raop"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="raop"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="spotify-connect"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="spotify-connect"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts: []
+  - name: nobody speaks for a silent speaker, one warning for its three services
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts:
+          - exp_labels: {severity: warning, room: Blue Room}
+            exp_annotations:
+              summary: >-
+                Blue Room has been missing from the AirPlay or Spotify list for 15 minutes. The speaker is silent and the Sonos
+                announcer does not speak for it. See .agents/runbooks/sonos-announcer.md.
+  - name: only one service is not covered
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="raop"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="spotify-connect"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts:
+          - exp_labels: {severity: warning, room: Blue Room}
+            exp_annotations:
+              summary: >-
+                Blue Room has been missing from the AirPlay or Spotify list for 15 minutes. The speaker is silent and the Sonos
+                announcer does not speak for it. See .agents/runbooks/sonos-announcer.md.
+  - name: another room is covered, this one is not
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Blue Room",service="airplay"}'
+        values: '1x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x40'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts:
+          - exp_labels: {severity: warning, room: Study}
+            exp_annotations:
+              summary: >-
+                Study has been missing from the AirPlay or Spotify list for 15 minutes. The speaker is silent and the Sonos
+                announcer does not speak for it. See .agents/runbooks/sonos-announcer.md.
+  - name: a speaker falls silent and the app takes over after ten minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '1x4 0x35'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x14 1x25'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts: []
+  - name: a speaker loses power, its series end
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+      - series: 'sonos_speaker_announces_itself{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x5 stale'
+      - series: 'sonos_speaker_announced_by_helper{job="sonos-announcer",pod="a",room="Study",service="airplay"}'
+        values: '0x5 stale'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: SonosRoomSilentUncovered
+        exp_alerts: []
+  - name: the app is down
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '0x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: 'stale'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SonosAnnouncerDown
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SonosAnnouncerDown
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: >-
+                The Sonos announcer has been down, or has found no speaker, for 15 minutes. Rooms whose speaker has gone silent are missing from
+                the AirPlay and Spotify lists until it runs again.
+  - name: the app finds no speaker
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: SonosAnnouncerDown
+        exp_alerts:
+          - exp_labels: {severity: warning, job: sonos-announcer, pod: a}
+            exp_annotations:
+              summary: >-
+                The Sonos announcer has been down, or has found no speaker, for 15 minutes. Rooms whose speaker has gone silent are missing from
+                the AirPlay and Spotify lists until it runs again.
+  - name: all is well
+    interval: 1m
+    input_series:
+      - series: 'up{job="sonos-announcer",pod="a"}'
+        values: '1x40'
+      - series: 'sonos_announcer_rooms{job="sonos-announcer",pod="a"}'
+        values: '14x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: SonosAnnouncerDown
+        exp_alerts: []

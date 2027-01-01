@@ -5,10 +5,12 @@ kind: Kustomization
 resources:
   - ./helmrepository.yaml
   - ./helmrelease.yaml
+  - ./prometheusrule.yaml
 configMapGenerator:
   - name: loki-kernel-rules
     files:
       - kernel.yaml=./lokirule.yaml
+      - loaders.yaml=./lokirule-loaders.yaml
     options:
       labels:
         loki_rule: "true"

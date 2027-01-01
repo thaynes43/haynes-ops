@@ -295,6 +295,16 @@ class Later(unittest.TestCase):
             self.assertEqual(found["upgrade_attempts_recent", "A-night", result, "7d"], 1, kind)
             self.assertEqual(found["upgrade_attempts_recent", "A-night", "waiting", "7d"], 0, kind)
 
+    def test_what_the_practice_check_said_about_a_merge(self):
+        """The words that night-verify.mjs keeps in data.verify "done", replaced since OP1600."""
+        ledger = with_events(event("merged", "merged_unverified", "2026-12-28T07:01:00Z", actor="person", attempt=1))
+        for word, result in (("verified", "verified"), ("failed", "failed"), ("given-up", "given_up"),
+                             ("replaced", "given_up"), (None, "unchecked")):
+            done = {"renovate-pr:new": f"{word} 2026-12-28T07:30:00.000Z"} if word else {}
+            found = samples(ledger=ledger, state=edited(X.LANE_STATE, "verify", lambda verify: verify["done"].update(done)))
+            self.assertEqual({key[1]: value for key, value in of(found, "upgrade_attempts_recent").items()
+                              if key[0] == "person" and key[2] == "7d"}, {result: 1}, word)
+
     def test_a_refused_merge_is_not_a_merge(self):
         found = samples(ledger=with_events(
             event("observed", "needed", "2026-12-28T06:00:00Z", lane="A-night"),

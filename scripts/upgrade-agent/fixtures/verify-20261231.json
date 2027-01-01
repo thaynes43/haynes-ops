@@ -1,0 +1,473 @@
+{
+ "note": "OP1631. Read-only from the cluster on 2026-12-31, cut to what the verifier reads: workloads that operators made, the inventory entries of their owners, and the Dragonfly target of PR 5339 with its pods.",
+ "inventories": {
+  "Kustomization database/dragonfly-cluster": [
+   "database_dragonfly_dragonflydb.io_Dragonfly"
+  ],
+  "HelmRelease kube-system/intel-device-plugin-gpu": [
+   "_intel-gpu-plugin_deviceplugin.intel.com_GpuDevicePlugin"
+  ],
+  "HelmRelease observability/kube-prometheus-stack": [
+   "observability_kube-prometheus-stack_monitoring.coreos.com_Alertmanager",
+   "observability_kube-prometheus-stack_monitoring.coreos.com_Prometheus"
+  ],
+  "HelmRelease rook-ceph/ceph-csi-drivers": [
+   "rook-ceph_rook-ceph.cephfs.csi.ceph.com_csi.ceph.io_Driver",
+   "rook-ceph_rook-ceph.rbd.csi.ceph.com_csi.ceph.io_Driver"
+  ],
+  "HelmRelease rook-ceph/rook-ceph-cluster": [
+   "rook-ceph_rook-ceph_ceph.rook.io_CephCluster",
+   "rook-ceph_ceph-filesystem_ceph.rook.io_CephFilesystem",
+   "rook-ceph_ceph-objectstore_ceph.rook.io_CephObjectStore"
+  ]
+ },
+ "controllers": {
+  "deployments": {
+   "items": [
+    {
+     "kind": "Deployment",
+     "metadata": {
+      "name": "rook-ceph-mds-ceph-filesystem-a",
+      "namespace": "rook-ceph",
+      "generation": 63,
+      "ownerReferences": [
+       {
+        "apiVersion": "ceph.rook.io/v1",
+        "kind": "CephFilesystem",
+        "name": "ceph-filesystem",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 1
+     },
+     "status": {
+      "availableReplicas": 1,
+      "observedGeneration": 63,
+      "readyReplicas": 1,
+      "replicas": 1,
+      "terminatingReplicas": 0,
+      "updatedReplicas": 1
+     }
+    },
+    {
+     "kind": "Deployment",
+     "metadata": {
+      "name": "rook-ceph-osd-0",
+      "namespace": "rook-ceph",
+      "generation": 52,
+      "ownerReferences": [
+       {
+        "apiVersion": "ceph.rook.io/v1",
+        "kind": "CephCluster",
+        "name": "rook-ceph",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 1
+     },
+     "status": {
+      "availableReplicas": 1,
+      "observedGeneration": 52,
+      "readyReplicas": 1,
+      "replicas": 1,
+      "terminatingReplicas": 0,
+      "updatedReplicas": 1
+     }
+    },
+    {
+     "kind": "Deployment",
+     "metadata": {
+      "name": "rook-ceph-rgw-ceph-objectstore-a",
+      "namespace": "rook-ceph",
+      "generation": 161,
+      "ownerReferences": [
+       {
+        "apiVersion": "ceph.rook.io/v1",
+        "kind": "CephObjectStore",
+        "name": "ceph-objectstore",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 2
+     },
+     "status": {
+      "availableReplicas": 2,
+      "observedGeneration": 161,
+      "readyReplicas": 2,
+      "replicas": 2,
+      "terminatingReplicas": 0,
+      "updatedReplicas": 2
+     }
+    }
+   ]
+  },
+  "statefulsets": {
+   "items": [
+    {
+     "kind": "StatefulSet",
+     "metadata": {
+      "name": "dragonfly",
+      "namespace": "database",
+      "generation": 187,
+      "ownerReferences": [
+       {
+        "apiVersion": "dragonflydb.io/v1alpha1",
+        "kind": "Dragonfly",
+        "name": "dragonfly",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 2,
+      "updateStrategy": {
+       "type": "OnDelete"
+      }
+     },
+     "status": {
+      "availableReplicas": 2,
+      "currentRevision": "dragonfly-5bb49b578b",
+      "observedGeneration": 187,
+      "readyReplicas": 2,
+      "replicas": 2,
+      "updateRevision": "dragonfly-565768bd7f",
+      "updatedReplicas": 2
+     }
+    },
+    {
+     "kind": "StatefulSet",
+     "metadata": {
+      "name": "alertmanager-kube-prometheus-stack",
+      "namespace": "observability",
+      "generation": 109,
+      "ownerReferences": [
+       {
+        "apiVersion": "monitoring.coreos.com/v1",
+        "kind": "Alertmanager",
+        "name": "kube-prometheus-stack",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 2,
+      "updateStrategy": {
+       "rollingUpdate": {
+        "partition": 0
+       },
+       "type": "RollingUpdate"
+      }
+     },
+     "status": {
+      "availableReplicas": 2,
+      "currentReplicas": 2,
+      "currentRevision": "alertmanager-kube-prometheus-stack-58bd59df99",
+      "observedGeneration": 109,
+      "readyReplicas": 2,
+      "replicas": 2,
+      "updateRevision": "alertmanager-kube-prometheus-stack-58bd59df99",
+      "updatedReplicas": 2
+     }
+    },
+    {
+     "kind": "StatefulSet",
+     "metadata": {
+      "name": "prometheus-kube-prometheus-stack",
+      "namespace": "observability",
+      "generation": 18,
+      "ownerReferences": [
+       {
+        "apiVersion": "monitoring.coreos.com/v1",
+        "kind": "Prometheus",
+        "name": "kube-prometheus-stack",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "replicas": 1,
+      "updateStrategy": {
+       "rollingUpdate": {
+        "partition": 0
+       },
+       "type": "RollingUpdate"
+      }
+     },
+     "status": {
+      "availableReplicas": 1,
+      "currentReplicas": 1,
+      "currentRevision": "prometheus-kube-prometheus-stack-fcf558486",
+      "observedGeneration": 18,
+      "readyReplicas": 1,
+      "replicas": 1,
+      "updateRevision": "prometheus-kube-prometheus-stack-fcf558486",
+      "updatedReplicas": 1
+     }
+    }
+   ]
+  },
+  "daemonsets": {
+   "items": [
+    {
+     "kind": "DaemonSet",
+     "metadata": {
+      "name": "intel-gpu-plugin-intel-gpu-plugin",
+      "namespace": "kube-system",
+      "generation": 7,
+      "ownerReferences": [
+       {
+        "apiVersion": "deviceplugin.intel.com/v1",
+        "kind": "GpuDevicePlugin",
+        "name": "intel-gpu-plugin",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "updateStrategy": {
+       "rollingUpdate": {
+        "maxSurge": 0,
+        "maxUnavailable": 1
+       },
+       "type": "RollingUpdate"
+      }
+     },
+     "status": {
+      "currentNumberScheduled": 2,
+      "desiredNumberScheduled": 2,
+      "numberAvailable": 2,
+      "numberMisscheduled": 0,
+      "numberReady": 2,
+      "observedGeneration": 7,
+      "updatedNumberScheduled": 2
+     }
+    },
+    {
+     "kind": "DaemonSet",
+     "metadata": {
+      "name": "rook-ceph.rbd.csi.ceph.com-nodeplugin",
+      "namespace": "rook-ceph",
+      "generation": 17,
+      "ownerReferences": [
+       {
+        "apiVersion": "csi.ceph.io/v1",
+        "kind": "Driver",
+        "name": "rook-ceph.rbd.csi.ceph.com",
+        "controller": true
+       }
+      ]
+     },
+     "spec": {
+      "updateStrategy": {
+       "rollingUpdate": {
+        "maxSurge": 0,
+        "maxUnavailable": 1
+       },
+       "type": "RollingUpdate"
+      }
+     },
+     "status": {
+      "currentNumberScheduled": 8,
+      "desiredNumberScheduled": 8,
+      "numberAvailable": 8,
+      "numberMisscheduled": 0,
+      "numberReady": 8,
+      "observedGeneration": 17,
+      "updatedNumberScheduled": 8
+     }
+    },
+    {
+     "kind": "DaemonSet",
+     "metadata": {
+      "name": "rook-discover",
+      "namespace": "rook-ceph",
+      "generation": 37,
+      "ownerReferences": [
+       {
+        "apiVersion": "apps/v1",
+        "kind": "ReplicaSet",
+        "name": "rook-ceph-operator-77d8dbc4d5"
+       }
+      ]
+     },
+     "spec": {
+      "updateStrategy": {
+       "rollingUpdate": {
+        "maxSurge": 0,
+        "maxUnavailable": 1
+       },
+       "type": "RollingUpdate"
+      }
+     },
+     "status": {
+      "currentNumberScheduled": 8,
+      "desiredNumberScheduled": 8,
+      "numberAvailable": 8,
+      "numberMisscheduled": 0,
+      "numberReady": 8,
+      "observedGeneration": 37,
+      "updatedNumberScheduled": 8
+     }
+    }
+   ]
+  }
+ },
+ "dragonfly": {
+  "ks": {
+   "metadata": {
+    "name": "dragonfly-cluster",
+    "namespace": "database",
+    "generation": 2,
+    "labels": {
+     "kustomize.toolkit.fluxcd.io/name": "cluster-apps",
+     "kustomize.toolkit.fluxcd.io/namespace": "flux-system"
+    }
+   },
+   "spec": {
+    "path": "./kubernetes/main/apps/database/dragonfly/cluster",
+    "sourceRef": {
+     "kind": "GitRepository",
+     "name": "haynes-ops",
+     "namespace": "flux-system"
+    },
+    "dependsOn": [
+     {
+      "name": "dragonfly",
+      "namespace": "database"
+     }
+    ]
+   },
+   "status": {
+    "observedGeneration": 2,
+    "lastAppliedRevision": "main@sha1:393279a8751e1b9981a3bc130cd9ee9f0eed2d00",
+    "lastAttemptedRevision": "main@sha1:393279a8751e1b9981a3bc130cd9ee9f0eed2d00",
+    "conditions": [
+     {
+      "type": "Ready",
+      "status": "True",
+      "reason": "ReconciliationSucceeded"
+     },
+     {
+      "type": "Healthy",
+      "status": "True",
+      "reason": "Succeeded"
+     }
+    ],
+    "inventory": {
+     "entries": [
+      {
+       "id": "database_dragonfly_dragonflydb.io_Dragonfly",
+       "v": "v1alpha1"
+      }
+     ]
+    }
+   }
+  },
+  "pods": [
+   {
+    "metadata": {
+     "name": "dragonfly-0",
+     "namespace": "database",
+     "uid": "494a238a-ee35-4fc9-b2c0-bfba097de84c",
+     "creationTimestamp": "2026-12-29T13:54:40Z",
+     "labels": {
+      "app": "dragonfly",
+      "controller-revision-hash": "dragonfly-565768bd7f"
+     },
+     "ownerReferences": [
+      {
+       "apiVersion": "apps/v1",
+       "kind": "StatefulSet",
+       "name": "dragonfly",
+       "controller": true
+      }
+     ]
+    },
+    "spec": {
+     "nodeName": "talosw01",
+     "containers": [
+      {
+       "name": "dragonfly",
+       "image": "ghcr.io/dragonflydb/dragonfly:v2.2.1@sha256:5fb33b152ccf54d304e1914cb6b94e0a18f06a70140762f50ed51a63de49c858"
+      }
+     ]
+    },
+    "status": {
+     "phase": "Running",
+     "conditions": [
+      {
+       "type": "Ready",
+       "status": "True"
+      }
+     ],
+     "containerStatuses": [
+      {
+       "name": "dragonfly",
+       "imageID": "ghcr.io/dragonflydb/dragonfly@sha256:5fb33b152ccf54d304e1914cb6b94e0a18f06a70140762f50ed51a63de49c858",
+       "ready": true,
+       "restartCount": 0,
+       "state": {
+        "running": {}
+       }
+      }
+     ]
+    }
+   },
+   {
+    "metadata": {
+     "name": "dragonfly-1",
+     "namespace": "database",
+     "uid": "eb534563-8b11-42c1-b0aa-0eb52134c60f",
+     "creationTimestamp": "2026-12-29T13:55:05Z",
+     "labels": {
+      "app": "dragonfly",
+      "controller-revision-hash": "dragonfly-565768bd7f"
+     },
+     "ownerReferences": [
+      {
+       "apiVersion": "apps/v1",
+       "kind": "StatefulSet",
+       "name": "dragonfly",
+       "controller": true
+      }
+     ]
+    },
+    "spec": {
+     "nodeName": "talosw01",
+     "containers": [
+      {
+       "name": "dragonfly",
+       "image": "ghcr.io/dragonflydb/dragonfly:v2.2.1@sha256:5fb33b152ccf54d304e1914cb6b94e0a18f06a70140762f50ed51a63de49c858"
+      }
+     ]
+    },
+    "status": {
+     "phase": "Running",
+     "conditions": [
+      {
+       "type": "Ready",
+       "status": "True"
+      }
+     ],
+     "containerStatuses": [
+      {
+       "name": "dragonfly",
+       "imageID": "ghcr.io/dragonflydb/dragonfly@sha256:5fb33b152ccf54d304e1914cb6b94e0a18f06a70140762f50ed51a63de49c858",
+       "ready": true,
+       "restartCount": 0,
+       "state": {
+        "running": {}
+       }
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -1,0 +1,19 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/kustomization
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+components:
+  - ../../../../../shared/components/common/repos/app-template
+resources:
+  - ./helmrelease.yaml
+  - ./multus-sonos.yaml
+  - ./prometheusrule.yaml
+configMapGenerator:
+  # Hash-free name: the HelmRelease names it inside `values`. Reloader restarts the pod on a change.
+  - name: sonos-announcer
+    files:
+      - announcer.py=./resources/announcer.py
+generatorOptions:
+  disableNameSuffixHash: true
+  annotations:
+    kustomize.toolkit.fluxcd.io/substitute: disabled

@@ -40,6 +40,10 @@ configMapGenerator:
       # summary the health gate's 06:30 CronJob sends.
       - resources/night-claim.mjs
       - resources/night-summary.mjs
+      # upgrade-night (OP1604): the reviewed decision that releases the lane from one held
+      # merge of its own (null when there is none), and the module that checks and applies it.
+      - resources/night-release.json
+      - resources/night-release.mjs
 generatorOptions:
   disableNameSuffixHash: true
   labels:

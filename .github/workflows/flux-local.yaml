@@ -179,8 +179,27 @@ jobs:
           # Random delimiter: the rendered diff is PR-controlled, and a bare `EOF` line
           # in it would end the value early and let the rest set arbitrary outputs.
           delim="EOF_$(openssl rand -hex 16)"
+          # The comment step gets the diff as one environment value: over 128 KiB it
+          # cannot start ("Argument list too long"), and GitHub refuses a comment over
+          # 65,536 characters. So a big diff is cut at a line, and the comment says so.
+          # The whole diff is in this step's log.
+          limit=60000
+          size=$(wc -c < diff.patch)
+          if [ "$size" -gt "$limit" ]; then
+            # A diff line can look like a workflow command ("::..."): print, never run.
+            echo "::stop-commands::${delim}"
+            cat diff.patch
+            printf '\n::%s::\n' "$delim"
+            LC_ALL=C awk -v limit="$limit" '
+              { used += length($0) + 1; if (used > limit) exit; print }' diff.patch > comment.patch
+            shown=$(wc -c < comment.patch)
+            printf '\n!!! CUT: %s of %s bytes shown. The whole diff is in the log of this check, step "Generate Diff".\n' \
+              "$shown" "$size" >> comment.patch
+          else
+            cp diff.patch comment.patch
+          fi
           echo "diff<<${delim}" >> $GITHUB_OUTPUT
-          cat diff.patch >> $GITHUB_OUTPUT
+          cat comment.patch >> $GITHUB_OUTPUT
           echo "${delim}" >> $GITHUB_OUTPUT
 
       - if: ${{ steps.diff.outputs.diff != '' }}

@@ -4,8 +4,17 @@
 # prune-disabled annotation is added by kustomization.yaml, so the body stays
 # byte-identical to the generated file.
 #
-# Source: dev-env main 2a6dd1738036df6738c10b658b17a3ab0ad76be6 (PR #1404).
+# Source: dev-env main 42969d7f3038b0e5256572f6495fd79dd5e6bd04 (PR #1473).
 # Generated document below this header is byte-identical to that source.
+# Generated document SHA-256 598855691445fdf6221c7faf778fd6e6d555169727617b5944241c7e9f65f4ad.
+# One optional status field added since the previous copy; the spec is unchanged:
+# - dev-env#1473 (OP251) adds status.agent.sessionTmp: bytes used in the session's /tmp,
+#   its limit, whether the reading is complete, and its time. An agent image from 2.125.0
+#   on fills it. dev-env#1437 (OP1596) changes only the description of status.agent.problems.
+# Install this CRD before the operator pin that writes it: an older schema drops it.
+# Keep it on an operator rollback: the field is optional and replaceable.
+#
+# The previous copy was from dev-env main 2a6dd1738036df6738c10b658b17a3ab0ad76be6 (PR #1404).
 # Generated document SHA-256 e267552cc5e91d97b5dc3017419fcd201012f4e8f128d9c3c3ab3a429c329307.
 # Optional status fields added since the previous copy; the spec is unchanged:
 # - dev-env#1388 (OP1547, DESIGN-075 section 4) adds status.agent.sessionMemory and
@@ -1418,7 +1427,9 @@ spec:
                   problems:
                     description: |-
                       Problems are the boot steps that warned or failed, each as
-                      "<step>: <state>", with its first note when it has one.
+                      "<step>: <state>", followed by its first note when present. A failed
+                      step shows its last note (the error), except project-bootstrap, which
+                      uses its first note for the reason summary.
                     items:
                       type: string
                     type: array
@@ -1596,8 +1607,8 @@ spec:
                     - state
                     type: object
                   sessionMemory:
-                    description: SessionMemory and HomeHeadroom are bound to PodUID
-                      from the same heartbeat.
+                    description: SessionMemory, SessionTmp and HomeHeadroom are bound
+                      to PodUID from the same heartbeat.
                     properties:
                       currentBytes:
                         format: int64
@@ -1616,6 +1627,32 @@ spec:
                     - currentBytes
                     - limitBytes
                     - observedAt
+                    type: object
+                  sessionTmp:
+                    description: |-
+                      SessionTmpStatus measures allocated /tmp bytes. An incomplete observation
+                      carries a lower bound. The limit is the pod's EmptyDir eviction threshold.
+                    properties:
+                      complete:
+                        type: boolean
+                      limitBytes:
+                        format: int64
+                        maximum: 68719476736
+                        minimum: 1
+                        type: integer
+                      observedAt:
+                        format: date-time
+                        type: string
+                      usedBytes:
+                        format: int64
+                        maximum: 1125899906842624
+                        minimum: 0
+                        type: integer
+                    required:
+                    - complete
+                    - limitBytes
+                    - observedAt
+                    - usedBytes
                     type: object
                   start:
                     description: |-

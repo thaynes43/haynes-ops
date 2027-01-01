@@ -30,7 +30,7 @@ const siteMetrics = ['adopted', 'disconnected', 'pending'];
 const usage = `Usage:
   unifi-gate snapshot --device <name>
   unifi-gate check --device <name> --baseline <file> --target-not <old-version>
-                   [--deadline-min 10] [--client-drop-max 0.3]
+                   [--target <exact-new-version>] [--deadline-min 10] [--client-drop-max 0.3]
 
 On STOP, halt and report the reasons. Never downgrade or retry the update automatically.`;
 
@@ -244,7 +244,7 @@ function growingAfterReboot(history, capturedAt, at, currentUptime) {
     Math.abs(currentBoot - previousBoot) <= UPTIME_JITTER;
 }
 
-function assess(baseline, current, history, capturedAt, at, deadline, clientDropMax) {
+function assess(baseline, current, history, capturedAt, at, deadline, clientDropMax, exactVersion) {
   const stops = [];
   const waiting = [];
   const { target } = current;
@@ -284,8 +284,16 @@ function assess(baseline, current, history, capturedAt, at, deadline, clientDrop
   } else if (!target?.uptimeSeconds) {
     waiting.push('Target device has not returned online');
   } else {
-    if (target.version === baseline.target.version) waiting.push('Target still reports the old firmware version');
-    if (target.upgradable !== 0) waiting.push('Target upgrade flag is nonzero or missing');
+    if (target.version === baseline.target.version) {
+      waiting.push('Target still reports the old firmware version');
+    } else if (exactVersion && target.version !== exactVersion) {
+      stops.push(`Target runs firmware ${target.version}, not the named ${exactVersion}`);
+    }
+    // A named version can be older than the newest release, and then the controller keeps offering
+    // the newer one. Without a name, a cleared flag is the only sign that the right version went in.
+    if (exactVersion ? ![0, 1].includes(target.upgradable) : target.upgradable !== 0) {
+      waiting.push(exactVersion ? 'Target upgrade flag is missing' : 'Target upgrade flag is nonzero or missing');
+    }
     if (!growingAfterReboot(history, capturedAt, at, target.uptimeSeconds)) {
       waiting.push('No fresh, growing uptime from a reboot after the baseline');
     } else if (target.uptimeSeconds < SETTLE_SECONDS) {
@@ -323,6 +331,7 @@ async function main() {
   if (command === 'check') {
     options.baseline = { type: 'string' };
     options['target-not'] = { type: 'string' };
+    options.target = { type: 'string' };
     options['deadline-min'] = { type: 'string', default: '10' };
     options['client-drop-max'] = { type: 'string', default: '0.3' };
   }
@@ -358,6 +367,10 @@ async function main() {
     requireEvidence(capturedAt <= at && Number.isFinite(deadline), 'Invalid baseline time or deadline');
     requireEvidence(baseline.target.name === device && baseline.target.version === values['target-not'],
       'Device or --target-not does not match the baseline');
+    // The full version, build number included: a short one would never match and end in a false STOP.
+    requireEvidence(values.target === undefined ||
+      (/^\d+(?:\.\d+){3}$/.test(values.target) && values.target !== values['target-not']),
+    '--target must be a full firmware version with its build number, other than --target-not');
   }
 
   const firingAlerts = readFiringAlerts(await query(alertsQuery, at, 'vector', 'firing alerts'));
@@ -386,7 +399,8 @@ async function main() {
       `${JSON.stringify(baseline.site)}}[${UPTIME_HISTORY}s]`;
     history = await query(uptimeQuery, at, 'matrix', 'target uptime history');
   }
-  const [status, code, reasons] = assess(baseline, current, history, capturedAt, at, deadline, clientDropMax);
+  const [status, code, reasons] = assess(baseline, current, history, capturedAt, at, deadline, clientDropMax,
+    values.target);
   report(status, code, reasons);
 }
 
