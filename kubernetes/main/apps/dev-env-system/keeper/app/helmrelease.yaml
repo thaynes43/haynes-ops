@@ -83,10 +83,12 @@ spec:
               # 617ed15 (verified), so the helper images keep their pins.
               # Previously source 585692bbe730b0c7d435496d304cffb2276a0d6f (v2.34.0), run 39302323514.
               # The broker pin is separate and unchanged.
-              # Current pin: dev-env main b113a5051c0dcd5cf38393f0d69134564033fae4 (dev-env#1253, OP945 pod-exec grants); publish.yml run 44952628125, signed and verified.
+              # Current pin: dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow.
+              # Roll back to sha-b113a50@sha256:ba57ece69d3b7f190e1b1b5d8061e0d6bf8730dd6efbd8d4ca95a808b0cd9050 only with all four approval-push flags removed.
+              # Was dev-env main b113a5051c0dcd5cf38393f0d69134564033fae4 (dev-env#1253, OP945 pod-exec grants); publish.yml run 44952628125, signed and verified.
               # Keeper hold released by Tom for this rollout (OP945 Q-945-02, 2026-11-21). The #1230 refresh provenance journal is active; slice 6 early recovery, OP919 raise notices and the summoned-session pager stay off (their flags are not set).
               # Rollback target for the keeper alone: sha-1ae9c7c@sha256:89f151a003dfdfb1517298c2c2fa8c4ab62e03d73e76fca635e37e630674def3, which understands the ops flags below. The older notes above describe earlier pins.
-              tag: sha-b113a50@sha256:ba57ece69d3b7f190e1b1b5d8061e0d6bf8730dd6efbd8d4ca95a808b0cd9050
+              tag: sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5
               pullPolicy: IfNotPresent
             # The image's entrypoint is the operator.
             command:
@@ -145,6 +147,12 @@ spec:
               - --ask-notify-window=07:00-00:00
               - --ask-notify-timezone=America/New_York
               - --ask-notify-state-configmap=dev-env-keeper-ask-notifications
+              # OP219 hold. Set the verified owner digest after stage 2a is Ready.
+              # Bad values disable Apple delivery and keep the existing Ask Pushover path.
+              - --approval-push-mode=both
+              - --approval-push-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-v2-portal/
+              - --approval-push-subject-sha256=1e1d2e9d3d6f7d59251827a98250802dea327c408c4bae5ae6c3f75aaf0a661d
+              - --approval-push-seed-file=/etc/dev-env-keeper/approval-push/seed
               # The ops bot's token (dev-env DESIGN-064 6.2, OpenProject 736, dev-env#1078): a second
               # mint loop for the haynes-ops-bot App, on the dev bot loop's schedule and Lease. It
               # reads the App's files from /etc/dev-env-keeper/github-ops-bot (the mount below) at
@@ -369,6 +377,23 @@ spec:
           dev-env-keeper:
             app:
               - path: /etc/dev-env-keeper/pushover
+                readOnly: true
+      # The optional file lets the keeper start with Pushover if the seed is lost.
+      # Verify the ExternalSecret is Ready before shipping this change.
+      approval-push:
+        type: custom
+        volumeSpec:
+          secret:
+            secretName: dev-env-approval-push-keys
+            defaultMode: 0440
+            optional: true
+            items:
+              - key: seed
+                path: seed
+        advancedMounts:
+          dev-env-keeper:
+            app:
+              - path: /etc/dev-env-keeper/approval-push
                 readOnly: true
       # Only the main keeper can use the Kubernetes API. Project the normal
       # in-cluster token/CA/namespace path explicitly with pod automount disabled.

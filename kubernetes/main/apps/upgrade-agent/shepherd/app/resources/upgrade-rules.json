@@ -640,6 +640,20 @@
         ]
       },
       {
+        "id": "sonos-announcer-test",
+        "source": ".github/workflows/sonos-announcer-test.yml",
+        "workflow": "Sonos Announcer Tests",
+        "filter": "on.pull_request.paths",
+        "paths": [
+          "kubernetes/main/apps/home-automation/sonos-announcer/**",
+          "scripts/tests/sonos-announcer/**",
+          ".github/workflows/sonos-announcer-test.yml"
+        ],
+        "checks": [
+          "Sonos Announcer Tests"
+        ]
+      },
+      {
         "id": "studio-local-model-build",
         "source": ".github/workflows/studio-local-model-build.yml",
         "workflow": "Build Studio Local Model Image",
@@ -1528,6 +1542,7 @@
           "kubernetes/main/apps/home-automation/home-assistant/app",
           "kubernetes/main/apps/home-automation/music-assistant/app",
           "kubernetes/main/apps/home-automation/panel-gateway/app",
+          "kubernetes/main/apps/home-automation/sonos-announcer/app",
           "kubernetes/main/apps/home-automation/zigbee2mqtt/app",
           "kubernetes/main/apps/home-automation/zwave/app",
           "kubernetes/main/apps/media",
