@@ -282,7 +282,8 @@ class Decisions(unittest.TestCase):
             self.run_for(20)
             self.own = {s.SPOTIFY: "x"}
             self.run_for(20)
-            self.assertEqual({k[1] for k in self.r.active}, {s.AIRPLAY, s.RAOP})
+        self.assertEqual({k[1] for k in self.r.active}, {s.AIRPLAY, s.RAOP})
+        self.assertEqual(self.r.take(), [])  # no word about Spotify in between
 
     def test_only_the_missing_service_is_announced(self):
         self.own = {s.SPOTIFY: "x"}
