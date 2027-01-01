@@ -66,9 +66,14 @@ spec:
                 enabled: true
                 custom: true
                 spec:
-                  httpGet:
-                    path: /healthz
-                    port: *port
+                  # Not httpGet: the kubelet asks from the node's home network address, and a macvlan reply cannot reach
+                  # its own host.
+                  exec:
+                    command:
+                      - python3
+                      - -I
+                      - -c
+                      - import os, urllib.request as u; u.urlopen("http://%(HTTP_HOST)s:%(HTTP_PORT)s/healthz" % os.environ, timeout=4)
                   periodSeconds: 30
                   timeoutSeconds: 5
                   failureThreshold: 3
