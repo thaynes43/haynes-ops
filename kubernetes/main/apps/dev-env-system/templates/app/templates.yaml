@@ -297,9 +297,9 @@ rollout:
 #
 # tmpSizeLimit caps a session's /tmp (dev-env DESIGN-035, OP251). Without it the cap is 8Gi, and the
 # kubelet ended two remote sessions for passing that: size S on 2026-10-29, size L on 2027-01-01.
-# Tom asked for more on 2026-12-31. The cap reserves nothing: /tmp is the node's /var, which all
-# sessions of a node share and where the kubelet starts to evict at 15% free (NodeVarSpaceLow warns
-# at 25%). The most sessions on one node in the 30 days before this was 16.
+# Tom asked for more on 2026-12-31. The cap reserves nothing: /tmp is the node's /var, which every
+# pod on the node shares and where the kubelet starts to evict at 15% free (NodeVarSpaceLow warns at
+# 25%, NodeVarEvictionImminent at 18%). The most sessions on one node in the 30 days before was 16.
 # The value is part of the revision, so running sessions show Outdated. While
 # rollout.newSessionsOnlyImage above equals `image`, none is drained, and a remote session never is:
 # each gets the new cap at its own next suspend and resume. Rollback: remove the three lines.
