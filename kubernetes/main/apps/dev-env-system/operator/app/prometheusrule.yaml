@@ -251,7 +251,8 @@ spec:
               At the limit, Kubernetes ends the pod and its /tmp is lost.
               HOME and the conversation stay, but the session is down until someone runs
               `agent-run suspend {{ $labels.session }}`, waits for its pod to go, and runs
-              `agent-run resume {{ $labels.session }}`. So act before the limit.
+              `agent-run resume {{ $labels.session }}`. A headless task does not carry on after
+              that, and a summoned session cannot be resumed. So act before the limit.
               Remove the session's own large files in /tmp or move them to HOME.
               Never delete another session's files.
               The reading can be too low when a folder is very large.
