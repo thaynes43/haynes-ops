@@ -288,12 +288,16 @@
 #   operator pin of 2.125.0: an older operator gives the pod no limit to measure against.
 # - `agent-run show` prints /tmp in use. agentd looks through /tmp every 30 s, for at most 2 s.
 # - A task whose folder already exists says so at its first start (dev-env#1437).
+# - opwork and agent-run carry the Duet options of 2.124.0 (OP1582). They do nothing outside Duet.
 # - Tools: talosctl 1.13.14, down from 1.14.2 on purpose: the nodes run Talos 1.13.9 (OP1588). It prints
 #   addresses where 1.14.2 printed node names. yq 4.55.1, uv 0.14.0, OpenTofu 1.13.14, Playwright MCP
 #   0.0.88, a newer Node 24 base.
 # No new env, mount or template field, and the same Claude Code and Codex versions.
 # Rollback image (2.123.0, OP1583), both references together. A pod already on 2.125.0 keeps it until its
-# own suspend and resume. Never edit launch.json or resume.json by hand for a rollback.
+# own suspend and resume. A Claude interactive or Remote Control session that had its first start on
+# 2.125.0 and resumes on 2.123.0 keeps its conversation, but it loses its usage measurement and its
+# portal history until it runs 2.125.0 or later again: launch.json then has a field (claudeTmpRuntimeDir)
+# that the strict reader of 2.123.0 refuses. Never edit launch.json or resume.json by hand for a rollback.
 # ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
 image: ghcr.io/thaynes43/dev-env:2.125.0@sha256:50facd8f2b7e26c9028a2e287f0e742f5339ec86cf48e615276a386eae6832cd
 
