@@ -127,6 +127,9 @@ jobs:
             --path /github/workspace/kubernetes/${{ matrix.cluster }}/flux
             --verbose
 
+      - name: Check the OP219 approval push hold
+        run: python3 scripts/tests/dev-env-approval-push/check.py
+
   diff:
     if: ${{ needs.filter.outputs.changed-files != '[]' }}
     needs: filter

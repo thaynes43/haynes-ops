@@ -17,3 +17,4 @@ resources:
   - ./appdaemon/ks.yaml
   - ./panel-gateway/ks.yaml
   - ./boardkeeper/ks.yaml
+  - ./sonos-announcer/ks.yaml
