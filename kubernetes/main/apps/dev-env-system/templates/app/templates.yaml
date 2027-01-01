@@ -294,16 +294,29 @@ rollout:
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
 # one and any container above class L.
+#
+# tmpSizeLimit caps a session's /tmp (dev-env DESIGN-035, OP251). Without it the cap is 8Gi, and the
+# kubelet ended two remote sessions for passing that: size S on 2026-10-29, size L on 2027-01-01.
+# Tom asked for more on 2026-12-31. The cap reserves nothing: /tmp is the node's /var, which all
+# sessions of a node share and where the kubelet starts to evict at 15% free (NodeVarSpaceLow warns
+# at 25%). The most sessions on one node in the 30 days before this was 16.
+# The value is part of the revision, so running sessions show Outdated. While
+# rollout.newSessionsOnlyImage above equals `image`, none is drained, and a remote session never is:
+# each gets the new cap at its own next suspend and resume. Rollback: remove the three lines.
+# A pod that has the higher cap keeps it until its own suspend and resume.
 sizes:
   S:
     requests: { cpu: 100m, memory: 1Gi }
     limits: { cpu: "2", memory: 4Gi }
+    tmpSizeLimit: 16Gi
   M:
     requests: { cpu: 250m, memory: 2Gi }
     limits: { cpu: "4", memory: 8Gi }
+    tmpSizeLimit: 16Gi
   L:
     requests: { cpu: "1", memory: 6Gi }
     limits: { cpu: "8", memory: 24Gi }
+    tmpSizeLimit: 32Gi
 
 # The most one session may ask for beyond its size class (DESIGN-075, ADR-037; OP1481). Tom approved
 # these values on 2026-12-24. cpu and memory equal class L and the Kyverno policy
