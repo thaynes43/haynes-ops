@@ -33,7 +33,7 @@ SPOTIFY = "_spotify-connect._tcp.local"
 SERVICES = (AIRPLAY, RAOP, SPOTIFY)
 ENUM = "_services._dns-sd._udp.local"
 A, PTR, TXT, SRV, ANY = 1, 12, 16, 33, 255
-TTL, TTL_HOST = 300, 4500  # the host record may be the speaker's own too; a much shorter time would make it correct ours
+TTL, TTL_HOST = 300, 4500  # the host record may be the speaker's own too, so it has the speaker's own time (measured)
 YIELD = 60  # seconds of silence after the speaker spoke for itself
 
 
@@ -323,6 +323,8 @@ class Responder:
         # A speaker that asks whether its name is free sends the records it wants. It must hear nothing from us. The
         # gateway repeats such questions, so the names count and not the sender.
         if claims:
+            for other in SERVICES:  # also when nothing is announced for it yet: a poll may be about to
+                self.yield_to(source[0], other)
             for (ip, service), (host, entry) in list(self.active.items()):
                 if claims & {f"{host}.local".lower(), ".".join(labels(entry[0], service)).lower()}:
                     for other in SERVICES:
@@ -440,6 +442,9 @@ class Watch:
                 self.forget()
                 self.drop(responder, "speaker offline")
             return
+        if self.away or (healthy and len(self.own) < len(services)):
+            # It may have restarted between two questions; give it the time to speak for itself.
+            self.since, self.settle = now, self.SETTLE
         self.away, self.since = 0, now if self.since is None else self.since
         for service in services:
             if service in self.own:
@@ -478,7 +483,7 @@ class Watch:
 class House:
     """The rooms, read again every REFRESH seconds from any speaker that answers."""
 
-    REFRESH, RESCAN, MISSING, FIRST_SETTLE = 60, 300, 3, 30
+    REFRESH, RESCAN, FIRST_RESCAN, MISSING, FIRST_SETTLE = 60, 300, 30, 3, 30
 
     def __init__(self, iface_ip, only=()):
         self.ip, self.only, self.watches = iface_ip, {o.casefold() for o in only}, {}
@@ -498,7 +503,7 @@ class House:
             return
         rooms = self.ask(self.known)
         if rooms is None:
-            if self.scanned is not None and now - self.scanned < self.RESCAN:
+            if self.scanned is not None and now - self.scanned < (self.RESCAN if self.read else self.FIRST_RESCAN):
                 return  # keep what is known; nobody answered
             self.scanned = now
             rooms = self.ask(scan(self.ip))

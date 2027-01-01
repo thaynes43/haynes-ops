@@ -174,6 +174,13 @@ class SpeakerGoesFirst(unittest.TestCase):
         self.assertFalse(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
         self.assertTrue(self.r.announce(("10.0.1.1", s.RAOP), host, entries[s.RAOP]))
 
+    def test_a_name_check_counts_before_we_ever_spoke(self):
+        self.r.active.clear()
+        host, entries = s.build("10.0.1.1", "Den", "RINCON_00000000000101400", TXT)
+        claim = s.record([host, "local"], s.A, b"\n\0\1\1", 120, False)
+        self.r.answer(ask([host, "local"], qtype=s.ANY, authority=[claim]), ("10.0.1.1", 5353))
+        self.assertFalse(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
+
     def test_its_first_announcement_ends_ours_without_a_goodbye(self):
         self.r.answer(speaker_says(s.AIRPLAY, "Den"), ("10.0.1.1", 5353))
         self.assertNotIn(("10.0.1.1", s.AIRPLAY), self.r.active)
@@ -283,6 +290,28 @@ class Decisions(unittest.TestCase):
         self.run_for(170)
         self.assertEqual(len(self.r.active), 0)  # time for the speaker to speak for itself
         self.run_for(30)
+        self.assertEqual(len(self.r.active), 3)
+
+    def test_restart_that_falls_between_two_questions(self):
+        for late in range(0, 60, 5):  # seconds between the last question and the power loss
+            self.setUp()
+            self.own = dict.fromkeys(s.SERVICES, "x")
+            self.run_for(200)
+            before = self.asked
+            while self.asked == before:
+                self.run_for(5, 5)
+            self.run_for(late, 5)
+            self.own, self.up = {}, False
+            self.run_for(45, 5)
+            self.up = True  # reachable, but not yet speaking
+            self.run_for(100, 5)
+            self.assertEqual(self.r.active, {}, late)
+
+    def test_first_scan_in_vain(self):
+        self.up = False
+        self.run_for(10)
+        self.up = True
+        self.run_for(90)
         self.assertEqual(len(self.r.active), 3)
 
     def test_new_address_new_name_and_removal(self):
