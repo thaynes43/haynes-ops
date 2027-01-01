@@ -259,7 +259,7 @@
 # 2.119.0 history exporter does not know them and refuses to archive that volume; its HOME is kept
 # until roll-forward.
 # ghcr.io/thaynes43/dev-env:2.119.0@sha256:06223dbd335e001ac1a3c443b401a1b6e8e6e9058fb93a3d99fbd24af576617b
-# Both references are byte-equal. New sessions and resumes use 2.123.0 (OP1583, dev-env release 56fc6cf5;
+# The release before this was 2.123.0 (OP1583, dev-env release 56fc6cf5;
 # publish-agent run 52654152761 built, smoke-tested, signed and verified this digest on
 # refs/tags/v2.123.0), and running pods stay until their own suspend and resume.
 # What a session gains after its next start or resume from 2.119.1:
@@ -279,17 +279,33 @@
 # refuses them, but no export runs: ADR-020 retired it and the operator refuses its flag. Clean-up and
 # archive save Git work by rescue, which these files do not affect.
 # ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
-image: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
+# Both references are byte-equal. New sessions and resumes use 2.125.0 (OP251, dev-env release 8c003492;
+# publish-agent run 53159405569 built, smoke-tested, signed and verified this digest on
+# refs/tags/v2.125.0), and running pods stay until their own suspend and resume.
+# What a session gains after its next start or resume from 2.123.0:
+# - Claude interactive and Remote Control sessions are told at 70% and 90% of their own /tmp limit, with
+#   the three largest folders (dev-env#1473). Headless tasks and Codex get no notice. It needs the
+#   operator pin of 2.125.0: an older operator gives the pod no limit to measure against.
+# - `agent-run show` prints /tmp in use. agentd looks through /tmp every 30 s, for at most 2 s.
+# - A task whose folder already exists says so at its first start (dev-env#1437).
+# - Tools: talosctl 1.13.14, down from 1.14.2 on purpose: the nodes run Talos 1.13.9 (OP1588). It prints
+#   addresses where 1.14.2 printed node names. yq 4.55.1, uv 0.14.0, OpenTofu 1.13.14, Playwright MCP
+#   0.0.88, a newer Node 24 base.
+# No new env, mount or template field, and the same Claude Code and Codex versions.
+# Rollback image (2.123.0, OP1583), both references together. A pod already on 2.125.0 keeps it until its
+# own suspend and resume. Never edit launch.json or resume.json by hand for a rollback.
+# ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
+image: ghcr.io/thaynes43/dev-env:2.125.0@sha256:50facd8f2b7e26c9028a2e287f0e742f5339ec86cf48e615276a386eae6832cd
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
-# operator marks no session Draining: new sessions and resumes use the 2.123.0 revision and
+# operator marks no session Draining: new sessions and resumes use the 2.125.0 revision and
 # running sessions keep their pods until their own suspend and resume. It is not part of the
 # revision. It MUST equal `image` exactly: the Renovate rule bumps only the `image:` line, so
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.125.0@sha256:50facd8f2b7e26c9028a2e287f0e742f5339ec86cf48e615276a386eae6832cd
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
