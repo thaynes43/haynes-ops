@@ -709,9 +709,19 @@ spec:
               # It needs the AgentSession CRD copy of dev-env 2a6dd173: install that first.
               # Rollback target for the operator alone: sha-e0dfaa2@sha256:c9e304e1b1e5f78dd6de17ef600ec17ce2a0b3b0763a01eac4f8b3633c1cf9e2,
               # with all current args. Keep the CRD. The older operator may leave or erase the stored readings.
-              # Current pin: dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow.
+              # Current pin: dev-env release 2.125.0, 8c003492 (OP251; publish.yml run 53159382810 signed and
+              # verified this digest). It stores each session's /tmp reading (dev-env#1473), shows it in
+              # `agent-run show`, exports dev_env_session_tmp_used_bytes and dev_env_session_tmp_limit_bytes,
+              # and gives new pods AGENTD_TMP_LIMIT_BYTES. Running pods are not touched. Nothing else in the
+              # operator changed since ba4a1d86. It needs the AgentSession CRD copy of dev-env 42969d7f.
+              # Rollback target for the operator alone: sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5,
+              # with all current args, the approval-push flags included. Keep the CRDs. It accepts the heartbeats
+              # of agents 2.125.0 and restarts no session. It switches off the two gauges with their alert and the
+              # /tmp line of `agent-run show`, and sessions started under it get no /tmp notice. Stored readings
+              # stay as they are or are erased.
+              # Previous pin: dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow.
               # Roll back to sha-a2d4a05@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65 only with all three approval-push flags removed.
-              # Previous pin: dev-env main a2d4a05c (dev-env#1433, OP1582; publish.yml run 52692106469 signed and
+              # Earlier pin: dev-env main a2d4a05c (dev-env#1433, OP1582; publish.yml run 52692106469 signed and
               # verified this digest). A second front-door account, dev-env-claude-duet, with the rules of
               # Meatball's (DESIGN-081): it sees, stops and messages only the sessions it started, and its stop
               # suspends. It is refused while no CallerPolicy claude-duet exists. Since 2a6dd173 nothing else in
@@ -720,7 +730,7 @@ spec:
               # It needs the CallerPolicy and InboxMessage CRD copies of dev-env a2d4a05c: install those first.
               # Rollback target for the operator alone: sha-2a6dd17@sha256:d240c5ff3e240590847063a314435b4b5e46698182587fdac60b17c0dca6b8d0,
               # with all current args. Turn Duet off and delete CallerPolicy claude-duet first. Keep the CRDs.
-              tag: sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5
+              tag: sha-8c00349@sha256:be2a371fe9cf0387a2ab180386b58700d6bd9643e68663b90f32e0fdb11fc27b
               pullPolicy: IfNotPresent
             args:
               # Provider-neutral reminders (DESIGN-032, dev-env#600; OpenProject #396): serve
