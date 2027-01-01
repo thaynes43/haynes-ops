@@ -384,7 +384,9 @@ def annotations():
         summary=f"dev-env session {S} used 86% of its /tmp limit.",
         description=(
             "At the limit, Kubernetes ends the pod and its /tmp is lost. "
-            "HOME and the conversation stay. "
+            "HOME and the conversation stay, but the session is down until someone runs "
+            f"`agent-run suspend {S}`, waits for its pod to go, and runs "
+            f"`agent-run resume {S}`. So act before the limit. "
             "Remove the session's own large files in /tmp or move them to HOME. "
             "Never delete another session's files. "
             f"The reading can be too low when a folder is very large. {PAGES} {AFTER}"))
