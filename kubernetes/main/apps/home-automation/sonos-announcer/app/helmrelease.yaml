@@ -114,5 +114,6 @@ spec:
           - port: metrics
             scheme: http
             path: /metrics
+            honorLabels: true # the app's own label `service` (airplay, raop, spotify-connect) stays
             interval: 1m
             scrapeTimeout: 10s
