@@ -437,7 +437,6 @@ class Watch:
         if not self.own and not reachable(self.ip):
             self.away += 1
             if self.away >= self.GONE:
-                self.settle = self.SETTLE
                 self.since, self.misses = None, {}
                 self.forget()
                 self.drop(responder, "speaker offline")

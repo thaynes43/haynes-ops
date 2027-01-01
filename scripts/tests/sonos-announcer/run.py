@@ -274,6 +274,16 @@ class Decisions(unittest.TestCase):
             self.run_for(20)
         self.assertEqual(self.r.take(), [])
 
+    def test_lost_answers_of_a_partly_silent_speaker(self):
+        self.own = {s.SPOTIFY: "x"}
+        self.start()
+        for _ in range(20):
+            self.own = {}
+            self.run_for(20)
+            self.own = {s.SPOTIFY: "x"}
+            self.run_for(20)
+            self.assertEqual({k[1] for k in self.r.active}, {s.AIRPLAY, s.RAOP})
+
     def test_only_the_missing_service_is_announced(self):
         self.own = {s.SPOTIFY: "x"}
         self.run_for(300)
