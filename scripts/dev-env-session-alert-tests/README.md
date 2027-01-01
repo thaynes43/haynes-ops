@@ -1,8 +1,8 @@
-# dev-env session warning fixtures (OP1480)
+# dev-env session warning fixtures (OP1480, OP251)
 
-Offline promtool tests for the three session warnings in
+Offline promtool tests for the four session warnings in
 `kubernetes/main/apps/dev-env-system/operator/app/prometheusrule.yaml`:
-`DevEnvSessionMemoryHigh`, `DevEnvSessionHomeSpaceLow` and
+`DevEnvSessionMemoryHigh`, `DevEnvSessionTmpHigh`, `DevEnvSessionHomeSpaceLow` and
 `DevEnvSessionHomeInodesLow`. They live under `scripts/`, so no Flux Kustomization
 picks them up, and they never contact the cluster.
 
@@ -22,18 +22,21 @@ PROMTOOL=$D/promtool scripts/dev-env-session-alert-tests/run.sh --mutations
 `run.sh` takes the rules from the PrometheusRule with `yq`, runs `promtool check rules`,
 then `promtool test rules` on two files that `fixtures.py` writes:
 
-- the behaviour matrix, on a copy of the rules with the annotations removed. The memory
-  rule keeps one annotation, `value`, its `$value` as a percentage, so every memory
-  check also pins the percentage the warning would show;
-- three groups on the real rules that pin the rendered summary and description.
+- The behaviour matrix strips the annotations and gives the memory and /tmp rules a
+  single `value` annotation. This checks the percentage shown in each warning.
+- Four groups on the real rules check the rendered summaries and descriptions.
 
-With `--mutations` it also breaks each warning on purpose, 18 ways: thresholds moved,
+With `--mutations` it also breaks each warning on purpose. The first 18 mutations cover
+memory and HOME: thresholds moved,
 `<` to `<=`, the 5 minute peak cut to 30 seconds, a 1 minute wait on the memory rule, `max by (pod, uid)` dropped from the
 limit side or changed to `min by` there and to `sum by` on the working-set side, the
 limit selector without `container`, `namespace` or `resource`, the join without `uid`,
 the `home-` claim filters widened, `min by` changed to `max by` or `sum by`, and
-`keep_firing_for` removed from the inodes rule. It requires the matrix to fail each
-time, names the groups that caught it, and finally reruns the restored rules. Not
+`keep_firing_for` removed from the inodes rule. The nine /tmp mutations move the
+threshold, include exactly 85%, add a one-minute wait, remove `max by (session)`,
+change it to `min by`, swap the gauges, replace either gauge with a missing one, and
+remove `keep_firing_for`. The runner requires the matrix to fail each time, names the
+groups that caught it, and finally reruns the restored rules. Not
 caught: a peak window moved from 5m to 7m; the outer `max by (session)` changed to
 `sum by`, which differs only if two uids of one pod name have a limit at once (live,
 kube-state-metrics drops the old pod on delete); and `namespace` dropped from the
@@ -65,6 +68,15 @@ give one alert, not a matching error; a replica still on the old limit after a r
 loses to the higher one. Another container's, resource's or namespace's limit is never
 used; another namespace or container never fires; two sessions give two alerts; a
 missing memory limit gives no alert, even beside a cpu limit.
+
+/tmp: 84% and exactly 85% stay silent and 86% fires at the first evaluation for
+8Gi, 16Gi and 32Gi limits. Two replicas give one alert. If their readings differ,
+each replica's used bytes are divided by its own limit before the highest ratio is
+picked. A gauge without its partner on the same replica produces no alert. With two
+sessions and only one above 85%, only that session fires. When both gauges disappear,
+the warning stays for 30 minutes from the first evaluation without them. The fixtures
+model that scrape with stale markers. The operator stops exporting both gauges when
+its reading is older than three minutes. The rule needs an operator pin with both gauges.
 
 HOME: 14% free bytes fires at 15 minutes, not before; 16% and exactly 15% stay silent;
 a drop at 10 minutes fires at 25 minutes and keeps firing 30 minutes after recovery, for
