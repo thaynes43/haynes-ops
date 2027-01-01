@@ -715,7 +715,10 @@ spec:
               # and gives new pods AGENTD_TMP_LIMIT_BYTES. Running pods are not touched. Nothing else in the
               # operator changed since ba4a1d86. It needs the AgentSession CRD copy of dev-env 42969d7f.
               # Rollback target for the operator alone: sha-ba4a1d8@sha256:19b7832c8f3149be1cb5ebe5a5494b7f190c8081a269a17f1b86ba10327847e5,
-              # with all current args, the approval-push flags included. Keep the CRDs.
+              # with all current args, the approval-push flags included. Keep the CRDs. It accepts the heartbeats
+              # of agents 2.125.0 and restarts no session. It switches off the two gauges with their alert and the
+              # /tmp line of `agent-run show`, and sessions started under it get no /tmp notice. Stored readings
+              # stay as they are or are erased.
               # Previous pin: dev-env main ba4a1d86 (dev-env#1466, OP219), signed and verified by the publish workflow.
               # Roll back to sha-a2d4a05@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65 only with all three approval-push flags removed.
               # Earlier pin: dev-env main a2d4a05c (dev-env#1433, OP1582; publish.yml run 52692106469 signed and
