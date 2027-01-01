@@ -151,7 +151,7 @@ spec:
               # Bad values disable Apple delivery and keep the existing Ask Pushover path.
               - --approval-push-mode=both
               - --approval-push-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-v2-portal/
-              - --approval-push-subject-sha256=OWNER-DIGEST-PENDING
+              - --approval-push-subject-sha256=1e1d2e9d3d6f7d59251827a98250802dea327c408c4bae5ae6c3f75aaf0a661d
               - --approval-push-seed-file=/etc/dev-env-keeper/approval-push/seed
               # The ops bot's token (dev-env DESIGN-064 6.2, OpenProject 736, dev-env#1078): a second
               # mint loop for the haynes-ops-bot App, on the dev bot loop's schedule and Lease. It
