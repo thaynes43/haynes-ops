@@ -1010,7 +1010,7 @@ spec:
               # the sealing public key from the running stage 2 keeper.
               - --approval-push-sealing-key-file=/etc/dev-env-operator/approval-push/sealing.pub
               - --approval-push-issuer=https://authentik.haynesnetwork.com/application/o/dev-env-v2-portal/
-              - --approval-push-subject-sha256=OWNER-DIGEST-PENDING
+              - --approval-push-subject-sha256=1e1d2e9d3d6f7d59251827a98250802dea327c408c4bae5ae6c3f75aaf0a661d
               - '--project-catalog=dev-env-system/dev-env-project-catalog'
               - '--project-clone-owner=thaynes43'
               - '--coordinator-hosts=[{"serviceAccount":"dev-agents/dev-env-owned-native-fixture","podName":"dev-env-owned-luna-1019-9","hostID":"owned-luna-1019-9"}]'

@@ -6,4 +6,4 @@ metadata:
   namespace: dev-env-system
 data:
   # Copy sealingPublicKey from the qualified keeper's startup log (OP219).
-  sealing.pub: "SEALING-PUBLIC-KEY-PENDING"
+  sealing.pub: "7uKluYl53PjH3k_OFZlma7_P1_-7QN4Qz1LPro40-zg"
