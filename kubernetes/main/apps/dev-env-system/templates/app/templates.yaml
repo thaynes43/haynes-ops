@@ -279,7 +279,7 @@
 # refuses them, but no export runs: ADR-020 retired it and the operator refuses its flag. Clean-up and
 # archive save Git work by rescue, which these files do not affect.
 # ghcr.io/thaynes43/dev-env:2.119.1@sha256:733f06b72c901c133062b46d665ec40ae5cb4c3268228be6c6c84568b041508a
-image: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
+image: ghcr.io/thaynes43/dev-env:2.125.0@sha256:50facd8f2b7e26c9028a2e287f0e742f5339ec86cf48e615276a386eae6832cd
 
 # New-sessions-only rollout for THIS image (DESIGN-001 5.2, dev-env#925; Q-03 option B, a
 # per-rollout deviation recorded in the PR that sets it). While this equals `image`, the
@@ -289,7 +289,7 @@ image: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f
 # the next image bump PR must update this line to the new image or delete it (deleting it
 # resumes idle drain), otherwise the templates are invalid and new sessions wait.
 rollout:
-  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.123.0@sha256:460ea21bb2f7189895bf8564814f088f74c6aa4d34bc831d55a5d6b020ca06ab
+  newSessionsOnlyImage: ghcr.io/thaynes43/dev-env:2.125.0@sha256:50facd8f2b7e26c9028a2e287f0e742f5339ec86cf48e615276a386eae6832cd
 
 # DESIGN-001 7.2 (Q-04): requests are typical use, limits cap bursts. A CPU limit is
 # mandatory; the Kyverno policy dev-env-require-cpu-limit refuses a session pod without
