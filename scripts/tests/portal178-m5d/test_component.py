@@ -129,10 +129,10 @@ OPERATOR_IMAGE = (
     "sha-3e3e93d"
     "@sha256:8cf8a2ba541033280563cb483aa891f49e990358d2a9f347648140f827afdd10"
 )
-# dev-env main a2d4a05c (dev-env#1433, OP1582), signed and verified by publish run 52692106469
+# dev-env release 2.125.0, 8c003492 (OP251), signed and verified by publish run 53159382810
 APPROVED_OPERATOR_IMAGE = (
-    "sha-a2d4a05"
-    "@sha256:3551e19fb50b3e57c5de731dd63690d049d78ffb80f50ac5189edb591fef8e65"
+    "sha-8c00349"
+    "@sha256:be2a371fe9cf0387a2ab180386b58700d6bd9643e68663b90f32e0fdb11fc27b"
 )
 PREVIOUS_OPERATOR_IMAGE = (
     "sha-11be6ed"
