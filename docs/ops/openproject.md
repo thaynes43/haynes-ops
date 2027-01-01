@@ -171,17 +171,10 @@ identity failure. All lasting cluster settings remain GitOps-managed.
 
 ## Board user `claude-duet` (OpenProject #1582, 2026-12-30)
 
-A one-time Job made this user for Claude Duet's front door. It has the project roles that
-`openproject-agent` had that day, `Haynes agent writer` and `Haynes agent bounded work package
-move`, in `haynes-engineering` only. It is not an admin and has no password. Its API token is
-`opapi-` and the SHA-256 of the password in the 1Password item `claude-duet` (vault HaynesKube).
-
-- **Turn it off:** an administrator locks the user in **Administration → Users**. The token
-  stops at once.
-- **Change the password:** turn Claude Duet off first. Bring back
-  `kubernetes/main/apps/frontend/openproject-duet-user` and its tests from haynes-ops 25b257b3
-  and follow the README there. The front door reads a new password within an hour, but the
-  account keeps the old token until that Job runs.
+Not in use. A one-time Job made this user for Claude Duet's front door, which was removed the
+same day before it ever ran for anyone. It has project roles in `haynes-engineering` only, is
+not an admin and has no password. An administrator can lock or delete it in **Administration →
+Users**, and then delete the 1Password item `claude-duet` (vault HaynesKube).
 
 ## Backup and restore
 
