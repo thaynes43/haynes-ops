@@ -32,3 +32,8 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet zeroconf==0.151.5
       - name: Run
         run: nice -n 19 "$RUNNER_TEMP/venv/bin/python" -B scripts/tests/sonos-announcer/run.py
+      - name: Run the tests without a network once more in the app's own image, as its own user
+        run: |
+          image=$(yq '.spec.values.controllers.sonos-announcer.containers.app.image | .repository + ":" + .tag' kubernetes/main/apps/home-automation/sonos-announcer/app/helmrelease.yaml)
+          docker run --rm --read-only --network none --user 1000:1000 --cap-drop ALL --volume "$PWD:/repo:ro" --workdir /repo "$image" \
+            python3 -B scripts/tests/sonos-announcer/run.py Protocol SpeakerGoesFirst Decisions NoRename RoomList

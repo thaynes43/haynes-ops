@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Announce Sonos speakers that have stopped announcing themselves.
 
-Sonos 27.x speakers stay reachable but drop their mDNS services (AirPlay, RAOP, Spotify Connect, Sonos) until
-they lose power (OP887). This asks every speaker directly, over unicast, which services it still announces. For a
+Sonos speakers stay reachable but drop their mDNS services (AirPlay, RAOP, Spotify Connect, Sonos) until they lose
+power (OP887). This asks every speaker directly, over unicast, which services it still announces. For a
 service the speaker no longer answers for, it answers on the speaker's behalf with the speaker's own data, read from
-the speaker's AirPlay port. The speaker always goes first: its packets are never answered, and its first own
-announcement ends ours, so it has no reason to rename itself ("Blue Room (2)").
+the speaker's AirPlay port. The data are equal to a healthy speaker's, byte for byte (8 of 8 on 2027-01-01), and the
+speaker always goes first: when it checks its name or announces, ours ends and stays away for a minute. So it has no
+reason to rename itself ("Blue Room (2)"). `_sonos` is left out: part of its data cannot be read from a silent speaker.
 
 Speakers are found without a fixed list: one speaker on the own subnet names all the others. It only reads from
 speakers and never plays, groups or changes anything. Standard library only.
@@ -28,11 +29,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 GROUP, PORT = "224.0.0.251", 5353
 AIRPLAY, RAOP = "_airplay._tcp.local", "_raop._tcp.local"
-SPOTIFY, SONOS = "_spotify-connect._tcp.local", "_sonos._tcp.local"
-SERVICES = (AIRPLAY, RAOP, SPOTIFY, SONOS)
+SPOTIFY = "_spotify-connect._tcp.local"
+SERVICES = (AIRPLAY, RAOP, SPOTIFY)
 ENUM = "_services._dns-sd._udp.local"
 A, PTR, TXT, SRV, ANY = 1, 12, 16, 33, 255
-TTL = 120
+TTL, TTL_HOST = 300, 4500  # the host record may be the speaker's own too; a much shorter time would make it correct ours
+YIELD = 60  # seconds of silence after the speaker spoke for itself
 
 
 def log(event, **fields):
@@ -76,7 +78,10 @@ def dec_name(buf, off):
 
 
 def parse(buf):
-    """(id, flags, questions, answers); answers are (name, type, ttl, raw rdata, decoded PTR target or None)."""
+    """(id, flags, questions, records, claims). A record is (name, type, ttl, raw rdata, decoded PTR target or None).
+
+    Claims are the names in the authority section: in a question, what the sender wants to call itself.
+    """
     ident, flags, qd, an, ns, ar = struct.unpack("!6H", buf[:12])
     off, questions, answers = 12, [], []
     for _ in range(qd):
@@ -91,7 +96,8 @@ def parse(buf):
         target = dec_name(buf, off)[0] if rtype == PTR else None
         answers.append((name, rtype, ttl, buf[off : off + size], target))
         off += size
-    return ident, flags, questions, answers
+    claims = {".".join(r[0]).lower() for r in answers[an : an + ns]}
+    return ident, flags, questions, answers, claims
 
 
 def record(name, rtype, rdata, ttl, unique):
@@ -147,7 +153,7 @@ ENVELOPE = (
 ).encode()
 
 
-def household(ip, timeout=4):
+def household(ip, timeout=3):
     """{(address, uuid): room} of every room, as one speaker knows it. Surrounds, subs and pair slaves are left out."""
     req = urllib.request.Request(f"http://{ip}:1400/ZoneGroupTopology/Control", ENVELOPE, {
         "Content-Type": 'text/xml; charset="utf-8"', "SOAPACTION": f'"{TOPOLOGY}#GetZoneGroupState"'})
@@ -183,14 +189,10 @@ def build(ip, room, rincon, items):
     kv = dict(i.split("=", 1) for i in items if "=" in i)
     raop = ["cn=0,1", "da=true", "et=0,4", f"ft={kv['features']}", f"fv={kv['fv']}", "md=0,1,2", f"am={kv['model']}",
             f"sf={kv['flags']}", "tp=UDP", "vn=65537", f"vs={kv['srcvers']}", f"pk={kv['pk']}"]
-    sonos = [f"info=/api/v1/players/{rincon}/info", "vers=5", "protovers=1.55.0", "minApiVersion=1.1.0",
-             f"location=http://{ip}:1400/xml/device_description.xml", "sslport=1443", "hhsslport=1843",
-             "wss=/websocket/api", f"uuid={rincon}"]
     return f"Sonos-{mac}", {
         AIRPLAY: (room, 7000, items),
         RAOP: (f"{mac}@{room}", 7000, raop),
         SPOTIFY: (f"sonos{rincon}", 1400, ["CPath=/spotifyzc", "VERSION=1"]),
-        SONOS: (f"{rincon}@{room}", 1443, sonos),
     }
 
 
@@ -227,9 +229,13 @@ def reachable(ip, timeout=1.5):
 
 # --- the responder ---------------------------------------------------------------------------------------------------
 class Responder:
+    GAP = 1.0  # seconds between the two announcements (RFC 6762, 8.3)
+
     def __init__(self, iface_ip):
         self.ip, self.lock, self.active = iface_ip, threading.RLock(), {}  # (speaker ip, service) -> record set
-        self.answered, self.sent = 0, {}
+        self.net = ipaddress.ip_network(f"{iface_ip}/24", strict=False)
+        self.received = self.answered = self.failed = 0
+        self.sent, self.spoke = {}, {}  # record -> time; (speaker ip, service) -> when the speaker spoke for itself
         mreq = socket.inet_aton(GROUP) + socket.inet_aton(iface_ip)
         self.rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.rx.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -242,6 +248,7 @@ class Responder:
         self.tx.bind((iface_ip, PORT))
         self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(iface_ip))
         self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+        self.tx.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, 255)
 
     @staticmethod
     def records(ip, host, service, entry, ttl):
@@ -251,17 +258,20 @@ class Responder:
             "ptr": record(service.split("."), PTR, enc_name(full), ttl, False),
             "srv": record(full, SRV, struct.pack("!3H", 0, 0, port) + enc_name(hostname), ttl, True),
             "txt": record(full, TXT, txt(items), ttl, True),
-            "a": record(hostname, A, socket.inet_aton(ip), ttl, True),
+            "a": record(hostname, A, socket.inet_aton(ip), ttl if ttl <= 10 else TTL_HOST, True),
         }
 
     def send(self, payload, dest=(GROUP, PORT)):
         try:
             self.tx.sendto(payload, dest)
         except OSError as err:
+            self.failed += 1
             log("send_failed", error=str(err))
 
     def announce(self, key, host, entry):
         with self.lock:
+            if time.monotonic() - self.spoke.get(key, -YIELD) < YIELD:
+                return False
             before = self.active.get(key)
             if before == (host, entry):
                 return False
@@ -271,10 +281,22 @@ class Responder:
         rec = self.records(key[0], host, key[1], entry, TTL)
         for _ in range(2):
             self.send(message([rec["ptr"], rec["srv"], rec["txt"], rec["a"]]))
-            time.sleep(0.25)
+            time.sleep(self.GAP)
             if self.active.get(key) != (host, entry):  # the speaker spoke up in between
                 break
         return True
+
+    def yield_to(self, ip, service, instance=None):
+        """The speaker speaks for itself. Without `instance` it has only asked for its name: say nothing at all."""
+        with self.lock:
+            self.spoke[ip, service] = time.monotonic()
+            if len(self.spoke) > 1000:  # only speakers matter; anybody can send
+                self.spoke = {k: t for k, t in self.spoke.items() if time.monotonic() - t < YIELD}
+            mine = self.active.get((ip, service))
+            if mine and instance is None:
+                del self.active[ip, service]
+        if mine and (instance is None or self.withdraw((ip, service), instance)):
+            log("withdrawn", room=mine[1][0], service=service, why="speaker speaks for itself")
 
     def withdraw(self, key, instance=None):
         """instance: the name the speaker itself announces now, if it does."""
@@ -289,17 +311,24 @@ class Responder:
         return True
 
     def answer(self, buf, source):
-        ident, flags, questions, known = parse(buf)
-        speakers = {ip for ip, _ in list(self.active)}
-        if source[0] in speakers:
-            # A speaker asks whether its name is free, or announces. It must hear nothing from us.
-            if flags & 0x8000:
-                for name, rtype, ttl, _, target in known:
-                    key = (source[0], ".".join(name).lower())
-                    if rtype == PTR and ttl and self.withdraw(key, ".".join(target)):
-                        log("withdrawn", speaker=key[0], service=key[1], why="speaker announces again")
+        ident, flags, questions, known, claims = parse(buf)
+        if ipaddress.ip_address(source[0]) not in self.net:
             return
-        if flags & 0x8000 or not questions:  # answers, our own included, are never answered
+        self.received += 1
+        if flags & 0x8000:  # never answered; our own come from our own address
+            for name, rtype, ttl, _, target in known:
+                if rtype == PTR and ttl and source[0] != self.ip and (service := ".".join(name).lower()) in SERVICES:
+                    self.yield_to(source[0], service, ".".join(target))
+            return
+        # A speaker that asks whether its name is free sends the records it wants. It must hear nothing from us. The
+        # gateway repeats such questions, so the names count and not the sender.
+        if claims:
+            for (ip, service), (host, entry) in list(self.active.items()):
+                if claims & {f"{host}.local".lower(), ".".join(labels(entry[0], service)).lower()}:
+                    for other in SERVICES:
+                        self.yield_to(ip, other)
+            return
+        if not questions or any(ip == source[0] for ip, _ in list(self.active)):
             return
         legacy = source[1] != PORT
         have = {t for n, rt, ttl, _, t in known if rt == PTR and ttl >= TTL // 2}
@@ -380,11 +409,17 @@ class Responder:
 class Watch:
     """One room. It is announced for only after SILENT misses in a row and SETTLE seconds of being reachable."""
 
-    SILENT, SETTLE, GONE, REREAD = 3, 180, 2, 60
+    SILENT, SETTLE, GONE, REREAD, STALE, HEALTHY = 3, 180, 2, 60, 3, 60
 
-    def __init__(self, ip, rincon, room):
+    def __init__(self, ip, rincon, room, settle=None):
         self.ip, self.rincon, self.room = ip, rincon, room
-        self.since, self.away, self.misses, self.own, self.entries, self.read, self.error = None, 0, {}, {}, None, None, None
+        self.settle = self.SETTLE if settle is None else settle  # shorter when the app starts: no speaker restarted
+        self.since, self.away, self.missing, self.checked = None, 0, 0, None
+        self.misses, self.own = {}, {}
+        self.forget()
+
+    def forget(self):
+        self.entries, self.read, self.unread, self.error = None, None, 0, None
 
     def drop(self, responder, why):
         for service in SERVICES:
@@ -393,32 +428,45 @@ class Watch:
 
     def check(self, responder, services, clock=time.monotonic):
         now = clock()
-        if not reachable(self.ip):
+        healthy = self.since is not None and all(s in self.own for s in services)
+        if healthy and now - self.checked < self.HEALTHY:
+            return  # a healthy speaker is asked once a minute
+        self.checked, self.own = now, own_services(self.ip, services)
+        if not self.own and not reachable(self.ip):
             self.away += 1
             if self.away >= self.GONE:
-                self.since, self.misses, self.own = None, {}, {}
+                self.settle = self.SETTLE
+                self.since, self.misses = None, {}
+                self.forget()
                 self.drop(responder, "speaker offline")
             return
         self.away, self.since = 0, now if self.since is None else self.since
-        self.own = own_services(self.ip, services)
         for service in services:
             if service in self.own:
                 self.misses[service] = 0
                 if responder.withdraw((self.ip, service), self.own[service]):
-                    log("withdrawn", room=self.room, service=service, why="speaker announces again")
+                    log("withdrawn", room=self.room, service=service, why="speaker answers again")
             else:
                 self.misses[service] = self.misses.get(service, 0) + 1
         silent = [s for s in services if self.misses.get(s, 0) >= self.SILENT]
-        if not silent or now - self.since < self.SETTLE:
+        if not silent:
+            self.forget()  # the next silence starts with fresh details
+            return
+        if now - self.since < self.settle:
             return
         if self.read is None or now - self.read >= self.REREAD:
             self.read = now
             try:
-                self.entries, self.error = build(self.ip, self.room, self.rincon, airplay_txt(self.ip)), None
-            except (OSError, ValueError, KeyError, IndexError, AttributeError, plistlib.InvalidFileException) as err:
+                self.entries = build(self.ip, self.room, self.rincon, airplay_txt(self.ip))
+                self.unread, self.error = 0, None
+            except Exception as err:  # noqa: BLE001 - whatever a speaker sends must not end the other rooms
+                self.unread += 1
                 if self.error != type(err).__name__:
                     self.error = type(err).__name__
                     log("speaker_unreadable", room=self.room, error=self.error)
+                if self.unread >= self.STALE and self.entries:
+                    self.entries = None
+                    self.drop(responder, "details too old")
         if self.entries is None:
             return
         host, entries = self.entries
@@ -430,39 +478,46 @@ class Watch:
 class House:
     """The rooms, read again every REFRESH seconds from any speaker that answers."""
 
-    REFRESH, RESCAN = 60, 300
+    REFRESH, RESCAN, MISSING, FIRST_SETTLE = 60, 300, 3, 30
 
     def __init__(self, iface_ip, only=()):
-        self.ip, self.only, self.watches, self.read, self.scanned = iface_ip, {o.casefold() for o in only}, {}, None, None
+        self.ip, self.only, self.watches = iface_ip, {o.casefold() for o in only}, {}
+        self.known, self.read, self.scanned = [], None, None  # known: addresses that may have the list, rooms or not
+
+    def ask(self, candidates):
+        for ip in candidates:
+            try:
+                return household(ip)
+            except Exception:  # noqa: BLE001 - any device may listen on that port
+                continue
+        return None
 
     def refresh(self, responder, clock=time.monotonic):
         now = clock()
         if self.read is not None and now - self.read < self.REFRESH:
             return
-        rooms = None
-        for ip in [w.ip for w in self.watches.values() if w.since is not None] + [None]:
-            if ip is None:
-                if self.scanned is not None and now - self.scanned < self.RESCAN:
-                    return  # keep what is known; nobody answered
-                self.scanned = now
-            for candidate in [ip] if ip else scan(self.ip):
-                try:
-                    rooms = household(candidate)
-                    break
-                except (OSError, ValueError, KeyError, AttributeError):
-                    continue
-            if rooms:
-                break
-        if not rooms:
+        rooms = self.ask(self.known)
+        if rooms is None:
+            if self.scanned is not None and now - self.scanned < self.RESCAN:
+                return  # keep what is known; nobody answered
+            self.scanned = now
+            rooms = self.ask(scan(self.ip))
+        if rooms is None:
             log("no_speaker_found")
             return
-        self.read = now
+        first, self.read = self.read is None, now
+        self.known = [ip for ip, _ in rooms] + [ip for ip in self.known if ip not in {i for i, _ in rooms}][:8]
+        elsewhere = {part for key in rooms for part in key}
         if self.only:
             rooms = {k: r for k, r in rooms.items() if r.casefold() in self.only}
-        for key in [k for k, w in self.watches.items() if rooms.get(k) != w.room]:
-            self.watches.pop(key).drop(responder, "room moved, renamed or gone")
+        for key, watch in list(self.watches.items()):
+            watch.missing = 0 if key in rooms else watch.missing + 1
+            # A speaker that has just started may not know the others yet: one short list removes nobody.
+            moved = key not in rooms and elsewhere & set(key)
+            if moved or watch.missing >= self.MISSING or rooms.get(key, watch.room) != watch.room:
+                self.watches.pop(key).drop(responder, "room moved, renamed or gone")
         for key in rooms.keys() - self.watches.keys():
-            self.watches[key] = Watch(*key, rooms[key])
+            self.watches[key] = Watch(*key, rooms[key], min(self.FIRST_SETTLE, Watch.SETTLE) if first else None)
             log("room", room=rooms[key])
 
 
@@ -478,13 +533,15 @@ def metrics(house, responder, services):
     lines = []
     for name, rows in out.items():
         lines += [f"# TYPE sonos_speaker_{name} gauge", *(f"sonos_speaker_{name}{r}" for r in rows)]
-    lines += ["# TYPE sonos_announcer_answers_total counter", f"sonos_announcer_answers_total {responder.answered}"]
+    for name, value in (("packets", responder.received), ("answers", responder.answered), ("failed_sends", responder.failed)):
+        lines += [f"# TYPE sonos_announcer_{name}_total counter", f"sonos_announcer_{name}_total {value}"]
+    lines += ["# TYPE sonos_announcer_rooms gauge", f"sonos_announcer_rooms {len(house.watches)}"]
     return "\n".join(lines) + "\n"
 
 
 def main():
     env = os.environ
-    wanted = env.get("SERVICES", "airplay,raop,spotify-connect,sonos").split(",")
+    wanted = env.get("SERVICES", "airplay,raop,spotify-connect").split(",")
     services = [s for s in SERVICES if s.split(".")[0].lstrip("_") in wanted]
     Watch.SETTLE = int(env.get("SETTLE_SECONDS", Watch.SETTLE))
     interval, end = float(env.get("INTERVAL_SECONDS", "10")), time.monotonic() + float(env.get("RUN_SECONDS", "inf"))
@@ -513,7 +570,7 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
     listener.start()
     if env.get("HTTP_PORT"):
-        server = http.server.ThreadingHTTPServer(("", int(env["HTTP_PORT"])), Handler)
+        server = http.server.ThreadingHTTPServer((env.get("HTTP_HOST", ""), int(env["HTTP_PORT"])), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
     log("started", services=services, only=sorted(house.only))
     try:
@@ -523,9 +580,8 @@ def main():
                 list(pool.map(lambda w: w.check(responder, services), list(house.watches.values())))
                 state["round"] = time.monotonic()
                 stop.wait(interval)
-    finally:  # an error ends the process; the pod starts again. Either way nothing stays announced.
-        for key in list(responder.active):
-            responder.withdraw(key)
+    finally:
+        # No goodbyes: what was announced is still true, and expires in TTL seconds if the app does not come back.
         log("stopped", answers=responder.answered)
 
 

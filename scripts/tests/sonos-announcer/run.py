@@ -40,8 +40,11 @@ def speaker_says(service, instance, ttl=4500):
 class Silent(s.Responder):
     """The real responder; what it would send is kept in `out`."""
 
+    GAP = 0
+
     def __init__(self):
-        self.ip, self.lock, self.active, self.answered, self.sent, self.out = "10.0.0.1", threading.RLock(), {}, 0, {}, []
+        self.ip, self.lock, self.active, self.sent, self.spoke, self.out = "10.0.0.1", threading.RLock(), {}, {}, {}, []
+        self.net, self.received, self.answered, self.failed = s.ipaddress.ip_network("10.0.0.0/8"), 0, 0, 0
 
     def send(self, payload, dest=GROUP):
         self.out.append((payload, dest))
@@ -64,7 +67,7 @@ class Protocol(unittest.TestCase):
     def test_question_is_answered_with_all_details(self):
         self.r.add("10.0.1.1", "Kid’s R&B v1.5")
         self.r.answer(ask(s.AIRPLAY), PHONE)
-        ((_, flags, _, answers), dest, _), = self.r.take()
+        ((_, flags, _, answers, _), dest, _), = self.r.take()
         self.assertEqual((flags, dest), (0x8400, GROUP))
         self.assertEqual([a[1] for a in answers], [s.PTR, s.SRV, s.TXT, s.A])
         self.assertEqual(answers[0][4], ("Kid’s R&B v1.5", "_airplay", "_tcp", "local"))
@@ -87,14 +90,14 @@ class Protocol(unittest.TestCase):
 
     def test_known_answer_is_not_repeated(self):
         _, e = self.r.add("10.0.1.1", "Den")
-        known = s.record(s.AIRPLAY.split("."), s.PTR, s.enc_name(s.labels(e[s.AIRPLAY][0], s.AIRPLAY)), 100, False)
+        known = s.record(s.AIRPLAY.split("."), s.PTR, s.enc_name(s.labels(e[s.AIRPLAY][0], s.AIRPLAY)), 200, False)
         self.r.answer(ask(s.AIRPLAY, known=[known]), PHONE)
         self.assertEqual(self.r.take(), [])
 
     def test_ordinary_resolver_gets_its_id_and_question_back(self):
         self.r.add("10.0.1.1", "Den")
         self.r.answer(ask(s.AIRPLAY, ident=77), ("10.0.0.9", 40000))
-        ((ident, _, questions, answers), dest, raw), = self.r.take()
+        ((ident, _, questions, answers, _), dest, raw), = self.r.take()
         self.assertEqual((ident, len(questions), len(answers), dest[1]), (77, 1, 4, 40000))
         self.assertNotIn(b"\x80\x01", raw[12:])  # no cache-flush bit
 
@@ -104,12 +107,12 @@ class Protocol(unittest.TestCase):
         for service in s.SERVICES:
             self.r.answer(ask(service), PHONE)
         names = set()
-        for (_, _, _, answers), _, raw in self.r.take():
+        for (_, _, _, answers, _), _, raw in self.r.take():
             self.assertLess(len(raw), 1472)
             told = {a[4] for a in answers if a[1] == s.PTR}
             self.assertLessEqual(told, {a[0] for a in answers if a[1] == s.SRV})
             names |= told
-        self.assertEqual(len(names), 48)
+        self.assertEqual(len(names), 36)
 
     def test_nothing_else_is_answered(self):
         self.r.add("10.0.1.1", "Den")
@@ -118,7 +121,17 @@ class Protocol(unittest.TestCase):
         self.r.answer(speaker_says(s.AIRPLAY, "Den"), PHONE)  # an answer from a third device
         self.r.answer(s.message([]), PHONE)
         self.assertEqual(self.r.take(), [])
-        self.assertEqual(len(self.r.active), 4)
+        self.r.net = s.ipaddress.ip_network("10.0.0.0/24")
+        self.r.answer(ask(s.AIRPLAY), ("10.9.9.9", 5353))  # not from the home network
+        self.assertEqual(self.r.take(), [])
+        self.assertEqual(len(self.r.active), 3)
+
+    def test_a_phone_that_already_knows_the_details_is_no_speaker(self):
+        host, e = self.r.add("10.0.1.1", "Den")
+        full = s.labels("Den", s.AIRPLAY)
+        srv = s.record(full, s.SRV, struct.pack("!3H", 0, 0, 7000) + s.enc_name([host, "local"]), 200, False)
+        self.r.answer(ask(full, qtype=s.TXT, known=[srv]), PHONE)
+        self.assertEqual((len(self.r.take()), len(self.r.active)), (1, 3))
 
     def test_damaged_packets_raise_only_what_serve_catches(self):
         self.r.add("10.0.1.1", "Den")
@@ -142,18 +155,34 @@ class SpeakerGoesFirst(unittest.TestCase):
     def test_a_speaker_that_checks_its_name_hears_nothing(self):
         mine = s.labels("Den", s.AIRPLAY)
         claim = s.record(mine, s.SRV, struct.pack("!3H", 0, 0, 7000) + s.enc_name(["Sonos-X", "local"]), 120, False)
-        self.r.answer(ask(mine, qtype=s.ANY, authority=[claim]), ("10.0.1.1", 5353))
-        self.assertEqual(self.r.take(), [])
+        for source in ("10.0.1.1", "10.0.0.254"):  # itself, and the gateway that repeats it
+            self.setUp()
+            self.r.answer(ask(mine, qtype=s.ANY, authority=[claim]), (source, 5353))
+            self.r.answer(ask(s.AIRPLAY), PHONE)  # a phone asks in the middle of the check
+            self.assertEqual({k[0] for k in self.r.active}, {"10.0.1.2"})  # all services: it is starting
+            told = [a[4][0] for (_, _, _, answers, _), _, _ in self.r.take() for a in answers if a[1] == s.PTR]
+            self.assertEqual(told, ["Attic"])
+            host, entries = s.build("10.0.1.1", "Den", "RINCON_00000000000101400", TXT)
+            self.assertFalse(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
+            self.r.spoke = {k: t - s.YIELD for k, t in self.r.spoke.items()}
+            self.assertTrue(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
+
+    def test_an_announcement_counts_before_we_ever_spoke(self):
+        self.r.active.clear()
+        self.r.answer(speaker_says(s.AIRPLAY, "Den"), ("10.0.1.1", 5353))
+        host, entries = s.build("10.0.1.1", "Den", "RINCON_00000000000101400", TXT)
+        self.assertFalse(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
+        self.assertTrue(self.r.announce(("10.0.1.1", s.RAOP), host, entries[s.RAOP]))
 
     def test_its_first_announcement_ends_ours_without_a_goodbye(self):
         self.r.answer(speaker_says(s.AIRPLAY, "Den"), ("10.0.1.1", 5353))
         self.assertNotIn(("10.0.1.1", s.AIRPLAY), self.r.active)
         self.assertEqual(self.r.take(), [])  # a goodbye would remove the speaker's own record
-        self.assertEqual(len(self.r.active), 7)  # its other services and the other room stay
+        self.assertEqual(len(self.r.active), 5)  # its other services and the other room stay
 
     def test_another_name_gets_a_goodbye_for_the_old_one(self):
         self.r.answer(speaker_says(s.AIRPLAY, "Den (2)"), ("10.0.1.1", 5353))
-        ((_, _, _, answers), _, _), = self.r.take()
+        ((_, _, _, answers, _), _, _), = self.r.take()
         self.assertEqual([(a[1], a[2], a[4][0]) for a in answers], [(s.PTR, 0, "Den")])
 
     def test_its_goodbye_does_not_end_ours(self):
@@ -163,7 +192,7 @@ class SpeakerGoesFirst(unittest.TestCase):
     def test_new_details_replace_the_old_without_a_gap(self):
         host, entries = s.build("10.0.1.1", "Den", "RINCON_00000000000101400", [*TXT, "gid=7"])
         self.assertTrue(self.r.announce(("10.0.1.1", s.AIRPLAY), host, entries[s.AIRPLAY]))
-        self.assertTrue(all(a[2] > 0 for (_, _, _, answers), _, _ in self.r.take() for a in answers))
+        self.assertTrue(all(a[2] > 0 for (_, _, _, answers, _), _, _ in self.r.take() for a in answers))
 
 
 class Decisions(unittest.TestCase):
@@ -172,17 +201,24 @@ class Decisions(unittest.TestCase):
     def setUp(self):
         self.now, self.up, self.own, self.r = 1000.0, True, {}, Silent()
         self.rooms = {("10.0.1.1", "RINCON_00000000000101400"): "Den"}
-        self.scans = self.reads = 0
+        self.scans = self.reads = self.asked = 0
+        self.broken = None
         real = {n: getattr(s, n) for n in ("reachable", "own_services", "airplay_txt", "household", "scan", "log")}
         self.addCleanup(lambda: [setattr(s, n, f) for n, f in real.items()])
-        s.reachable, s.own_services, s.log = lambda ip: self.up, lambda ip, services: dict(self.own), lambda *a, **k: None
+        s.reachable, s.own_services, s.log = lambda ip: self.up, self.own_services, lambda *a, **k: None
         s.airplay_txt = self.read_txt
         s.household, s.scan = self.household, self.scan
         self.house = s.House("10.0.0.1")
 
     def read_txt(self, ip):
         self.reads += 1
+        if self.broken:
+            raise self.broken
         return TXT
+
+    def own_services(self, ip, services):
+        self.asked += 1
+        return dict(self.own) if self.up else {}
 
     def household(self, ip):
         if not self.up:
@@ -201,48 +237,56 @@ class Decisions(unittest.TestCase):
                 w.check(self.r, s.SERVICES, lambda: self.now)
             self.now += step
 
-    def test_waits_then_announces(self):
-        self.run_for(180)
+    def start(self, seconds=100):
+        """Into the normal state: the app has run for a while and announces the silent room."""
+        self.run_for(seconds)
+        self.r.take()
+
+    def test_a_new_app_takes_over_before_the_old_records_expire(self):
+        self.run_for(30)
         self.assertEqual(len(self.r.active), 0)
-        self.run_for(20)
-        self.assertEqual(len(self.r.active), 4)
+        self.run_for(20)  # 20% of TTL are 60 seconds
+        self.assertEqual(len(self.r.active), 3)
         self.assertEqual(self.scans, 1)
 
     def test_a_healthy_speaker_is_never_announced_for(self):
         self.own = dict.fromkeys(s.SERVICES, "x")
         self.run_for(3600)
         self.assertEqual((self.r.take(), self.r.active, self.reads), ([], {}, 0))
+        self.assertLessEqual(self.asked, 61)  # once a minute
 
     def test_two_lost_answers_are_not_silence(self):
         self.own = dict.fromkeys(s.SERVICES, "x")
         self.run_for(400)
         for _ in range(20):
             self.own = {}
-            self.run_for(20)
+            before = self.asked
+            while self.asked < before + 2:
+                self.run_for(10)
             self.own = dict.fromkeys(s.SERVICES, "x")
-            self.run_for(10)
+            self.run_for(20)
         self.assertEqual(self.r.take(), [])
 
     def test_only_the_missing_service_is_announced(self):
         self.own = {s.SPOTIFY: "x"}
         self.run_for(300)
-        self.assertEqual({k[1] for k in self.r.active}, {s.AIRPLAY, s.RAOP, s.SONOS})
+        self.assertEqual({k[1] for k in self.r.active}, {s.AIRPLAY, s.RAOP})
 
     def test_restart_of_a_speaker(self):
-        self.run_for(300)
+        self.start()
         self.up = False
         self.run_for(10)
-        self.assertEqual(len(self.r.active), 4)  # one lost packet changes nothing
+        self.assertEqual(len(self.r.active), 3)  # one lost packet changes nothing
         self.run_for(10)
         self.assertEqual(len(self.r.active), 0)
         self.up = True
         self.run_for(170)
         self.assertEqual(len(self.r.active), 0)  # time for the speaker to speak for itself
         self.run_for(30)
-        self.assertEqual(len(self.r.active), 4)
+        self.assertEqual(len(self.r.active), 3)
 
     def test_new_address_new_name_and_removal(self):
-        self.run_for(300)
+        self.start()
         self.rooms = {("10.0.1.7", "RINCON_00000000000101400"): "Den"}
         self.run_for(70)
         self.assertEqual({k[0] for k in self.r.active}, set())
@@ -251,6 +295,48 @@ class Decisions(unittest.TestCase):
         self.rooms = {("10.0.1.7", "RINCON_00000000000101400"): "Study"}
         self.run_for(400)
         self.assertEqual(self.r.active["10.0.1.7", s.AIRPLAY][1][0], "Study")
+        self.rooms = {("10.0.1.8", "RINCON_00000000000801400"): "Other"}
+        self.run_for(250)
+        self.assertNotIn("10.0.1.7", {k[0] for k in self.r.active})
+
+    def test_one_short_room_list_removes_nobody(self):
+        attic = ("10.0.1.2", "RINCON_00000000000201400")
+        self.rooms[attic] = "Attic"
+        self.start()
+        del self.rooms[attic]
+        self.run_for(110)
+        self.rooms[attic] = "Attic"
+        self.run_for(100)
+        self.assertEqual(len(self.r.active), 6)
+        self.assertEqual(self.r.take(), [])
+
+    def test_strange_answers_hurt_only_their_own_room(self):
+        self.broken = TypeError("not a text")
+        self.start()
+        self.assertEqual(self.r.active, {})
+        self.broken = None
+        self.run_for(70)
+        self.assertEqual(len(self.r.active), 3)
+        s.household = lambda ip: (_ for _ in ()).throw(s.http.client.BadStatusLine("SSH-2.0"))
+        self.run_for(1000)
+        self.assertEqual(len(self.r.active), 3)  # the last list stays
+
+    def test_old_details_are_not_kept_for_ever(self):
+        self.start()
+        self.broken = ConnectionRefusedError()
+        self.run_for(130)
+        self.assertEqual(len(self.r.active), 3)
+        self.run_for(120)
+        self.assertEqual(self.r.active, {})
+        self.broken = None
+        self.run_for(70)
+        self.assertEqual(len(self.r.active), 3)
+
+    def test_the_next_silence_reads_fresh_details(self):
+        self.start()
+        self.own = dict.fromkeys(s.SERVICES, "x")
+        self.run_for(300)
+        self.assertIsNone(next(iter(self.house.watches.values())).entries)
 
     def test_rooms_limits_what_is_announced(self):
         self.house = s.House("10.0.0.1", ["attic"])
@@ -260,10 +346,95 @@ class Decisions(unittest.TestCase):
 
     def test_details_are_read_once_a_minute_and_scans_are_rare(self):
         self.run_for(1180)
-        self.assertLessEqual(self.reads, 18)
+        self.assertLessEqual(self.reads, 20)
         self.up = False
         self.run_for(3600)
         self.assertLessEqual(self.scans, 14)
+
+
+class ReturningSpeaker:
+    """RFC 6762 in short: checks its name three times (8.1), announces it twice (8.3), renames itself on a conflict (9).
+
+    Its data differ from ours on purpose, so that one wrong packet is enough for a new name.
+    """
+
+    IP, GATEWAY = "10.0.1.1", "10.0.0.254"
+
+    def __init__(self, app, repeated):
+        self.app, self.repeated, self.number, self.listening, self.conflict = app, repeated, 1, False, threading.Event()
+        app.send = lambda raw, dest=GROUP: self.hear(raw)
+
+    def full(self):
+        return s.labels("Den" + (f" ({self.number})" if self.number > 1 else ""), s.AIRPLAY)
+
+    def records(self):
+        srv = struct.pack("!3H", 0, 0, 7000) + s.enc_name(["Sonos-000000000001", "local"])
+        return {s.SRV: s.record(self.full(), s.SRV, srv, 120, True), s.TXT: s.record(self.full(), s.TXT, s.txt(["other=1"]), 4500, True)}
+
+    def say(self, raw):
+        for source in (self.IP, self.GATEWAY)[: 1 + self.repeated]:
+            self.app.answer(raw, (source, 5353))
+
+    def hear(self, raw):
+        for name, rtype, _, rdata, _ in s.parse(raw)[3]:
+            if self.listening and rtype == s.TXT and name == tuple(self.full()) and rdata != s.txt(["other=1"]):
+                self.conflict.set()
+
+    def come_back(self):
+        self.listening = True
+        for _ in range(3):
+            self.conflict.clear()
+            for _ in range(3):
+                self.say(ask(self.full(), qtype=s.ANY, authority=self.records().values()))
+                if self.conflict.wait(0.25):
+                    break
+            for _ in range(0 if self.conflict.is_set() else 2):
+                self.say(s.message([s.record(s.AIRPLAY.split("."), s.PTR, s.enc_name(self.full()), 4500, False), *self.records().values()]))
+                if self.conflict.wait(0.5):
+                    break
+            if not self.conflict.is_set():
+                break
+            self.number += 1
+        return self.full()[0]
+
+
+class NoRename(unittest.TestCase):
+    """A speaker that comes back keeps its name, whatever happens meanwhile."""
+
+    def setUp(self):
+        self.app = Silent()
+        self.app.add("10.0.1.1", "Den")
+
+    def come_back(self, repeated=False, meanwhile=()):
+        speaker = ReturningSpeaker(self.app, repeated)
+        for after, job in meanwhile:
+            timer = threading.Timer(after, job)
+            timer.start()
+            self.addCleanup(timer.join)
+        return speaker.come_back()
+
+    def phones(self):
+        return [(k / 10, lambda: self.app.answer(ask(s.AIRPLAY), PHONE)) for k in range(18)]
+
+    def test_the_simulation_can_rename(self):
+        self.app.yield_to = lambda *a: None
+        self.assertNotEqual(self.come_back(meanwhile=self.phones()), "Den")
+
+    def test_gateway_repeats_the_check(self):
+        self.assertEqual(self.come_back(repeated=True), "Den")
+
+    def test_phones_ask_all_the_time(self):
+        self.assertEqual(self.come_back(meanwhile=self.phones()), "Den")
+
+    def test_it_comes_back_while_we_wait_for_its_answer(self):
+        room = s.Watch("10.0.1.1", "RINCON_00000000000101400", "Den", 0)
+        room.misses, room.since = dict.fromkeys(s.SERVICES, 9), 0.0
+        real = s.own_services, s.airplay_txt
+        self.addCleanup(lambda: [setattr(s, n, f) for n, f in zip(("own_services", "airplay_txt"), real, strict=True)])
+        s.own_services, s.airplay_txt = lambda *a: time.sleep(0.9) or {}, lambda ip: TXT  # an answer from before
+        self.app.active.clear()
+        polls = [(k / 10, lambda: room.check(self.app, s.SERVICES)) for k in range(0, 12, 3)]
+        self.assertEqual(self.come_back(meanwhile=polls), "Den")
 
 
 class RoomList(unittest.TestCase):
@@ -364,8 +535,8 @@ class Live(unittest.TestCase):
         well = Speaker("127.0.0.3", "Attic", 0x804AF2470003, house)
         well.speaks = True
         time.sleep(0.5)
-        start = "import announcer as s, sys; s.scan = lambda ip: ['127.0.0.3']; s.House.REFRESH = 2; sys.exit(s.main())"
-        env = {"INTERFACE_IP": me, "SETTLE_SECONDS": "3", "INTERVAL_SECONDS": "0.5", "HTTP_PORT": "18099", "PATH": os.environ["PATH"]}
+        start = "import announcer as s, sys; s.Watch.HEALTHY = 0; s.scan = lambda ip: ['127.0.0.3']; s.House.REFRESH = 2; sys.exit(s.main())"
+        env = {"INTERFACE_IP": me, "SETTLE_SECONDS": "3", "INTERVAL_SECONDS": "0.5", "HTTP_HOST": "127.0.0.1", "HTTP_PORT": "18099", "PATH": os.environ["PATH"]}
         prog = subprocess.Popen([sys.executable, "-B", "-c", start], cwd=APP, env=env, stdout=subprocess.PIPE, text=True)
         self.addCleanup(prog.stdout.close)
         self.addCleanup(prog.kill)
@@ -385,16 +556,16 @@ class Live(unittest.TestCase):
         began = time.monotonic()
         ServiceBrowser(zc, [f"{x}." for x in s.SERVICES], Listener())
 
-        def four(sign, seconds):
+        def all_three(sign, seconds):
             end = time.monotonic() + seconds
-            while time.monotonic() < end and len({n for o, n in events if o == sign}) < 4:
+            while time.monotonic() < end and len({n for o, n in events if o == sign}) < 3:
                 time.sleep(0.05)
             names = {n for o, n in events if o == sign}
             events.clear()
-            self.assertEqual(len(names), 4, (sign, names))
+            self.assertEqual(len(names), 3, (sign, names))
             return names
 
-        names = four("+", 20)
+        names = all_three("+", 20)
         self.assertGreater(time.monotonic() - began, 2)
         self.assertFalse([n for n in names if "Attic" in n or "Sub" in n])
         late = Zeroconf(interfaces=[me])
@@ -405,21 +576,22 @@ class Live(unittest.TestCase):
         info = late.get_service_info("_raop._tcp.local.", "804AF2477824@Kid’s R&B v1.5._raop._tcp.local.", 4000)
         self.assertEqual((info.port, info.properties[b"am"]), (7000, b"Beam"))
         page = urllib.request.urlopen("http://127.0.0.1:18099/metrics").read().decode()
-        self.assertEqual(page.count('announced_by_helper{room="Kid’s R&B v1.5",'), 4)
+        self.assertEqual(page.count('announced_by_helper{room="Kid’s R&B v1.5",'), 3)
         self.assertIn('sonos_speaker_announces_itself{room="Attic",service="airplay"} 1', page)
         self.assertEqual(urllib.request.urlopen("http://127.0.0.1:18099/healthz").status, 200)
         den.speaks = True  # under other names, so the old ones must go
-        four("-", 10)
+        all_three("-", 15)
         den.speaks = False
-        four("+", 10)
+        all_three("+", 20)
         den.up = False
-        four("-", 10)
+        all_three("-", 15)
         began, den.up = time.monotonic(), True
-        four("+", 15)
+        all_three("+", 15)
         self.assertGreater(time.monotonic() - began, 3)
         prog.terminate()
-        four("-", 5)
         self.assertEqual(prog.wait(5), 0)
+        time.sleep(1)
+        self.assertEqual(events, [])  # a restart of the app takes nothing away
 
 
 if __name__ == "__main__":

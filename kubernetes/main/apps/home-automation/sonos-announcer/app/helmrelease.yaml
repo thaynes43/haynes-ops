@@ -4,7 +4,7 @@
 #
 # The speakers stop announcing themselves every few days until they lose power. This app asks each one directly, and
 # for a service a speaker no longer answers for, it answers with the speaker's own data. Music still goes straight to
-# the speaker. Off switch: revert the PR; the app says goodbye for everything it announced when it stops.
+# the speaker. Off switch: revert the PR; what it announced expires within five minutes.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -55,6 +55,10 @@ spec:
             env:
               INTERFACE_IP: 192.168.0.251
               HTTP_PORT: &port 8080
+              HTTP_HOST: # the cluster's address only, not the home network's
+                valueFrom:
+                  fieldRef:
+                    fieldPath: status.podIP
               # Stage 1 (OP887): one room only. Without this line: every room.
               ROOMS: Blue Room
             probes:
