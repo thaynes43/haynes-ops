@@ -66,6 +66,11 @@ OP662 baseline and requests an MCP dry run. An unreadable Plex count skips the
 attempt. With `UNIFI_LIVE_MODE: "false"`, successful pre-checks end with
 `would upgrade <device>`. The committed approvals list is empty.
 
+**Not ready for live mode (2027-01-01, OP1606):** an approval names the installed version
+(`from_version`), not the new one, and the update call installs whatever is newest. Add the
+approved new version to the approval, compare it with the offered one before the start, and
+pass it to the gate as `--target`.
+
 Tom's separate approval on OP657 is required before setting `UNIFI_LIVE_MODE` to
 `"true"` in `app/cronjob.yaml` through GitOps. The same PR corrects the text above the
 UniFi numbers in `updates.json`; `scripts/tests/upgrade-exporter/run.py` fails until
