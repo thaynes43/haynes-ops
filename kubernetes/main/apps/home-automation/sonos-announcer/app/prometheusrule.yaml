@@ -1,0 +1,19 @@
+---
+# yaml-language-server: $schema=https://kubernetes-schemas.pages.dev/monitoring.coreos.com/prometheusrule_v1.json
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sonos-announcer
+spec:
+  groups:
+    - name: sonos-announcer.rules
+      rules:
+        - alert: SonosAnnouncerDown
+          expr: absent(up{job="sonos-announcer"} == 1) or sonos_announcer_rooms{job="sonos-announcer"} == 0
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: >-
+              The Sonos announcer has been down, or has found no speaker, for 15 minutes. Rooms whose speaker has gone silent are missing from
+              the AirPlay and Spotify lists until it runs again.

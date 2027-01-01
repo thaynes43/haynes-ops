@@ -7,9 +7,10 @@
 //
 // WHAT IT DOES. On ticks after a merge it reads, read-only, whether the rollout is healthy,
 // and gives one verdict per merged update: verified, failed (with the failing facts), not-yet
-// (with what it waits for, as a fact) or cannot-tell (with the facts it could not read). Each
-// fact has its own result: pass, fail, waiting, unreadable or not-applicable. An unreadable
-// fact never yields a pass.
+// (with what it waits for, as a fact), cannot-tell (with the facts it could not read) or
+// replaced (a later merge on main put another version in its place: closed, judged neither good
+// nor bad, OP1600). Each fact has its own result: pass, fail, waiting, unreadable or
+// not-applicable. An unreadable fact never yields a pass.
 //
 // ONE PRINCIPLE (the review of PR 4880): "failed, the update's own regression" needs positive
 // evidence that the update did it. Where the evidence is only absence, or points elsewhere,
@@ -90,7 +91,7 @@ import * as RF from './record-format.mjs';
 
 export const VERIFY_SCHEMA = 'haynes.upgrade-verify/v1';
 export const MODULE_PATH = 'kubernetes/main/apps/upgrade-agent/shepherd/app/resources/night-verify.mjs';
-export const VERDICTS = Object.freeze(['verified', 'failed', 'not-yet', 'cannot-tell']);
+export const VERDICTS = Object.freeze(['verified', 'failed', 'not-yet', 'cannot-tell', 'replaced']);
 export const RESULTS = Object.freeze(['pass', 'fail', 'waiting', 'unreadable', 'not-applicable']);
 // the failure modes: the format's six (upgrade-states.v1.json) and four the story's facts add
 // that the format's text does not list (open points in upgrade-records.md)
@@ -99,6 +100,7 @@ const SHA = /^[0-9a-f]{40}$/;
 const WORKLOAD_KINDS = ['Deployment', 'StatefulSet', 'DaemonSet'];
 const PULL_FAILURES = ['ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImageNeverPull'];
 const START_FAILURES = ['CreateContainerConfigError', 'CreateContainerError', 'RunContainerError'];
+const FILE_LOG_PAGE = 30;
 const short = s => String(s || '').slice(0, 8);
 const iso = v => new Date(typeof v === 'number' ? v : Date.parse(v)).toISOString();
 const parse = s => { try { return JSON.parse(s); } catch { return null; } };
@@ -114,9 +116,13 @@ export function verifyConfig(rules) {
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
   const ok = typeof c.practice === 'boolean' && typeof c.write_history_events === 'boolean' && int(c.max_items_per_tick, 1, 50) && int(c.max_items_kept, 1, 300)
     && int(c.max_range_commits, 1, 250) && int(c.time_budget_seconds, 10, 400) && int(c.min_stable_seconds, 60, 3600) && int(c.needs_person_after_nights, 1, 14) && int(c.needs_person_min_ticks, 1, 100)
-    && int(c.max_replacements, 2, 20) && int(c.prometheus_restart_slack_seconds, 30, 1800) && int(c.max_state_bytes, 8192, 262144) && int(c.gatus_sample_max_age_seconds, 60, 1800);
-  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800)' };
+    && int(c.max_replacements, 2, 20) && int(c.prometheus_restart_slack_seconds, 30, 1800) && int(c.max_state_bytes, 8192, 262144) && int(c.gatus_sample_max_age_seconds, 60, 1800)
+    && sharedOutageOk(c.shared_outage, int);
+  return { ok, ...c, why: ok ? null : 'night.verify in upgrade-rules.json is invalid (practice and write_history_events booleans; max_items_per_tick 1 to 50; max_items_kept 1 to 300; max_range_commits 1 to 250; time_budget_seconds 10 to 400; min_stable_seconds 60 to 3600; needs_person_after_nights 1 to 14; needs_person_min_ticks 1 to 100; max_replacements 2 to 20; prometheus_restart_slack_seconds 30 to 1800; max_state_bytes 8192 to 262144; gatus_sample_max_age_seconds 60 to 1800; shared_outage: min_apps 2 to 20, window_seconds 900 to 7200, green_before_merge_seconds 21600 to 604800, shared_parts a list of kubernetes/main/apps/<domain>/[<app>/]**)' };
 }
+// OP1605: { min_apps, window_seconds, green_before_merge_seconds, shared_parts } and nothing else.
+const sharedOutageOk = (c, int) => !!c && Object.keys(c).sort().join() === 'green_before_merge_seconds,min_apps,shared_parts,window_seconds' && int(c.min_apps, 2, 20) && int(c.window_seconds, 900, 7200) && int(c.green_before_merge_seconds, 21600, 604800)
+  && Array.isArray(c.shared_parts) && c.shared_parts.length > 0 && c.shared_parts.every(g => /^kubernetes\/main\/apps\/([a-z0-9-]+\/){1,2}\*\*$/.test(g));
 
 // ── images ──────────────────────────────────────────────────────────────────────
 // A registry path as one name: docker.io and library/ dropped, lower case.
@@ -174,12 +180,17 @@ export function inventoryOf(o) {
 }
 // The target's workloads: Deployments, StatefulSets, DaemonSets and CronJobs in the inventory
 // of its own Kustomizations and of the HelmReleases those apply (or that carry their Flux labels).
-export function workloadsOf(sc, ks, hr) {
+// made (OP1631): every Deployment, StatefulSet and DaemonSet of the cluster. One made by an operator
+// is in no inventory. It counts when its controller owner is exactly an object in these inventories:
+// group, kind, name and namespace (a cluster-scoped owner has none). One level is all that is needed
+// here: Dragonfly, Prometheus, Alertmanager, Rook, the Ceph CSI drivers and the Intel GPU plugin.
+export function workloadsOf(sc, ks, hr, made = null) {
   const byKs = new Map((ks?.items || []).map(k => [L.ksId(k), k]));
   const byHr = new Map((hr?.items || []).map(h => [`${h.metadata.namespace}/${h.metadata.name}`, h]));
-  const workloads = [], unread = [], hrIds = new Set(sc.own_hr || []);
+  const workloads = [], unread = [], owners = [], hrIds = new Set(sc.own_hr || []);
   const take = (inv, via) => {
     for (const e of inv) {
+      owners.push({ ...e, via });
       if (e.group === 'apps' && WORKLOAD_KINDS.includes(e.kind)) workloads.push({ kind: e.kind, ns: e.ns, name: e.name, via });
       else if (e.group === 'batch' && e.kind === 'CronJob') workloads.push({ kind: 'CronJob', ns: e.ns, name: e.name, via });
       else if (e.group === 'helm.toolkit.fluxcd.io' && e.kind === 'HelmRelease') hrIds.add(`${e.ns}/${e.name}`);
@@ -194,6 +205,14 @@ export function workloadsOf(sc, ks, hr) {
     if (!h) { unread.push(`HelmRelease ${id} (named by the inventory, not listed)`); continue; }
     const inv = inventoryOf(h);
     if (!inv) unread.push(`the inventory of HelmRelease ${id}`); else take(inv, `HelmRelease ${id}`);
+  }
+  for (const [kind, list] of Object.entries(made ? M.CONTROLLERS : {})) {
+    if (!made[list]?.items) unread.push(`the ${list} (an operator may have made one for the target)`);
+    for (const { metadata: m } of made[list]?.items || []) {
+      const o = (m.ownerReferences || []).find(r => r.controller === true), group = String(o?.apiVersion).replace(/\/?[^/]*$/, '');
+      const e = o && owners.find(x => x.group === group && x.kind === o.kind && x.name === o.name && (!x.ns || x.ns === m.namespace));
+      if (e) workloads.push({ kind, ns: m.namespace, name: m.name, via: e.via, owner: `${o.kind} ${o.name}` });
+    }
   }
   const seen = new Set();
   return { workloads: workloads.filter(w => { const k = wkey(w); return !seen.has(k) && seen.add(k); }), helmreleases: [...hrIds], unread };
@@ -223,11 +242,18 @@ export function containersOf(p) {
 const restartable = c => !c.init || c.sidecar;
 const templateContainers = spec => [...(spec?.initContainers || []), ...(spec?.containers || [])];
 
+// OP1600: GitHub runner pods exist only while a job runs, and the lane cannot read the
+// AutoscalingRunnerSet that makes them. Its HelmRelease holds their pod template
+// (values.template.spec, the chart gha-runner-scale-set).
+const isRunnerSet = h => (inventoryOf(h) || []).some(e => e.group === 'actions.github.com' && e.kind === 'AutoscalingRunnerSet');
+
 // The update's containers (M3): those whose image is a package of the update, in the target's
 // workloads' pods (init containers included); for a chart, every container of the workloads
-// its HelmRelease renders; and the CronJobs whose template names a package.
+// its HelmRelease renders; and the CronJobs whose template names a package. runners: the pod
+// templates of runner sets that name a package, only for a target without any workload of its
+// own, so an app whose container is missing is never excused by them (OP1600).
 export function updatedOf(packages, wl, hrIds, ctx) {
-  const containers = new Set(), chartWorkloads = new Set(), crons = [], charts = [], hits = [], found = new Map();
+  const containers = new Set(), chartWorkloads = new Set(), crons = [], charts = [], runners = [], hits = [], found = new Map();
   for (const pkg of packages) {
     const want = normRepo(pkg.name);
     let hit = false;
@@ -249,9 +275,12 @@ export function updatedOf(packages, wl, hrIds, ctx) {
         for (const w of wl.filter(x => x.via === `HelmRelease ${id}`)) chartWorkloads.add(wkey(w));
       }
     }
+    if (!hit && !wl.length) for (const h of (ctx.hr?.items || []).filter(x => hrIds.includes(`${x.metadata.namespace}/${x.metadata.name}`) && isRunnerSet(x))) {
+      for (const c of templateContainers(h.spec?.values?.template?.spec)) { const im = parseImage(c.image); if (im?.repo === want) { runners.push({ h, pkg, ...im, image: c.image }); hit = true; } }
+    }
     found.set(pkg.name, hit);
   }
-  return { containers, chartWorkloads, crons, charts, hits, found, has: (w, cname) => containers.has(`${wkey(w)}/${cname}`) || chartWorkloads.has(wkey(w)) };
+  return { containers, chartWorkloads, crons, charts, runners, hits, found, has: (w, cname) => containers.has(`${wkey(w)}/${cname}`) || chartWorkloads.has(wkey(w)) };
 }
 
 // ── fact results ─────────────────────────────────────────────────────────────────
@@ -260,7 +289,7 @@ const NA = (name, why) => fact(name, 'not-applicable', why);
 // fold several findings of one fact into one result: fail > unreadable > waiting > pass
 function fold(name, parts, passDetail) {
   const f = parts.filter(p => p.r === 'fail'), u = parts.filter(p => p.r === 'unreadable'), w = parts.filter(p => p.r === 'waiting');
-  if (f.length) return fact(name, 'fail', f.map(x => x.d).join('; '), { class: f[0].class });
+  if (f.length) return fact(name, 'fail', f.map(x => x.d).join('; '), { class: f[0].class, ...(f.some(x => x.at) && { at: f.map(x => x.at ?? null) }) });
   if (u.length) return fact(name, 'unreadable', u.map(x => x.d).join('; '));
   if (w.length) return fact(name, 'waiting', w.map(x => x.d).join('; '));
   return fact(name, 'pass', passDetail ?? parts.map(x => x.d).join('; '));
@@ -287,11 +316,45 @@ export function factSource(m, ctx) {
   return has ? fact('source', 'pass', `Flux's source is at ${short(s)}, which contains ${short(m)}`) : fact('source', 'waiting', `Flux's source is at ${short(s)}, which does not contain ${short(m)} yet`);
 }
 
+// OP1600: was a Kustomization that fails now failing before the merge, for the same reason?
+// Flux rewrites the Ready condition's lastTransitionTime on every retry, so that time proves
+// nothing. Two facts together do, and both are needed; anything else is null (not proved):
+//   - status.history keeps one entry per digest of the built manifests AND result, newest first
+//     (fluxcd/pkg apis/meta History.Upsert). The newest entry is this failed health check at the
+//     attempted revision, it began before the merge, and no other result came since: the update
+//     changed nothing this Kustomization applies, and its health check failed all along;
+//   - the message names what fails: only Jobs, each Failed since before the merge (a Failed Job
+//     never recovers, and one made again has a new time).
+// Returns { why, unsure }. unsure: the proof stands but is not complete, so it is cannot-tell and
+// charges nobody: the Jobs could not be read, or something else of the Kustomization may fail too
+// (the health check stops at the first Failed object and names no other one, so only a check
+// that reads nothing but the named Jobs proves that nothing else does).
+function failingBefore(k, attempted, since, ctx) {
+  const t = Date.parse(since), ready = (k.status?.conditions || []).find(c => c.type === 'Ready');
+  const [h, ...rest] = k.status?.history || [];
+  if (ready?.reason !== 'HealthCheckFailed' || h?.lastReconciledStatus !== ready.reason || M.revisionSha(h.metadata?.revision) !== attempted) return null;
+  if (!(Date.parse(h.firstReconciled) < t) || !rest.every(x => Date.parse(x.lastReconciled) <= Date.parse(h.firstReconciled))) return null;
+  const jobs = new Map(), unsure = [];
+  for (const item of (/: \[(.+)\]$/.exec(ready.message || '')?.[1] ?? '').split(', ')) {
+    const [, ns, name] = /^Job\/([a-z0-9.-]+)\/([a-z0-9.-]+) status: 'Failed'$/.exec(item) || [];
+    if (!name) return null;
+    const list = ctx.pods(ns)?.jobs?.items;
+    const at = list?.find(j => j.metadata?.name === name)?.status?.conditions?.find(c => c.type === 'Failed' && c.status === 'True')?.lastTransitionTime;
+    if (list && !(Date.parse(at) < t)) return null;
+    if (!list) unsure.push(`when Job ${ns}/${name} failed (Jobs in ${ns} could not be read)`);
+    jobs.set(`${ns}/${name}`, `Job ${ns}/${name}, failed at ${at ?? 'an unread time'}`);
+  }
+  const checks = k.spec?.healthChecks || [];
+  if (k.spec?.wait === true || !checks.length || !checks.every(c => c.kind === 'Job' && jobs.has(`${c.namespace}/${c.name}`))) unsure.push('whether anything else of it fails (its health check reads more than it names)');
+  return { why: `the same manifests failed the same health check since ${h.firstReconciled} (${[...jobs.values()].join('; ')})`, unsure };
+}
+
 // A failing Kustomization of the target fails only on two reads min_stable_seconds apart (N2):
-// Flux's retry loop can hold one for an interval after a webhook blip or a CRD not established yet.
-export function factApplied(m, sc, ctx, seen = {}, next = {}) {
+// Flux's retry loop can hold one for an interval after a webhook blip or a CRD not established
+// yet. One proved to have failed before since (the merge) is listed, not charged (OP1600).
+export function factApplied(m, sc, ctx, seen = {}, next = {}, since = null) {
   const minMs = (ctx.cfg?.min_stable_seconds ?? 600) * 1e3;
-  const parts = [];
+  const parts = [], older = [];
   if (!(sc.own || []).length) return fact('applied', 'unreadable', `no Kustomization applies ${(sc.targets || []).join(', ') || 'the target'}`);
   for (const id of sc.missing || []) parts.push({ r: 'unreadable', d: `Kustomization ${id} (the target's chain or one that applies it) is not listed` });
   for (const id of sc.own) {
@@ -305,8 +368,12 @@ export function factApplied(m, sc, ctx, seen = {}, next = {}) {
       const dep = /DependencyNotReady/.test(s.why);
       if (dep) parts.push({ r: 'unreadable', d: `Kustomization ${id}: ${s.why}: cannot tell whether the update applied` });
       else if (has === true) parts.push(twice(`ks:${id}`, `Kustomization ${id} applied ${short(applied)} and is failing: ${s.why}`, 'not-ready', seen, next, ctx.now, minMs));
-      else if (attempted && ctx.contains(m, attempted) === true) parts.push(twice(`ks:${id}`, `Kustomization ${id} attempted ${short(attempted)} and did not apply it: ${s.why}`, 'not-applied', seen, next, ctx.now, minMs));
-      else parts.push({ r: 'unreadable', d: `Kustomization ${id} is failing (${s.why}) before it attempted the merge` });
+      else if (attempted && ctx.contains(m, attempted) === true) {
+        const before = failingBefore(k, attempted, since, ctx);
+        if (before?.unsure.length) parts.push({ r: 'unreadable', d: `Kustomization ${id}: ${before.why}; cannot tell ${before.unsure.join(' or ')}` });
+        else if (before) older.push(`Kustomization ${id}: ${before.why}`);
+        else parts.push(twice(`ks:${id}`, `Kustomization ${id} attempted ${short(attempted)} and did not apply it: ${s.why}`, 'not-applied', seen, next, ctx.now, minMs));
+      } else parts.push({ r: 'unreadable', d: `Kustomization ${id} is failing (${s.why}) before it attempted the merge` });
       continue;
     }
     if (s.state === 'progressing') { parts.push({ r: 'waiting', d: `Kustomization ${id}: ${s.why}` }); continue; }
@@ -324,7 +391,7 @@ export function factApplied(m, sc, ctx, seen = {}, next = {}) {
     if (s.state === 'failing') parts.push({ r: 'unreadable', d: `Kustomization ${id} (${role}) is failing: ${s.why}` });
     else if (s.state === 'progressing') parts.push({ r: 'waiting', d: `Kustomization ${id} (${role}): ${s.why}` });
   }
-  return fold('applied', parts, parts.filter(p => p.r === 'pass').map(p => p.d).join('; ') + `; chain and appliers settled (${uniq([...(sc.chain || []), ...(sc.appliers || [])]).length - sc.own.length})`);
+  return fold('applied', parts, (older.length ? `failing since before the merge: ${older.join('; ')}; ` : '') + parts.filter(p => p.r === 'pass').map(p => p.d).join('; ') + `; chain and appliers settled (${uniq([...(sc.chain || []), ...(sc.appliers || [])]).length - sc.own.length})`);
 }
 
 // HelmReleases: settled and deployed. A failing one is not-applied when it is still failing on
@@ -338,7 +405,8 @@ export function factHelmReleases(hrIds, hrList, ctx, seen = {}, next = {}) {
     if (h.spec?.suspend === true) { parts.push({ r: 'unreadable', d: `HelmRelease ${id} is suspended: cannot tell until someone resumes it` }); continue; }
     const s = ctx.st.hrState.get(id) || M.fluxSettleState(h);
     const last = (h.status?.history || [])[0] || null;
-    if (s.state === 'failing') { parts.push(twice(`hr:${id}`, `HelmRelease ${id} is failing: ${s.why}${last ? ` (last release ${last.chartVersion ?? '?'} ${last.status ?? '?'})` : ''}`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3)); continue; }
+    const gaveUp = (h.status?.conditions || []).find(c => c.type === 'Stalled' && c.status === 'True')?.lastTransitionTime; // its retries ran out then (OP1605)
+    if (s.state === 'failing') { parts.push({ at: gaveUp, ...twice(`hr:${id}`, `HelmRelease ${id} is failing: ${s.why}${last ? ` (last release ${last.chartVersion ?? '?'} ${last.status ?? '?'})` : ''}`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3) }); continue; }
     if (s.state === 'progressing') { parts.push({ r: 'waiting', d: `HelmRelease ${id}: ${s.why}` }); continue; }
     if (!last) { parts.push({ r: 'unreadable', d: `HelmRelease ${id} has no release history` }); continue; }
     if (last.status === 'failed') { parts.push(twice(`hr:${id}`, `HelmRelease ${id}: its last release (${last.chartVersion}) failed`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3)); continue; }
@@ -388,7 +456,7 @@ export function factPods(mergedAt, wl, u, ctx, seen = {}, next = {}) {
 // start, so one that started within prometheus_restart_slack_seconds of a restart after the
 // merge cannot be told from the restart (M3). A new alert the tracing cannot place in a target
 // namespace is unreadable; an older one is listed.
-export function factAlerts(mergedAt, sc, clusterWide, ctx) {
+export function factAlerts(mergedAt, sc, clusterWide, ctx, pilot = false) {
   if (!Array.isArray(ctx.alerts)) return fact('alerts', 'unreadable', 'critical alerts (Prometheus /api/v1/alerts)');
   if (typeof ctx.alertSubject !== 'function') return fact('alerts', 'unreadable', 'the alert tracing (run-night.mjs alertSubject) was not handed in');
   const fo = ctx.alertScope?.flux_object || {};
@@ -407,7 +475,7 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
     const at = Number.isFinite(since) ? iso(since) : 'an unreadable time';
     const nss = [m.namespace, m[fo.namespace_label]].filter(Boolean);
     const flux = !m.namespace && m[fo.kind_label] === 'Kustomization' && m[fo.name_label] ? `${m[fo.namespace_label]}/${m[fo.name_label]}` : null;
-    let res = null, by = null;
+    let res = null, by = null, own = true;
     if (!nss.length) {
       if (clusterWide.length) res = 'unplaced', by = `no namespace label, and the target is cluster-wide (${clusterWide.join(', ')})`;
     } else {
@@ -417,7 +485,7 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
       const s0 = ctx.alertSubject(m, f, ctx.ks, ctx.hr, ctx.alertScope);
       const s = !s0.owner && flux && chain.has(flux) ? { ...s0, owner: flux } : s0;
       by = s.by || 'no workload';
-      if (s.owner && chain.has(s.owner)) res = 'belongs', by = `${by}, belongs to ${s.owner}`;
+      if (s.owner && chain.has(s.owner)) res = 'belongs', by = `${by}, belongs to ${s.owner}`, own = pilot || sc.own.includes(s.owner);
       else if (!(sc.namespaces || []).includes(ns)) continue; // a dependency's namespace: only what traces to the chain counts
       else if (!s.owner && s.by && (!f.pods || !f.cronjobs || !f.jobs)) res = 'unplaced', by = `${by}: pods, Jobs or CronJobs in ${ns} unreadable`;
       else if (!s.owner) res = 'unplaced', by = s.by ? `${by}, not traced to a Kustomization` : 'names no workload';
@@ -427,47 +495,128 @@ export function factAlerts(mergedAt, sc, clusterWide, ctx) {
     const d = `${name} (${by}) firing since ${at}`;
     if (isNew === false) { older.push(d); continue; }
     if (res === 'belongs' && isNew === true) {
+      if (!own) { parts.push({ r: 'unreadable', d: `${d}: a part the target depends on, so not charged to this update: cannot tell` }); continue; }
       if (!Number.isFinite(ps)) { parts.push({ r: 'unreadable', d: `${d}: when Prometheus started is unreadable, so a start at its restart cannot be ruled out` }); continue; }
       if (ps >= t && since - ps < slack) { parts.push({ r: 'unreadable', d: `${d}: within ${slack / 1000} s of Prometheus's start at ${iso(ps)}, after the merge: cannot tell it from the restart` }); continue; }
-      parts.push({ r: 'fail', class: 'critical-alert', d });
+      parts.push({ r: 'fail', class: 'critical-alert', at, d });
     } else if (res === 'belongs') parts.push({ r: 'unreadable', d: `whether ${d} is new` });
     else parts.push({ r: 'unreadable', d: `cannot tell whether ${d} belongs to the target` });
   }
   return fold('alerts', parts, `no new critical alert on the target or its chain${older.length ? `; firing since before the merge: ${older.slice(0, 5).join('; ')}` : ''}`);
 }
 
+// The versions of one package (repo) that a patch of one file adds ('+') or removes ('-'): an
+// image line that names it, or a tag (chart: version) line of the same YAML block as the
+// repository or chart line that does; for an OCIRepository, ref.tag beside its url. A tag line
+// whose image the hunk does not show has repo null: it may be this package or any other.
+const value = (line, key) => new RegExp(`^.\\s*(?:- )?(?:${key}):\\s*["']?(?:oci://)?([^\\s"'#]+)`).exec(line)?.[1];
+export function patchPins(patch, sign, repo) {
+  const starts = l => l.slice(1).search(/\S/), column = l => /^.(\s*(?:- )?)/.exec(l)[1].length;
+  return String(patch || '').split(/^@@.*$/m).flatMap(hunk => {
+    const rows = hunk.split('\n').filter(l => (l[0] === ' ' || l[0] === sign) && /^.\s*[^\s#]/.test(l));
+    return rows.flatMap((line, i) => {
+      if (line[0] !== sign) return [];
+      const image = parseImage(value(line, 'image')), tag = value(line, 'tag|version');
+      if (image) return image.repo === repo ? [image] : [];
+      if (!tag) return [];
+      const ref = /^.\s*ref:/.test(rows[i - 1] || '');
+      const near = rows.map((l, j) => [Math.abs(i - j), value(l, ref ? 'url' : 'repository|chart'), l, rows.slice(Math.min(i, j) + 1, Math.max(i, j) + 1)])
+        .filter(([, name, l, between]) => name && (ref || column(l) === column(line)) && between.every(x => starts(x) >= column(l))).sort((x, y) => x[0] - y[0])[0];
+      return !near || normRepo(near[1]) === repo ? [{ ...parseImage(`${repo}:${tag}`), repo: near ? repo : null }] : [];
+    });
+  });
+}
+// OP1600: what main did with one package of the update after its merge, up to the revision Flux
+// has. The proof is in the commits that changed the files in which the merge set the update's
+// version, and it needs all of those files. { left: in how many places they still name the
+// update; by(have): the later merge that put have ({ tag, digest }) in its place, or null }.
+// by: of a file that lost the update's version, the newest commit that sets either version sets
+// have, unless the update itself took have out. null = not proved: a patch GitHub does not give,
+// more than 10 such files or commits, a later tag line whose image its patch does not show (it
+// may put the update back), or a manifest line that sets the update's version in a form that
+// patchPins does not read (newTag:, a flow map).
+function laterPins(pkg, kind, change, ctx) {
+  const repo = normRepo(pkg.name), its = p => versionMatches(p, pkg.to, kind) === true;
+  const to = L.bareVersion(String(pkg.to ?? '').replace(/^sha256:/, '')).replace(/[^\w-]/g, '\\$&');
+  const names = new RegExp(`(?<![\\w.])v?${to}(?![\\w+-]|\\.\\d)${kind === 'tag' ? '' : `|sha256:${to}`}`);
+  const unread = l => /^\+\s*[^\s#]/.test(l) && names.test(l.replace(/\s#.*/, '')) && !names.test(value(l, 'image|tag|version') ?? '');
+  const moved = [], was = [], now = []; // was, now: what the update itself took out and set
+  let left = 0, named = 0;
+  for (const file of change.files || []) {
+    const pins = (c, sign) => { const patch = ctx.patchOf(c, file); return patch === null || (sign === '+' && /^kubernetes\/.*\.ya?ml$/.test(file) && patch.split('\n').some(unread)) ? null : patchPins(patch, sign, repo); };
+    const set = pins(change.merge_commit, '+');
+    if (!set) return null;
+    if (!set.some(its)) continue;
+    was.push(...pins(change.merge_commit, '-')); now.push(...set.filter(its));
+    const log = ctx.fileLog?.(file) || [], n = log.findIndex(c => c.sha === change.merge_commit);
+    if (n < 0 || n > 10 || ++named > 10) return null;
+    const after = log.slice(0, n).map(c => ({ ...c, plus: pins(c.sha, '+'), minus: pins(c.sha, '-')?.filter(p => p.repo && its(p)) }));
+    if (after.some(c => !c.plus || c.plus.some(p => !p.repo))) return null;
+    left += set.filter(its).length + after.reduce((sum, c) => sum + c.plus.filter(its).length - c.minus.length, 0);
+    if (after.some(c => c.minus.length)) moved.push(after);
+  }
+  const by = have => {
+    const tagIs = p => L.bareVersion(p.tag) === L.bareVersion(have.tag), same = p => p.digest === have.digest && tagIs(p);
+    if (was.some(p => same(p) || (tagIs(p) && !now.some(tagIs)))) return null; // with any digest, when the update changed the tag
+    const newest = moved.map(after => ({ after, c: after.find(c => c.plus.some(p => same(p) || its(p))) })).find(x => x.c?.plus.some(same));
+    return newest ? { sha: newest.c.sha, pr: newest.c.pr, same_tag: newest.after.some(c => c.minus.some(tagIs)) } : null;
+  };
+  return { left, by };
+}
+
 // The packages of the update: the update's containers run the new version (digest or tag by
 // the recorded update type); else a CronJob template names it; else the HelmRelease whose chart
-// it is runs it. A package found nowhere is unreadable. A chart source failing on two reads is
-// not-applied (M4).
-export function factImage(cand, u, rollout, ctx, seen = {}, next = {}) {
-  const parts = [];
+// it is runs it; else the settled HelmReleases of its runner sets name it. A package found
+// nowhere is unreadable. A chart source failing on two reads is not-applied (M4). Where the
+// answer would be wrong-image and a later merge on main is proved to have put every version in
+// place there (laterPins), that part is replaced: not-applicable when nothing of the update is
+// left, else pass with replaced_by, and what is left is judged. Not proved, so wrong-image, when
+// a version in place is the one from before the update (someone took it back), or when main names
+// the update in more places than run it. change: the merge and its files; null: not asked.
+// OP1631: an operator moves the workloads it made after Flux has applied their owner, one by one.
+// So where only they are wrong, it fails on the second read with as many wrong ones as on the first.
+export function factImage(cand, u, rollout, ctx, seen = {}, next = {}, change = null) {
+  const parts = [], gone = [];
   const kind = versionKindOf(cand.type);
+  // off: what no longer runs the update; on: in how many places something still does
+  const replaced = (pkg, off, on) => {
+    const main = change && !off.some(x => versionMatches(x, pkg.from, kind) === true) ? laterPins(pkg, kind, change, ctx) : null;
+    if (!main || main.left > on) return null;
+    const all = [...new Map(off.map(({ tag, digest }) => [`${tag}@${digest}`, { tag, digest, by: main.by({ tag, digest }) }])).values()];
+    if (all.some(x => !x.by)) return null;
+    const said = all.map(x => ({ name: pkg.name, to: cand.own_image ? 'a newer build' : x.by.same_tag && x.digest ? digestOf(x.digest).slice(0, 7) : x.tag ?? x.digest, pr: x.by.pr, sha: x.by.sha }));
+    for (const x of said) if (!gone.some(g => g.name === x.name && g.to === x.to)) gone.push(x);
+    return { r: 'pass', replaced: !on, d: `${pkg.name} ${pkg.to} was replaced by ${said.map(x => `${x.to} (${short(x.sha)}${x.pr ? ` #${x.pr}` : ''}, a later merge on main)`).join(', ')}${on ? `; ${on} place(s) still run it` : ''}` };
+  };
+  const places = list => new Set(list.map(c => `${wkey(c.w)}/${c.container}`)).size;
   if (!cand.packages.length || cand.packages.some(p => !p.name)) return fact('image', 'unreadable', 'the update names no package (no package table in the PR)');
   for (const pkg of cand.packages) {
     const label = `${pkg.name} ${pkg.to ?? '(no version)'}`;
     const conts = u.hits.filter(h => h.pkg === pkg), crons = u.crons.filter(c => c.pkg === pkg), charts = u.charts.filter(c => c.pkg === pkg);
+    const off = [...conts, ...crons].filter(c => versionMatches(c, pkg.to, kind) === false), on = places([...conts, ...crons].filter(c => !off.includes(c)));
     if (conts.length) {
       const unk = conts.filter(c => versionMatches(c, pkg.to, kind) === null), bad = conts.filter(c => versionMatches(c, pkg.to, kind) === false);
       if (unk.length) parts.push({ r: 'unreadable', d: `the version ${unk[0].pod}/${unk[0].container} runs (${unk[0].image}; the update is a ${kind} update)` });
       else if (bad.length) {
         const rolling = bad.some(c => rollout.get(wkey(c.w)) === 'waiting');
         parts.push(rolling ? { r: 'waiting', d: `${bad.length} container(s) still run ${bad[0].image} while ${bad[0].w.kind} ${bad[0].w.ns}/${bad[0].w.name} rolls` }
-          : { r: 'fail', class: 'wrong-image', d: `${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling` });
-      } else parts.push({ r: 'pass', d: `${conts.length} container(s) in ${uniq(conts.map(c => `${c.w.ns}/${c.w.name}`)).join(', ')} run ${label}` });
+          : replaced(pkg, off, on) ?? (d => (bad.every(c => c.w.owner) ? twice(`made:${pkg.name}:${bad.length}`, d, 'wrong-image', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3) : { r: 'fail', class: 'wrong-image', d }))(`${bad.length} of ${conts.length} container(s) run ${bad[0].image}, not ${label} (${bad[0].pod}/${bad[0].container}), and nothing is rolling`));
+      } else parts.push({ r: 'pass', d: `${conts.length} container(s) in ${uniq(conts.map(c => `${c.w.ns}/${c.w.name}`)).join(', ')} run ${label}` }, ...(off.length ? [replaced(pkg, off, on)].filter(Boolean) : [])); // only its CronJobs replaced
       continue;
     }
     if (crons.length) {
       const unk = crons.filter(c => versionMatches(c, pkg.to, kind) === null), bad = crons.filter(c => versionMatches(c, pkg.to, kind) === false);
-      parts.push(bad.length ? { r: 'fail', class: 'wrong-image', d: `CronJob ${bad[0].w.ns}/${bad[0].w.name} names ${bad[0].image}, not ${label}` }
+      parts.push(bad.length ? replaced(pkg, off, on) ?? { r: 'fail', class: 'wrong-image', d: `CronJob ${bad[0].w.ns}/${bad[0].w.name} names ${bad[0].image}, not ${label}` }
         : unk.length ? { r: 'unreadable', d: `the version CronJob ${unk[0].w.ns}/${unk[0].w.name} names (${unk[0].image}; the update is a ${kind} update)` }
           : { r: 'pass', d: `CronJob ${crons.map(c => `${c.w.ns}/${c.w.name}`).join(', ')} names ${label}` });
       continue;
     }
     if (charts.length) {
+      const verOf = h => String(h.status.history[0].chartVersion || '').split('+')[0];
+      // the releases that run the update or are still on their way
+      const still = charts.filter(({ id, h }) => L.bareVersion(verOf(h)) === L.bareVersion(pkg.to) || (ctx.st.hrState.get(id) || M.fluxSettleState(h)).state !== 'settled').length;
       for (const { id, h } of charts) {
-        const last = h.status.history[0];
-        const ver = String(last.chartVersion || '').split('+')[0];
+        const last = h.status.history[0], ver = verOf(h);
         if (L.bareVersion(ver) === L.bareVersion(pkg.to) && last.status === 'deployed') { parts.push({ r: 'pass', d: `HelmRelease ${id} runs chart ${last.chartName} ${ver}` }); continue; }
         const s = ctx.st.hrState.get(id) || M.fluxSettleState(h);
         if (s.state !== 'settled') { parts.push({ r: 'waiting', d: `HelmRelease ${id} runs chart ${ver} and is ${s.state} (${s.why})` }); continue; }
@@ -475,15 +624,41 @@ export function factImage(cand, u, rollout, ctx, seen = {}, next = {}) {
         const src = ctx.chartSource ? ctx.chartSource(h) : null;
         if (!src) parts.push({ r: 'unreadable', d: `HelmRelease ${id} is settled on chart ${ver}; its chart source could not be read` });
         else if (src.version && L.bareVersion(src.version) === L.bareVersion(pkg.to)) parts.push({ r: 'waiting', d: `HelmRelease ${id} is settled on chart ${ver}; its source ${src.id} has ${src.version}` });
-        else if (src.state === 'settled') parts.push({ r: 'fail', class: 'wrong-image', d: `HelmRelease ${id} runs chart ${ver}, and its source ${src.id} is settled on ${src.version ?? 'an unreadable version'}, not ${pkg.to}` });
+        else if (src.state === 'settled') parts.push((L.bareVersion(src.version) === L.bareVersion(ver) && replaced(pkg, [{ tag: ver, digest: null }], still)) || { r: 'fail', class: 'wrong-image', d: `HelmRelease ${id} runs chart ${ver}, and its source ${src.id} is settled on ${src.version ?? 'an unreadable version'}, not ${pkg.to}` });
         else if (src.state === 'failing') parts.push(twice(`src:${src.id}`, `HelmRelease ${id} runs chart ${ver}; its source ${src.id} is failing (${src.why || 'no reason'})`, 'not-applied', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1e3));
         else parts.push({ r: 'waiting', d: `HelmRelease ${id} runs chart ${ver}; its source ${src.id} is ${src.state}` });
       }
       continue;
     }
+    const runners = u.runners.filter(r => r.pkg === pkg);
+    if (runners.length) { parts.push(runnerPart(runners, pkg, kind, label, replaced, ctx)); continue; }
     parts.push({ r: 'unreadable', d: `no running container, CronJob template or HelmRelease chart of the target is ${pkg.name}` });
   }
-  return fold('image', parts);
+  const f = fold('image', [...new Map(parts.map(p => [p.d, p])).values()]);
+  return gone.length ? { ...f, ...(parts.every(p => p.replaced) ? { result: 'not-applicable' } : {}), replaced_by: gone } : f;
+}
+// OP1600: runner sets. The target's HelmReleases are settled and deployed here (factHelmReleases
+// passed); each must also have released exactly the values it holds, with nothing that could
+// change the image after them. Never a fail: a version that does not fit, or a runner pod of this version that
+// cannot start, is cannot-tell, as a target without a container always was.
+function runnerPart(runners, pkg, kind, label, replaced, ctx) {
+  const id = h => `${h.metadata.namespace}/${h.metadata.name}`, unread = d => ({ r: 'unreadable', d });
+  const loose = runners.find(({ h }) => { const released = h.status?.history?.[0]?.configDigest; return !released || released !== h.status.lastAttemptedConfigDigest || h.spec.valuesFrom?.length || h.spec.postRenderers?.length; });
+  if (loose) return unread(`whether HelmRelease ${id(loose.h)} released the runner image its values name (${loose.image})`);
+  const on = runners.filter(r => versionMatches(r, pkg.to, kind) === true), bad = runners.filter(r => !on.includes(r));
+  const gone = bad.length ? replaced(pkg, bad, on.length) : null;
+  if (bad.length && !gone) return unread(`HelmRelease ${id(bad[0].h)} names ${bad[0].image} for its runner pods, not ${label}`);
+  if (gone?.replaced) return gone;
+  let live = 0;
+  for (const ns of uniq(on.map(r => r.h.metadata.namespace))) {
+    const pods = ctx.pods(ns)?.pods?.items;
+    if (!pods) return unread(`pods in ${ns} (runner pods of ${label})`);
+    const mine = current(pods).filter(p => (p.metadata.ownerReferences || []).some(o => o.kind === 'EphemeralRunner')).flatMap(containersOf).filter(c => c.repo === normRepo(pkg.name) && versionMatches(c, pkg.to, kind) === true);
+    const stuck = mine.find(c => c.waiting === 'CrashLoopBackOff' || [...PULL_FAILURES, ...START_FAILURES].includes(c.waiting));
+    if (stuck) return unread(`runner pod ${stuck.pod} container ${stuck.container} is ${stuck.waiting}: cannot tell whether ${label} starts`);
+    live += uniq(mine.map(c => c.uid)).length;
+  }
+  return { r: 'pass', d: `${gone ? `${gone.d}; ` : ''}HelmRelease ${uniq(on.map(r => id(r.h))).join(', ')} released ${on[0].image} for runner pods, which exist only while a job runs (${live} now)` };
 }
 
 // The next time a cron schedule fires, in its time zone, scanning minutes for up to 8 days.
@@ -505,6 +680,9 @@ export function nextCron(expr, tz, fromMs) {
   }
   return null;
 }
+// OP1600: the CronJobs whose runs are still to be judged: one that a later merge is proved to have
+// moved off the update has no run of the update to wait for. Any other one stays.
+export const cronsLeft = (crons, im, kind) => crons.filter(c => versionMatches(c, c.pkg.to, kind) !== false || !(im.replaced_by || []).some(g => g.name === c.pkg.name));
 // M1, L-c: a CronJob whose template names the update has run from the new template since the
 // merge. The newest finished Job from the new template made since the merge decides (a newer
 // one still running does not hide it). A failure is the update's only when the CronJob's last
@@ -549,7 +727,7 @@ export function factExercised(u, mergedAt, kind, ctx) {
       && (!oldFinished || finishedAs(oldFinished) !== 'failed')
       && completed >= made && completed <= t && completed === Date.parse(c.cj?.status?.lastSuccessfulTime || '')
       && next !== null && Date.parse(next) >= t && !(lastScheduled > made && lastScheduled < t);
-    if (proven) parts.push({ r: 'fail', class: 'job-failed', d: `${id}: Job ${j.metadata.name} from the new template failed (${why}); its last run before the merge, Job ${old.metadata.name}, completed ${old.status.completionTime}, matching lastSuccessfulTime; no later scheduled run before the merge (next ${next})` });
+    if (proven) parts.push({ r: 'fail', class: 'job-failed', at: j.status.conditions.find(x => x.type === 'Failed')?.lastTransitionTime, d: `${id}: Job ${j.metadata.name} from the new template failed (${why}); its last run before the merge, Job ${old.metadata.name}, completed ${old.status.completionTime}, matching lastSuccessfulTime; no later scheduled run before the merge (next ${next})` });
     else parts.push({ r: 'unreadable', d: `${id}: Job ${j.metadata.name} from the new template failed (${why})${oldFinished && finishedAs(oldFinished) === 'failed' ? `, and its last Job from the old template (${oldFinished.metadata.name}) failed too: ${Date.parse(oldFinished.metadata.creationTimestamp) < t ? 'it was failing before the merge' : 'the old template also failed after the merge'}` : '; no proof that its last run before the merge succeeded'}; ${lastSuccess}, so cannot tell` });
   }
   return fold('exercised', parts);
@@ -572,7 +750,8 @@ export function factRollout(wl, ctx) {
     const lists = ctx.controllers(w.ns), controller = M.controllerRollout(w, lists);
     const obj = lists?.[M.CONTROLLERS[w.kind]]?.items?.find(o => o.metadata?.namespace === w.ns && o.metadata?.name === w.name);
     noPodRan &&= controller.result === 'pass' && controller.desired === 0 && cur.length === 0 && term.length === 0;
-    identity.push([key, obj?.metadata?.uid, obj?.metadata?.generation, controller.desired, cur.map(p => [p.metadata?.uid, p.metadata?.name, revisionOf(p, w.kind)]).sort()]);
+    // OP1631: not the generation of one an operator made: Rook writes its mons again every few minutes, with no change
+    identity.push([key, obj?.metadata?.uid, w.owner ? null : obj?.metadata?.generation, controller.desired, cur.map(p => [p.metadata?.uid, p.metadata?.name, revisionOf(p, w.kind)]).sort()]);
     let r, d;
     if (controller.result !== 'pass') { r = controller.result; d = controller.detail; }
     else if (term.length) { r = 'waiting'; d = `${key}: ${term.length} pod(s) terminating`; }
@@ -590,8 +769,30 @@ export function factRollout(wl, ctx) {
 // Story 755: the shared Gatus component renders <APP>-gatus-ep in its own
 // Kustomization inventory. Take APP from that exact resource, never a workload or HR
 // name. No app-namespace ConfigMap read (the lane has no such permission).
-export function gatusEndpoints(sc, ks, { unique = false } = {}) {
-  const names = new Set(), unread = [], mine = new Set(sc.own || []);
+//
+// OP1601: a definition that declares other names than <APP>, an endpoint that is switched off,
+// or one that proves nothing about the app has an entry in night.verify.gatus_endpoints
+// (gatus-map-selftest.mjs compares the map with every definition in git):
+// { "<namespace>/<APP>-gatus-ep": { names: [..], off: [..], other: { <name>: <key of NO_PROOF> } } }.
+// Returns why the map is invalid (a missing one too), or null.
+const GATUS_NAME = /^[a-z0-9][a-z0-9-]*$/;
+const NO_PROOF = { dns: 'only asks DNS', 'another-system': 'checks another system' };
+export function gatusMapWhy(map) {
+  const plain = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+  const list = l => Array.isArray(l) && new Set(l).size === l.length && l.every(n => typeof n === 'string' && GATUS_NAME.test(n));
+  if (!plain(map)) return 'it is not an object';
+  for (const [key, v] of Object.entries(map)) {
+    if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*-gatus-ep$/.test(key)) return `the key ${key} is not <namespace>/<APP>-gatus-ep`;
+    if (!plain(v) || Object.keys(v).some(k => !['names', 'off', 'other'].includes(k)) || !list(v.names) || !v.names.length) return `${key} has no list of distinct endpoint names`;
+    if (v.off !== undefined && (!list(v.off) || !v.off.every(n => v.names.includes(n)))) return `${key}: off is not a list of its own names`;
+    if (v.other !== undefined && (!plain(v.other) || !Object.entries(v.other).every(([n, why]) => v.names.includes(n) && Object.keys(NO_PROOF).includes(why)))) return `${key}: other does not give names of its own a reason (${Object.keys(NO_PROOF).join(' or ')})`;
+  }
+  return null;
+}
+
+// declared: that map, or null for the name rule alone (the pilot, and "is there any check").
+export function gatusEndpoints(sc, ks, { unique = false, declared = null } = {}) {
+  const names = new Set(), off = new Set(), other = {}, unread = [], mine = new Set(sc.own || []);
   for (const id of mine) {
     const k = ks?.items?.find(k => L.ksId(k) === id), inv = inventoryOf(k);
     // inventoryOf intentionally keeps readable entries for its other callers. Absence
@@ -600,14 +801,16 @@ export function gatusEndpoints(sc, ks, { unique = false } = {}) {
     if (!inv || inv.length !== entries.length) { unread.push(`the inventory of Kustomization ${id} (missing or unparseable entries)`); continue; }
     for (const e of inv.filter(e => e.kind === 'ConfigMap' && e.group === '' && e.name.endsWith('-gatus-ep'))) {
       const name = e.name.slice(0, -'-gatus-ep'.length);
-      if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) { unread.push(`Gatus endpoint name in ${e.ns}/${e.name}`); continue; }
+      if (!GATUS_NAME.test(name)) { unread.push(`Gatus endpoint name in ${e.ns}/${e.name}`); continue; }
       const resources = (ks?.items || []).flatMap(k => inventoryOf(k) || []).filter(x => x.kind === 'ConfigMap' && x.group === '' && x.name === e.name);
       if (unique && resources.length > 1) unread.push(`Gatus name ${name} belongs to more than one inventory entry`);
       else if (new Set(resources.map(x => `${x.ns}/${x.name}`)).size > 1) unread.push(`Gatus name ${name} belongs to more than one namespace`);
-      names.add(name);
+      const entry = declared && Object.hasOwn(declared, `${e.ns}/${e.name}`) ? declared[`${e.ns}/${e.name}`] : { names: [name] };
+      for (const n of entry.names) (entry.off?.includes(n) ? off : names).add(n);
+      Object.assign(other, entry.other);
     }
   }
-  return { names: [...names].sort(), unread };
+  return { names: [...names].sort(), off: [...off].filter(n => !names.has(n)).sort(), other, unread };
 }
 
 // A raw range selector returned by an INSTANT query is a matrix of stored samples.
@@ -620,21 +823,31 @@ export function gatusSamples(answer, at, maxAgeSeconds) {
   for (const r of answer.data.result) {
     const m = r.metric;
     if (!m || !['group', 'name', 'key'].every(k => typeof m[k] === 'string' && m[k].length > 0) || !Array.isArray(r.values)) return null;
-    let latest = null;
+    let latest = null, steady = true; // steady: every sample in the window passed
     for (const v of r.values) {
       if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== 'number' || !Number.isFinite(v[0]) || !['0', '1'].includes(v[1])) return null;
       const t = v[0] * 1000;
       if (t > at) return null;
-      if (t > at - maxAgeSeconds * 1000 && (!latest || t > latest.at)) latest = { at: t, success: v[1] === '1' };
+      if (t <= at - maxAgeSeconds * 1000) continue;
+      steady &&= v[1] === '1';
+      if (!latest || t > latest.at) latest = { at: t, success: v[1] === '1' };
     }
-    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest });
+    rows.push({ group: m.group, name: m.name, key: m.key, sample: latest && { ...latest, steady }, values: r.values });
   }
   return rows;
 }
 
-export function gatusQuery(prom, at, maxAgeSeconds) {
+export function gatusQuery(prom, at, maxAgeSeconds, green = false) {
   const q = `gatus_results_endpoint_success[${maxAgeSeconds}s]`;
-  return `${prom}/api/v1/query?query=${encodeURIComponent(q)}&time=${at / 1000}`;
+  return `${prom}/api/v1/query?query=${encodeURIComponent(green ? `max by (key) (max_over_time(${q}))` : q)}&time=${at / 1000}`;
+}
+// The answer to the green query: the keys that passed at least once in the range, or null when it is
+// unreadable or lacks one of `keys` (a missing key is not a check that was broken before). By key,
+// because each restart of Gatus leaves a stored series of the old pod behind.
+export function gatusGreen(answer, keys = []) {
+  const l = answer?.status === 'success' && answer.data?.resultType === 'vector' && answer.data.result;
+  if (!Array.isArray(l) || !l.length || !l.every(r => typeof r?.metric?.key === 'string' && ['0', '1'].includes(r.value?.[1])) || !keys.every(k => l.some(r => r.metric.key === k))) return null;
+  return new Set(l.filter(r => r.value[1] === '1').map(r => r.metric.key));
 }
 
 const endpointRows = (rows, name) => rows.filter(r => r.name === name &&
@@ -700,26 +913,42 @@ export function pilotImageFact(w, pods, image, expected, after = null) {
   return fact('pilot-image', 'pass', `all ${active.length} leaf replicas run the exact pinned image`);
 }
 
-export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
-  const mapping = gatusEndpoints(sc, ctx.ks, { unique: !!pilot });
+// seen, next: the memory of twice() (a failure counts on its second read; the pilot's at once).
+const CHECK_READ_GAP_MS = 2 * 3600e3;
+export async function factAppCheck(sc, change, ctx, memory, pilot = null, seen = {}, next = {}) {
+  // The pilot keeps the name rule its pre-merge witness used: the map is not read for it.
+  const declared = pilot ? null : ctx.cfg?.gatus_endpoints, invalid = pilot ? null : gatusMapWhy(declared);
+  if (invalid) return fact('app-check', 'unreadable', `cannot tell: night.verify.gatus_endpoints in upgrade-rules.json is invalid: ${invalid}`);
+  const mapping = gatusEndpoints(sc, ctx.ks, { unique: !!pilot, declared });
   if (mapping.unread.length) return fact('app-check', 'unreadable', `cannot tell: ${mapping.unread.join('; ')}`);
   if (pilot && (mapping.names.length !== 1 || mapping.names[0] !== pilot.app.name)) {
     return fact('app-check', 'unreadable', 'the pilot has no unique mapping to its pre-merge Gatus endpoint');
   }
-  if (!mapping.names.length) return NA('app-check', 'not applicable: the target has no endpoint from the shared Gatus component in its inventories');
+  if (!mapping.names.length && !mapping.off.length) return NA('app-check', 'not applicable: the target has no endpoint from the shared Gatus component in its inventories');
   if (!memory) return fact('app-check', 'waiting', 'read once the image and rollout pass');
   if (!Number.isFinite(Date.parse(memory.at)) || Date.parse(memory.at) < Date.parse(change.merged_at) || Date.parse(memory.at) > ctx.now) return fact('app-check', 'unreadable', 'cannot tell: rollout completion observation has no valid timestamp after the update');
   const maxAge = ctx.cfg.gatus_sample_max_age_seconds;
   const current = gatusSamples(await ctx.gatus(ctx.now), ctx.now, maxAge);
   if (!current) return fact('app-check', 'unreadable', 'cannot tell: Prometheus Gatus samples unreadable (expected raw matrix samples)');
-  const parts = [];
-  let before;
-  for (const name of mapping.names) {
-    const rows = endpointRows(current, name);
+  // Switched off in git: named, never passed. One that has a series all the same is judged by it.
+  const live = n => current.some(r => r.name === n), off = mapping.off.filter(n => !live(n));
+  const unchecked = off.length ? `not checked: switched off in git (${off.join(', ')})` : null;
+  const names = [...mapping.names, ...mapping.off.filter(live)];
+  const none = why => fact('app-check', 'not-applicable', why, { not_checked: why });
+  if (!names.length) return none(unchecked);
+  // A name in `other` proves nothing about the app: its parts are kept apart, and never fail.
+  const sure = [], weak = [], noProof = names.filter(n => Object.hasOwn(mapping.other, n));
+  const reasons = Object.entries(NO_PROOF).map(([k, why]) => [why, noProof.filter(n => mapping.other[n] === k)]).filter(([, l]) => l.length).map(([why, l]) => `${why} (${l.join(', ')})`).join(', ');
+  const preAt = Date.parse(change.merged_at) - 1, readBefore = async () => gatusSamples(await ctx.gatus(preAt), preAt, maxAge);
+  let before = pilot ? undefined : await readBefore();
+  if (before === null) sure.push({ r: 'unreadable', d: 'cannot tell: Prometheus Gatus samples from before the update unreadable' });
+  for (const name of names) {
+    const rows = endpointRows(current, name), parts = noProof.includes(name) ? weak : sure;
     if (pilot && (rows.length !== 1 || rows[0].key !== pilot.app.key)) {
       return fact('app-check', 'unreadable', 'the pilot has no unique matching series for its pre-merge Gatus check');
     }
     if (!rows.length) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${name} has no matching series (group/name/key); endpoint missing` }); continue; }
+    if (!pilot) for (const { key } of endpointRows(before || [], name).filter(b => !rows.some(r => r.key === b.key))) parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} had a series before the update and has none now` });
     for (const row of rows) {
       const sample = row.sample, key = row.key;
       // Internal and external checks both count; two copies of the same identity
@@ -727,16 +956,92 @@ export async function factAppCheck(sc, change, ctx, memory, pilot = null) {
       if (rows.filter(r => r.key === key).length !== 1) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} has duplicate matching series (group/name/key)` }); continue; }
       if (!sample || sample.at <= Date.parse(memory.at)) { parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} has no sample newer than rollout completion observed at ${memory.at}` }); continue; }
       if (sample.success) { parts.push({ r: 'pass', d: `Gatus ${key} passed at sample ${iso(sample.at)}, after rollout completion observed at ${memory.at}` }); continue; }
-      const preAt = Date.parse(change.merged_at) - 1;
-      if (before === undefined) before = gatusSamples(await ctx.gatus(preAt), preAt, maxAge);
-      const old = before?.filter(r => r.group === row.group && r.name === row.name && r.key === row.key);
-      if (old?.length === 1 && old[0].sample?.success) parts.push({ r: 'fail', class: 'not-ready', d: `Gatus ${key} failed at sample ${iso(sample.at)} after the rollout; it passed before the update at sample ${iso(old[0].sample.at)}` });
-      else parts.push({ r: 'unreadable', d: `cannot tell: Gatus ${key} failed at sample ${iso(sample.at)}, but no unambiguous passing sample before the update (already failing, missing, stale or unreadable)` });
+      const failed = `Gatus ${key} failed at sample ${iso(sample.at)}`;
+      if (parts === weak) { parts.push({ r: 'unreadable', d: `cannot tell: ${failed}, which says nothing certain about this app` }); continue; }
+      if (before === undefined) before = await readBefore();
+      const old = before?.filter(r => r.group === row.group && r.name === row.name && r.key === row.key), was = old?.length === 1 ? old[0].sample : null;
+      const d = was?.success && `${failed} after the rollout; it passed before the update at sample ${iso(was.at)}`;
+      if (d && pilot) parts.push({ r: 'fail', class: 'not-ready', d });
+      else if (d && was.steady) parts.push({ key, ...twice(`gatus:${key}`, d, 'not-ready', seen, next, ctx.now, ctx.cfg.min_stable_seconds * 1000) });
+      else parts.push({ r: 'unreadable', d: `cannot tell: ${failed}, but ${d ? `not every sample in the ${maxAge} s before the update passed` : 'no unambiguous passing sample before the update (already failing, missing, stale or unreadable)'}` });
     }
   }
-  // Every matching check must be readable before the app as a whole can be judged.
-  if (parts.some(p => p.r === 'unreadable')) return fold('app-check', parts.filter(p => p.r === 'unreadable'));
-  return fold('app-check', parts, parts.map(p => p.d).join('; '));
+  // Every matching check must be readable before the app as a whole can be judged. One in
+  // `other` that failed or is missing leaves it open, but does not hide a failure of the app's own.
+  const open = l => l.filter(p => p.r === 'unreadable'), failing = sure.filter(p => p.key).map(p => p.key);
+  const unread = open(sure).length || !failing.length ? [...open(sure), ...open(weak)] : [];
+  // no check of its own, and nothing wrong: like an app without an endpoint, never passed
+  if (!unread.length && !sure.length) return none(unchecked ? `${unchecked}, ${reasons}` : `not checked: ${reasons}`);
+  const f = fold('app-check', unread.length ? unread : sure);
+  // first: a detail is cut at 900 characters, and one line per series of a wide update is longer
+  const notes = [unchecked, reasons && `no proof: ${reasons}`, failing.length > (unread.length ? 0 : 1) && `failed after the update (${failing.join(', ')})`].filter(Boolean);
+  return { ...f, detail: [...notes, f.detail].join('; ').slice(0, 900), ...(unchecked && { not_checked: unchecked }) };
+}
+
+// OP1605: did something shared break? The apps outside the update (every other Kustomization with
+// a Gatus check of its own) that failed at one and the same scrape in the window_seconds before
+// `at`: { apps, at } from min_apps on (the worst scrape); { why } when nobody can tell (no answer,
+// or a hole in the samples: Prometheus or Gatus was down); null when fewer failed, or fewer exist.
+// A check that has not passed once since green_before_merge_seconds before the merge is broken for its
+// own reasons and does not count. From the merge (`since`), not from `at`: what this update broke
+// must still count when nobody has repaired it for a day.
+export async function outsideDown(sc, ctx, at, since) {
+  const { min_apps: min, window_seconds: window, green_before_merge_seconds: before } = ctx.cfg.shared_outage, hole = ctx.cfg.gatus_sample_max_age_seconds * 1e3;
+  const declared = ctx.cfg.gatus_endpoints, appOf = new Map();
+  if (gatusMapWhy(declared)) return { why: 'night.verify.gatus_endpoints is invalid' };
+  for (const id of (ctx.ks?.items || []).map(L.ksId).filter(id => !sc.own.includes(id))) {
+    const m = gatusEndpoints({ own: [id] }, ctx.ks, { declared });
+    for (const n of m.names) if (!Object.hasOwn(m.other, n)) appOf.set(n, id);
+  }
+  if (new Set(appOf.values()).size < min) return null;
+  const to = Math.min(ctx.now, at + hole), range = window + Math.ceil((to - at) / 1e3), rows = gatusSamples(await ctx.gatus(to, range), to, range)?.filter(r => appOf.has(r.name));
+  if (!rows) return { why: 'Prometheus Gatus samples unreadable' };
+  const times = [to - range * 1e3, to];
+  for (const r of rows) times.push(...r.values.map(([t]) => t * 1e3));
+  const gap = times.sort((a, b) => a - b).findIndex((t, i) => t - times[i - 1] > hole);
+  if (gap > 0) return { why: `no Gatus sample between ${iso(times[gap - 1])} and ${iso(times[gap])}` };
+  const worst = counts => {
+    const down = new Map();
+    for (const r of rows.filter(r => counts(r.key))) for (const [t, v] of r.values) if (v === '0') down.set(t, (down.get(t) || new Set()).add(appOf.get(r.name)));
+    const [t, apps] = [...down].sort((a, b) => b[1].size - a[1].size)[0] || [];
+    return apps?.size >= min ? { at: iso(t * 1e3), apps: [...apps].sort() } : null;
+  };
+  const all = worst(() => true);
+  if (!all) return null;
+  const green = gatusGreen(await ctx.gatus(to, before + Math.ceil(Math.max(0, to - since) / 1e3), true), rows.map(r => r.key));
+  return green ? worst(key => green.has(key)) : { why: `${all.apps.length} other apps failed together at ${all.at}, but whether they had passed since ${before / 3600} h before the merge could not be read` };
+}
+// The facts that a single read fails. Outside the pilot they too count on the second read: in the
+// first minute of an outage no other app is down yet. pods and stable share one memory, because a
+// crashing container fails now the one, now the other. Not churn: it has seen three replacements.
+const ONE_READ = { pods: 'pods', stable: 'pods', alerts: 'alerts', exercised: 'exercised' };
+// A failure is charged to the update only when some of its evidence arose while nothing shared was
+// down: now, or `at` for what outlives an outage (a finished Job, an alert, a HelmRelease that gave
+// up; the next morning message asks a person about these). Else it is held: waiting, and the soak
+// starts again. For an update of a shared part (Traefik, the CNI, a database) failing apps are no
+// excuse but a question: cannot tell until they answer again, and the next morning message asks a
+// person. The pilot never comes here.
+async function holdShared(rec, sharedPart, sc, ctx, since) {
+  const fails = rec.facts.filter(f => f.result === 'fail'), prior = ctx.prior || {}, seen = ctx.now - Date.parse(prior.verdict_at) <= CHECK_READ_GAP_MS ? prior.mem?.failing : {};
+  const said = o => (o.why ? `cannot tell whether something shared broke (${o.why})` : `${o.apps.length} apps outside this update failed together at ${o.at} (${o.apps.slice(0, 6).join(', ')}${o.apps.length > 6 ? ', ...' : ''}): something shared, or this update, broke them`);
+  const gaveUp = fails.find(f => f.fact === 'helmreleases')?.at; // the Kustomization that waits for it fails with it
+  for (const f of fails) {
+    const once = f.class !== 'churn' && !(f.fact === 'pods' && f.class === 'not-ready') && ONE_READ[f.fact];
+    const read = once ? twice(`once:${once}`, f.detail, f.class, seen, rec.mem.failing, ctx.now, ctx.cfg.min_stable_seconds * 1e3) : { r: 'fail', class: f.class, d: f.detail };
+    const when = f.at || (f.fact === 'applied' && gaveUp) || [null], found = [];
+    for (const t of when) found.push(await outsideDown(sc, ctx, t ? Date.parse(t) : ctx.now, since));
+    if (found.includes(null)) { Object.assign(f, { result: read.r, class: read.class, detail: read.d.slice(0, 900) }); continue; }
+    Object.assign(f, { result: found[0].apps && !sharedPart ? 'waiting' : 'unreadable', held: f.class, class: undefined, detail: `not charged: ${said(found[0])}; ${f.detail}`.slice(0, 900) });
+    if (found[0].apps) rec.others_down = found[0].apps.length;
+    if (sharedPart || when.some(Boolean)) rec.ask_now = true;
+    if (!when.includes(null) || !rec.baseline?.pods) continue;
+    // keep which pods were Ready before, so that one not Ready for good is charged after the hold; forget their
+    // restarts and last state, so that nothing that happened during the hold is
+    rec.baseline = { ...rec.baseline, held: true, pods: Object.fromEntries(Object.entries(rec.baseline.pods).map(([uid, p]) => [uid, { ...p, restarts: {} }])) };
+    rec.mem.stable = { ...rec.mem.stable, last: {} };
+  }
+  const o = sharedPart && !fails.length ? await outsideDown(sc, ctx, ctx.now, since) : null;
+  if (o) { rec.facts.push(fact('outside', 'unreadable', said(o))); rec.others_down = o.apps?.length; rec.ask_now = !!o.apps; }
 }
 
 // Two ticks at least min_stable_seconds apart, on the tick's own clock (M2). prior (the record):
@@ -827,6 +1132,7 @@ export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}, 
   if (parts.length) return { fact: fold('stable', parts), baseline: prior, mem };
   if (maint.length) return { fact: fact('stable', 'waiting', `${maint.join('; ')}: not the update's; the pods are recorded again at ${iso(now)}`), baseline: rolloutDone ? record() : null, mem, rebaselined: true };
   if (!rolloutDone) return { fact: fact('stable', 'waiting', `the ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} are Ready with no new restarts, and the rollout is not complete now`), baseline: prior, mem };
+  if (prior.held) return { fact: fact('stable', 'waiting', `Ready again after a failure that was not charged; the pods are recorded again at ${iso(now)}`), baseline: record(), mem };
   if (observeAfter !== null && Date.parse(prior.at) < observeAfter) return { fact: fact('stable', 'waiting', 'the exact rollout changed and needs a new stability observation'), baseline: record(), mem };
   const detail = `the same ${Object.keys(prior.pods).length} pod(s) recorded at ${prior.at} (${Math.round(age / 1000)} s ago) are Ready now with no new restarts`;
   mem.passed = { at: iso(now), detail };
@@ -835,13 +1141,17 @@ export function factStable(wl, u, prior, now, ctx, rolloutDone = true, m0 = {}, 
 
 // ── the verdict ──────────────────────────────────────────────────────────────────
 // fail > unreadable > waiting > pass. A fail with other changes (or with them unreadable)
-// cannot be charged to the update: "cannot tell which change did it".
+// cannot be charged to the update: "cannot tell which change did it". An update that a later
+// merge replaced is `replaced`: at once when nothing of it is left, else when the rest passed. It
+// is never verified, and a fail beside it is never its own regression (OP1600).
 export function verdictOf(facts, other) {
   const fails = facts.filter(f => f.result === 'fail'), unread = facts.filter(f => f.result === 'unreadable'), waits = facts.filter(f => f.result === 'waiting');
   const bad = facts.filter(f => !RESULTS.includes(f.result));
   if (bad.length) return { verdict: 'cannot-tell', why: `a fact has no known result: ${bad.map(f => f.fact).join(', ')}`, unreadable: bad.map(f => f.fact) };
+  const gone = facts.find(f => f.replaced_by);
+  if (gone && !fails.length && (gone.result === 'not-applicable' || !unread.length && !waits.length)) return { verdict: 'replaced', replaced_by: gone.replaced_by, why: gone.detail };
   if (fails.length) {
-    const attributed = other?.complete === true && other.changes.length === 0;
+    const attributed = !gone && other?.complete === true && other.changes.length === 0;
     return { verdict: 'failed', attribution: attributed ? 'own-regression' : 'cannot-tell-which-change', failing: fails.map(f => ({ fact: f.fact, class: f.class, detail: f.detail })),
       why: attributed ? `failed: ${fails.map(f => `${f.fact} (${f.class})`).join(', ')}; no other change reached the target, its chain or a cluster-wide part: the update's own regression`
         : `failed: ${fails.map(f => `${f.fact} (${f.class})`).join(', ')}; cannot tell which change did it: ${other?.complete ? other.changes.map(c => `${short(c.sha)}${c.pr ? ` #${c.pr}` : ''}${c.before ? ' (merged before, not verified yet)' : ''}`).join(', ') : `other changes unreadable (${other?.why ?? 'not read'})`}` };
@@ -921,6 +1231,9 @@ export function eventsFor(cand, rec, at, repo) {
   if (rec.verdict === 'verified') return [H.makeEvent({ ...base, type: 'verified', from: cand.state, to: 'done', reason, evidence })];
   if (rec.verdict === 'failed' && rec.attribution === 'own-regression') return [H.makeEvent({ ...base, type: 'verification-failed', from: cand.state, to: 'failed', class: rec.failing[0].class, reason, evidence })];
   if (rec.verdict === 'failed') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'cannot-tell-which-change', reason, evidence })];
+  // no revert is owed, but it holds the lane until a `resolved` to `done` (OP1604): the format has
+  // no edge from merged to replaced
+  if (rec.verdict === 'replaced') return [H.makeEvent({ ...base, type: 'escalated', from: cand.state, to: 'escalated', class: 'replaced', reason, evidence })];
   if (rec.verdict === 'not-yet' && rec.pin?.state === 'awaiting' && cand.state === 'merged_unverified') return [H.makeEvent({ ...base, type: 'awaiting-pin', from: cand.state, to: 'awaiting_pin', reason, evidence })];
   return [];
 }
@@ -940,7 +1253,7 @@ export function checkEvents(item, events) {
 // own: the merge was the lane's (the merged event's actor). Practice: anyone else's, merged at
 // or after `since`. A merge whose merged event rotated out (no merge commit) is skipped. type:
 // the update type the history recorded (H1: digest or tag).
-const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null }] : []);
+export const packagesOf = (d, recovery = false) => (Array.isArray(d.pk) ? d.pk.map(([name, to, from]) => ({ name, to: recovery ? from ?? null : to, from: from ?? null })) : d.name ? [{ name: d.name, to: (recovery ? d.from : d.to) ?? null, from: d.from ?? null }] : []);
 const memoryKey = c => c.recovery ? `${c.id}/${c.merge_commit}` : c.id;
 export function candidatesOf(doc, { since, practice, onlyPrs = null }) {
   const st = H.replay(doc);
@@ -1045,7 +1358,7 @@ export async function judge(cand, ctx) {
   rec.scope = { own: sc.own, chain: sc.chain.filter(x => !sc.own.includes(x)), namespaces: sc.namespaces };
   rec.other_changes = otherFor(cand, range, sc, rules, M.revisionSha(ctx.sourceRev), ctx.earlier || []);
   const clusterWide = L.clusterWide([...files, ...L.componentReach(files, rules).via.map(v => v.path)], rules);
-  return judgeTarget(rec, cand, { merge_commit: cand.merge_commit, merged_at: cand.merged_at }, sc, clusterWide, { packages: cand.packages, type: cand.type }, ctx);
+  return judgeTarget(rec, cand, { merge_commit: cand.merge_commit, merged_at: cand.merged_at, files }, sc, clusterWide, { packages: cand.packages, type: cand.type }, ctx);
 }
 
 // The facts of one target. change: the commit whose rollout is judged (the merge, or an own
@@ -1063,9 +1376,11 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     for (const n of ['applied', 'helmreleases', 'pods', 'alerts', 'image', 'rollout', 'app-check', 'stable']) rec.facts.push(after(n, 'read once Flux\'s source contains the merge'));
     return finish(rec, cand, ctx);
   }
-  const ap = factApplied(m, sc, ctx, seen.failing, rec.mem.failing);
+  const sharedPart = clusterWide.length > 0 || L.clusterWide(change.files, { cluster_wide_targets: [{ id: 'shared', globs: ctx.cfg.shared_outage.shared_parts }] }).length > 0;
+  const done = async () => { if (!cand.pilot) await holdShared(rec, sharedPart, sc, ctx, Date.parse(cand.recovery?.at ?? change.merged_at)); for (const f of rec.facts) delete f.at; return finish(rec, cand, ctx); };
+  const ap = factApplied(m, sc, ctx, seen.failing, rec.mem.failing, cand.recovery?.at ?? change.merged_at);
   rec.facts.push(ap);
-  const w = workloadsOf(sc, ctx.ks, ctx.hr);
+  const w = workloadsOf(sc, ctx.ks, ctx.hr, cand.pilot ? null : ctx.controllers());
   rec.workloads = w.workloads.map(x => `${x.kind} ${x.ns}/${x.name}`).slice(0, 20);
   // story 554: the target's HelmReleases, to tell which ids of the coordination set are its own
   if (rec.scope) rec.scope.hr = w.helmreleases.slice(0, 40);
@@ -1081,14 +1396,19 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
   const u = updatedOf(upd.packages, wl, w.helmreleases, ctx);
   rec.updated = [...u.containers, ...[...u.chartWorkloads].map(k => `${k}/*`), ...u.crons.map(c => `${wkey(c.w)}/${c.container}`)].slice(0, 20);
   rec.facts.push(factPods(change.merged_at, wl, u, ctx, seen.errors, rec.mem.errors));
-  rec.facts.push(factAlerts(cand.recovery?.at ?? change.merged_at, sc, clusterWide, ctx));
+  rec.facts.push(factAlerts(cand.recovery?.at ?? change.merged_at, sc, clusterWide, ctx, !!cand.pilot));
   if (ap.result !== 'pass' || !['pass', 'not-applicable'].includes(hrf.result)) {
     for (const n of ['image', 'rollout', 'app-check', 'stable']) rec.facts.push(after(n, 'read once the target applied the merge and its HelmReleases are settled'));
-    return finish(rec, cand, ctx);
+    return done();
   }
   const ro = factRollout(wl, ctx);
-  const im = factImage(upd, u, ro.per, ctx, seen.failing, rec.mem.failing);
+  // a recovery is not asked for a later merge: its history event needs today's strict answer
+  const im = factImage(upd, u, ro.per, ctx, seen.failing, rec.mem.failing, cand.recovery ? null : change);
   rec.facts.push(im, ro.fact);
+  if (im.result === 'not-applicable') {
+    for (const n of ['app-check', 'stable']) rec.facts.push(NA(n, 'not read: a later merge replaced this update'));
+    return done();
+  }
   rec.no_pod_ran = ro.noPodRan === true;
   const pinned = leaf && ro.fact.result === 'pass' ? pilotImageFact(wl[0], ctx.pods(wl[0].ns)?.pods?.items, pilot.image, cand.recovery ? pilot.image.from : pilot.image.to, Date.parse(change.merged_at)) : null;
   if (pinned) rec.facts.push(pinned);
@@ -1096,8 +1416,12 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     (!pilot || (pinned?.result === 'pass' && !ro.noPodRan));
   const oldRollout = prior.mem?.app_rollout;
   if (gatusEndpoints(sc, ctx.ks).names.length) rec.mem.app_rollout = appReady ? (oldRollout?.signature === ro.signature && Number.isFinite(Date.parse(oldRollout.at)) && Date.parse(oldRollout.at) >= Date.parse(change.merged_at) && Date.parse(oldRollout.at) <= now ? oldRollout : { at: iso(now), signature: ro.signature }) : null;
-  rec.facts.push(await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot));
-  const ex = im.result === 'pass' ? factExercised(u, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
+  // two failing reads count together only in one night: after a longer gap the count starts again
+  const sameNight = now - Date.parse(prior.verdict_at) <= CHECK_READ_GAP_MS;
+  const app = await factAppCheck(sc, change, ctx, rec.mem.app_rollout, pilot, sameNight ? seen.failing : {}, rec.mem.failing);
+  rec.facts.push(app);
+  rec.not_checked = app.not_checked;
+  const ex = im.result === 'pass' ? factExercised({ ...u, crons: cronsLeft(u.crons, im, versionKindOf(upd.type)) }, change.merged_at, versionKindOf(upd.type), ctx) : (u.crons.length ? after('exercised', 'read once the image passes') : null);
   if (ex) rec.facts.push(ex);
   const podsOk = rec.facts.find(f => f.fact === 'pods')?.result === 'pass';
   const rolloutDone = ['pass', 'not-applicable'].includes(ro.fact.result);
@@ -1122,10 +1446,10 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
     rec.baseline = s.baseline;
     rec.mem.stable = s.mem;
   } else {
-    if (pilot) rec.baseline = base;
+    if (pilot || rec.facts.find(f => f.fact === 'pods')?.result === 'fail') rec.baseline = base; // a first read of a crash loop keeps the restart counts
     rec.facts.push(after('stable', 'read once the image, the rollout and the pods pass'));
   }
-  return finish(rec, cand, ctx);
+  return done();
 }
 
 // An own-image source: verified only through its digest pin (N1, L-d). The pin is a merged
@@ -1136,30 +1460,41 @@ async function judgeTarget(rec, cand, change, sc, clusterWide, upd, ctx) {
 // failed: a failed or cancelled build, a blocked pin PR or no pin keep the item awaiting its pin
 // with the reason, shown every morning and marked "needs a person" by the common rule. Only the
 // facts read after the pin merged (its rollout) can fail.
+// OP1631: the pin is looked for in the history of the pins files, not in every commit since the
+// merge. One made by hand has no history item: its patch says what it set (handPin).
 async function pinPath(rec, cand, images, ctx) {
   const { range, rules } = ctx;
   rec.other_changes = otherFor(cand, range, null, rules, null);
-  const pinFiles = new Set(images.flatMap(o => o.pins || []));
+  const pinFiles = new Set(images.flatMap(o => o.pins || [])), merged = Date.parse(cand.merged_at);
   const names = new Set(images.map(o => normRepo(o.image)));
   const ids = images.map(o => o.id).join(', ');
   const wf = images[0].build;
   const b = ctx.builds ? ctx.builds(cand.merge_commit) : null;
   const st = b ? buildOf(b, wf) : null;
   const anchor = st?.started ?? cand.merged_at;
-  rec.pin = { state: 'awaiting', images: images.map(o => o.id), build: st, anchor, since: st?.at ?? st?.started ?? cand.merged_at };
-  if (!range?.complete) { rec.facts.push(fact('pin', 'unreadable', `the commits on main since the merge (${range?.why || 'not read'})`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
-  const i = range.commits.findIndex(c => c.sha === cand.merge_commit);
-  if (i < 0 && range.base !== cand.merge_commit) { rec.facts.push(fact('pin', 'unreadable', `${short(cand.merge_commit)} is older than the commits read this tick (more than the range limit since it)`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
+  const failed = ctx.prior?.pin?.build?.state === 'failure' ? ctx.prior.pin.build : null; // known until a run is read again
+  rec.pin = { state: 'awaiting', images: images.map(o => o.id), build: st ?? failed, anchor, since: st?.at ?? st?.started ?? cand.merged_at };
+  const unread = why => { rec.facts.push(fact('pin', 'unreadable', why)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); };
+  const logs = new Map([...pinFiles].map(f => [f, ctx.fileLog(f, 'main')]));
+  for (const [f, log] of logs) if (!log?.length || !log.every(c => c.at) || (log.length >= FILE_LOG_PAGE && Date.parse(log.at(-1).at) >= merged)) return unread(`the history of ${f} since the merge`);
+  const since = new Map([...logs.values()].flat().filter(c => Date.parse(c.at) >= merged).map(c => [c.sha, c]));
   const skipped = [];
-  let pin = null, pinItem = null;
-  for (const c of range.commits.slice(i + 1).filter(x => x.files.some(f => pinFiles.has(f)))) {
-    const item = c.pr ? ctx.itemByPr?.(c.pr) : null;
-    if (!item || !item.packages.some(p => names.has(normRepo(p.name)))) { skipped.push(`${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} (not an update of ${ids})`); continue; }
+  let pin = null, pinItem = null, made = `made after this build started at ${anchor}`;
+  for (const c of [...since.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
+    let item = c.pr ? ctx.itemByPr?.(c.pr) : null, from = anchor, hand = null;
+    if (!item?.packages.some(p => names.has(normRepo(p.name)))) {
+      hand = handPin(c, logs, images, st, ctx);
+      if (hand.unread) return unread(hand.unread);
+      if (hand.why) { skipped.push(`${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} (${hand.why})`); continue; }
+      item = hand; from = st.at;
+    }
     const head = ctx.prHeadDate ? ctx.prHeadDate(c.pr) : null;
-    if (!head) { rec.facts.push(fact('pin', 'unreadable', `when #${c.pr}, an update of ${ids}, was made (its last commit)`)); rec.pin.state = 'unreadable'; return finish(rec, cand, ctx); }
-    if (Date.parse(head) < Date.parse(anchor)) { skipped.push(`#${c.pr} (made ${head}, before this build started at ${anchor})`); continue; }
+    if (!head) return unread(`when #${c.pr}, an update of ${ids}, was made (its last commit)`);
+    if (Date.parse(head) < Date.parse(from)) { skipped.push(`#${c.pr} (made ${head}, before this build ${hand ? 'ended' : 'started'} at ${from})`); continue; }
+    if (hand) made = `made by hand after this build ended at ${from}`;
     pin = c; pinItem = item; break;
   }
+  if (pin) { const files = ctx.filesOf(pin.sha); if (!files) return unread(`the files of ${short(pin.sha)}, the pin`); pin = { ...pin, files }; }
   if (skipped.length) rec.pin.not_the_pin = skipped.slice(0, 5);
   if (!pin) {
     const build = !st ? `the run of ${wf} for ${short(cand.merge_commit)} could not be read` : st.state === 'none' ? `no run of ${wf} for ${short(cand.merge_commit)}`
@@ -1172,13 +1507,38 @@ async function pinPath(rec, cand, images, ctx) {
     return finish(rec, cand, ctx);
   }
   rec.pin = { ...rec.pin, state: 'merged', commit: pin.sha, pr: pin.pr, at: pin.at, item: pinItem.id };
-  rec.facts.push(fact('pin', 'pass', `pinned by #${pin.pr} (${short(pin.sha)} at ${pin.at}), made after this build started at ${anchor}`));
+  rec.facts.push(fact('pin', 'pass', `pinned by #${pin.pr} (${short(pin.sha)} at ${pin.at}), ${made}`));
   const ce = L.clusterEffect(pin.files, rules);
   if (!ctx.ks || !ctx.hr) { rec.facts.push(fact('applied', 'unreadable', 'kustomizations or helmreleases')); return finish(rec, cand, ctx); }
   const sc = M.settleScope({ cluster_effect: 'immediate', targets: ce.targets }, ctx.ks, ctx.hr);
   rec.scope = { own: sc.own, chain: sc.chain.filter(x => !sc.own.includes(x)), namespaces: sc.namespaces, via_pin: pin.pr };
   rec.other_changes = otherFor({ ...cand, merge_commit: pin.sha }, range, sc, rules, M.revisionSha(ctx.sourceRev), ctx.earlier || []);
-  return judgeTarget(rec, cand, { merge_commit: pin.sha, merged_at: pin.at || cand.merged_at }, sc, L.clusterWide(pin.files, rules), { packages: pinItem.packages, type: pinItem.type }, ctx);
+  return judgeTarget(rec, cand, { merge_commit: pin.sha, merged_at: pin.at || cand.merged_at, files: pin.files }, sc, L.clusterWide(pin.files, rules), { packages: pinItem.packages, type: pinItem.type, own_image: true }, ctx);
+}
+
+// OP1631: a pins-file commit that is no history item, read as a pin made by hand: { packages, type }
+// | { why } it is not | { unread }. It is held to more than a Renovate pin, which carries the newest
+// digest by itself: one waiting image, whose build ended in success (its PR's last commit must be
+// younger than that end), and one digest, set in every pins file (else a file still names the old
+// build), that none of the 10 changes before it in the file had set or taken out, so a way back to
+// an older build is not taken for the new one. Fewer than 10 are enough back to the file's creation.
+function handPin(c, logs, images, st, ctx) {
+  const repo = normRepo(images[0].image), digests = new Set(), left = [];
+  for (const [f, log] of logs) {
+    const n = log.findIndex(x => x.sha === c.sha);
+    const pins = (x, ...signs) => { const patch = ctx.patchOf(x.sha, f), l = patch === null ? null : signs.flatMap(s => patchPins(patch, s, repo)); return l?.every(p => p.repo) ? l : null; };
+    const now = n < 0 ? [] : pins(log[n], '+');
+    if (!now) return { unread: `what ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set in ${f}` };
+    if (!now.length) { left.push(f); continue; }
+    const before = log.slice(n + 1, n + 11).map(x => pins(x, '+', '-'));
+    if (before.includes(null) || (before.length < 10 && !/^@@ -0,0 /.test(ctx.patchOf(log.at(-1).sha, f)))) return { unread: `whether ${short(c.sha)}${c.pr ? ` #${c.pr}` : ''} set an older digest again in ${f}` };
+    for (const p of now) { if (before.flat().some(b => b.digest === p.digest)) return { why: 'sets a digest that was pinned before' }; digests.add(p.digest); }
+  }
+  if (!digests.size) return { why: `not an update of ${images.map(o => o.id).join(', ')}` };
+  const [to] = digests;
+  if (!c.pr || digests.size > 1 || !to || images.length > 1 || st?.state !== 'success' || !st.at) return { why: 'set by hand, and what it set cannot be tied to this build' };
+  if (left.length) return { why: `does not set it in ${left.join(', ')}` };
+  return { id: null, type: 'digest', packages: [{ name: repo, from: null, to }] };
 }
 
 function finish(rec, cand, ctx) {
@@ -1190,22 +1550,38 @@ function finish(rec, cand, ctx) {
   }
   Object.assign(rec, v);
   if (rec.no_pod_ran) rec.why += '; no pod ran (all target controllers are at zero replicas)';
+  if (rec.not_checked && !rec.why.includes(rec.not_checked)) rec.why += `; ${rec.not_checked}`;
   rec.verdict_at = iso(ctx.now);
   rec.verdict_since = prior.verdict === v.verdict && prior.verdict_since ? prior.verdict_since : rec.verdict_at;
   rec.ticks = (prior.ticks || 0) + 1;
   // final: not judged again (its record stays); the lane's own merge is judged on every tick
   // until the history moves it out of merged_unverified or awaiting_pin
-  rec.final = ['verified', 'failed'].includes(v.verdict);
+  rec.final = ['verified', 'failed', 'replaced'].includes(v.verdict);
   // "needs a person" (H2, M4, L-e): open on needs_person_after_nights of the lane's nights AND
   // judged on at least needs_person_min_ticks of its ticks
   const night = nightOf(ctx.now, ctx.rules?.night?.timezone);
   const nights = ctx.cfg?.needs_person_after_nights || 2, minTicks = ctx.cfg?.needs_person_min_ticks || 8;
   rec.nights = rec.final ? (prior.nights || []) : uniq([...(prior.nights || []), night]).slice(-(nights + 1));
-  rec.needs_person = !rec.final && rec.nights.length >= nights && rec.ticks >= minTicks;
-  if (rec.needs_person) rec.why = `NEEDS A PERSON: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
+  rec.needs_person = !rec.final && (rec.nights.length >= nights && rec.ticks >= minTicks || (cand.own && !cand.recovery && rec.ask_now === true)); // OP1605; for a recovery it would end the watch
+  // OP1631: a practice item for which only the proof is missing (no container of it was found, or
+  // its pin's history could not be read), every other fact passed or waits for that one, and no
+  // failed build is known: nothing about it is known to be wrong, so it is given up without asking
+  // anybody. That must have been so on half the ticks asked for, in a row (rec.blind): one read
+  // that fails on the last tick must not hide what the ticks before it knew. A failed build
+  // counts only until a pin is merged: a later build carried the change.
+  const broken = rec.pin?.build?.state === 'failure' && rec.pin.state !== 'merged';
+  const blind = !cand.own && v.verdict === 'cannot-tell' && !broken && rec.facts.every(f => ['pass', 'not-applicable'].includes(f.result) || (f.result === 'waiting' && /^read once /.test(f.detail))
+    || (f.result === 'unreadable' && (f.fact === 'pin' || (f.fact === 'image' && f.detail.split('; ').every(d => d.startsWith('no running container')))))) ? (prior.blind || 0) + 1 : 0;
+  if (blind) rec.blind = blind;
+  const unchecked = rec.needs_person && blind >= minTicks / 2;
+  if (rec.needs_person) rec.why = `${unchecked ? 'COULD NOT BE CHECKED' : 'NEEDS A PERSON'}: open on ${rec.nights.length} of the lane's nights (${rec.nights.join(', ')}) and ${rec.ticks} ticks; ${rec.why}`;
   // a practice item that needs a person is given up (L-g): kept with its last facts, not judged
   // again, so it no longer holds the commit range open; the lane's own merge is never given up
-  if (rec.needs_person && !cand.own) { rec.gave_up = true; rec.final = true; }
+  if (rec.needs_person && !cand.own) {
+    rec.gave_up = true; rec.final = true;
+    rec.known = uniq([broken && 'build failed', ...rec.facts.map(f => f.held)].filter(Boolean)).join(', ') || undefined;
+  }
+  if (unchecked) { rec.unchecked = true; rec.needs_person = false; }
   const evs = eventsFor(cand, rec, iso(ctx.now), ctx.repo);
   rec.would_write = checkEvents(cand.item, evs);
   rec.events = evs.filter((_, i) => rec.would_write[i].legal);
@@ -1214,7 +1590,7 @@ function finish(rec, cand, ctx) {
 
 // THE PHASE, once per tick: read the history's candidates, the facts they need, judge each.
 // deps: { alertSubject (run-night.mjs), nsFacts(ns) (the tick's cache), ks, hr, source (when the
-// tick already read them), records (the tick's open-PR lane records: open pin PRs), prom
+// tick already read them), records (the tick's open-PR lane records: open pin PRs), release (OP1604), prom
 // (Prometheus base URL), getJson (tests), doc (a history document: the CLI) }. Returns
 // { summary, memory (the next data.verify, or null to keep the last), table, events (the lane's
 // own merges' events, only when night.verify.write_history_events is true) }.
@@ -1222,7 +1598,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const t0 = clock();
   const cfg = verifyConfig(rules);
   const sum = { built: true, completed: false, practice: cfg.practice ?? null, write_history_events: cfg.write_history_events ?? null, since: null, since_basis: null, history: null, candidates: 0, evaluated: [], deferred: [], kept_final: 0,
-    verdicts: { verified: [], failed: [], 'not-yet': [], 'cannot-tell': [] }, needs_person: [], events_for_history: 0, practice_events_not_written: 0, reads: null, elapsed_ms: null, why_not: null };
+    verdicts: { verified: [], failed: [], 'not-yet': [], 'cannot-tell': [], replaced: [] }, needs_person: [], events_for_history: 0, practice_events_not_written: 0, reads: null, elapsed_ms: null, why_not: null };
   let reads = 0, gh = 0;
   const counted = (cmd, argv, o) => { reads++; if (cmd === 'gh') gh++; return run(cmd, argv, o); };
   // L-g: every read after the shared start checks the tick's elapsed time, inside the range read
@@ -1261,7 +1637,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const listed = !!onlyPrs || (cfg.practice && !!mem.since);
   const cands = candidatesOf(doc, { since: mem.since, practice: cfg.practice && !!mem.since, onlyPrs });
   const isFinal = c => !!mem.done?.[memoryKey(c)] || mem.items?.[memoryKey(c)]?.final === true;
-  const all = cands.list.filter(c => onlyPrs || c.own || !mem.done?.[memoryKey(c)]);
+  const all = cands.list.filter(c => onlyPrs || c.own || !isFinal(c));
   sum.candidates = all.length;
   if (cands.skipped.length) sum.skipped = cands.skipped.slice(0, 10);
   // the fair order: the least recently judged first, then the oldest merge
@@ -1270,7 +1646,8 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   const pick = order.slice(0, cfg.max_items_per_tick);
   sum.deferred = order.slice(cfg.max_items_per_tick).map(c => c.pr);
   const docItems = H.replay(doc);
-  if (pick.length) {
+  let released;
+  if (pick.length || deps.release) {
     // the reads every candidate shares, each behind the time budget (L1)
     const need = what => { if (left() > 0) return true; sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) was used before ${what}`; return false; };
     if (!need('reading the Flux objects')) return stop('reading the Flux objects');
@@ -1305,7 +1682,7 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const own = ns => { if (!nsCache.has(ns)) nsCache.set(ns, { pods: kList(timed, ['pods', '-n', ns]), cronjobs: kList(timed, ['cronjobs', '-n', ns]), jobs: kList(timed, ['jobs', '-n', ns]) }); return nsCache.get(ns); };
     const pods = ns => { if (left() <= 0) { budgetHit = true; return { pods: null, cronjobs: null, jobs: null }; } return (deps.nsFacts || own)(ns); };
     let controllerLists = deps.controllers;
-    const controllers = ns => { if (controllerLists === undefined) controllerLists = M.readControllers(timed); return M.controllersIn(controllerLists, ns); };
+    const controllers = ns => { if (controllerLists === undefined) controllerLists = M.readControllers(timed); return ns ? M.controllersIn(controllerLists, ns) : controllerLists; };
     let nodeList;
     const nodes = () => { if (nodeList === undefined) nodeList = kList(timed, ['nodes']); return nodeList; };
     const prom = deps.prom || 'http://kube-prometheus-stack-prometheus.observability.svc.cluster.local:9090';
@@ -1316,12 +1693,16 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const rt = alerts ? await gj(`${prom}/api/v1/status/runtimeinfo`) : null;
     const promStart = Number.isFinite(Date.parse(rt?.data?.startTime || '')) ? rt.data.startTime : null;
     const gatusCache = new Map();
-    const gatus = async at => {
-      if (!gatusCache.has(at)) {
+    let gatusDown = false; // OP1605: after one unreadable answer the tick asks no more about other apps
+    const gatus = async (at, others = null, green = false) => {
+      const range = others ?? cfg.gatus_sample_max_age_seconds, key = `${at}/${range}/${green}`;
+      if (!gatusCache.has(key)) {
         if (left() <= 0) { budgetHit = true; return null; }
-        gatusCache.set(at, Promise.resolve(gj(gatusQuery(prom, at, cfg.gatus_sample_max_age_seconds))).catch(() => null));
+        if (others && gatusDown) return null;
+        gatusCache.set(key, Promise.resolve(gj(gatusQuery(prom, at, range, green))).catch(() => null));
       }
-      return gatusCache.get(at);
+      gatusDown ||= await gatusCache.get(key) === null;
+      return gatusCache.get(key);
     };
     const chartSource = h => {
       const ref = h.spec?.chartRef;
@@ -1338,19 +1719,25 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     const builds = sha => { const j = parse(tryRun(timed, 'gh', ['api', `repos/${repo}/actions/runs?head_sha=${sha}&per_page=50`])); return Array.isArray(j?.workflow_runs) ? j.workflow_runs : null; };
     const prHeadDate = pr => { const j = parse(tryRun(timed, 'gh', ['pr', 'view', String(pr), '-R', repo, '--json', 'commits'])); const c = Array.isArray(j?.commits) ? j.commits.at(-1) : null; return Number.isFinite(Date.parse(c?.committedDate || '')) ? c.committedDate : null; };
     const itemByPr = pr => { const ids = H.prIndex(docItems).get(pr) || []; const id = ids.find(x => ['merged_unverified', 'awaiting_pin', 'done', 'failed'].includes(docItems.items.get(x)?.item.state)); if (!id) return null; const d = doc.items[id] || {}; return { id, type: d.type ?? null, packages: packagesOf(d) }; };
+    // OP1600: the commits that changed one file, newest first, up to the revision Flux has, and
+    // what one of them did to it. Read only when an image would be called wrong.
+    const gitMemo = new Map();
+    const gitRead = path => { if (!gitMemo.has(path)) gitMemo.set(path, parse(tryRun(timed, 'gh', ['api', `repos/${repo}/commits${path}`]))); return gitMemo.get(path); };
+    const fileLog = (file, head = M.revisionSha(sourceRev)) => { const l = head ? gitRead(`?sha=${head}&path=${encodeURIComponent(file)}&per_page=${FILE_LOG_PAGE}`) : null; return Array.isArray(l) ? l.map(c => ({ sha: c.sha, at: Number.isFinite(M.commitTime(c)) ? iso(M.commitTime(c)) : null, pr: Number(/\(#(\d+)\)\s*$/.exec(String(c.commit?.message || '').split('\n')[0])?.[1]) || null })) : null; };
+    const patchOf = (sha, file) => gitRead(`/${sha}`)?.files?.find(f => f.filename === file)?.patch ?? null;
     const filesBySha = new Map((range?.complete ? range.commits : []).map(c => [c.sha, c.files]));
     const filesOf = c => { if (filesBySha.has(c.merge_commit)) return filesBySha.get(c.merge_commit); const j = parse(tryRun(timed, 'gh', ['api', `repos/${repo}/commits/${c.merge_commit}`])); const f = Array.isArray(j?.files) && j.files.length < 300 ? uniq(j.files.flatMap(x => [x.filename, x.previous_filename].filter(Boolean))) : null; if (f) filesBySha.set(c.merge_commit, f); return f; };
     // L4: the earlier merges whose own verdict is not final yet (their files, when known)
     const prevFiles = new Map(Object.entries(mem.items || {}).map(([id, r]) => [id, Array.isArray(r.files) ? r.files : null]));
     const earlierOf = c => cands.list.filter(x => x.id !== c.id && Date.parse(x.merged_at) < Date.parse(c.merged_at) && !isFinal(x))
       .map(x => ({ sha: x.merge_commit, pr: x.pr, at: x.merged_at, verdict: mem.items?.[memoryKey(x)]?.verdict ?? null, files: filesBySha.get(x.merge_commit) ?? prevFiles.get(memoryKey(x)) ?? null }));
+    const shared = { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr, fileLog, patchOf, filesOf: sha => filesOf({ merge_commit: sha }), openRecords: deps.records || [] };
     for (const c of pick) {
       if (left() <= 0) { sum.deferred.push(c.pr); sum.stopped = sum.stopped || `the time budget (${cfg.time_budget_seconds} s of the tick) was used; the rest is judged next tick`; continue; }
       const prev = mem.items?.[memoryKey(c)] || null;
       budgetHit = false;
       const files = filesOf(c);
-      const rec = await judge({ ...c, files }, { rules, cfg, now, repo, range, ks, hr, st, sourceRev, contains, pods, controllers, nodes, alerts, promStart, gatus, alertSubject: deps.alertSubject, alertScope: rules.alert_scope || {}, chartSource, builds, prHeadDate, itemByPr,
-        openRecords: deps.records || [], earlier: earlierOf(c), prior: prev });
+      const rec = await judge({ ...c, files }, { ...shared, earlier: earlierOf(c), prior: prev });
       // a record judged while the budget ran out is not kept: its reads failed for want of time
       if (budgetHit) { sum.deferred.push(c.pr); sum.stopped = `the time budget (${cfg.time_budget_seconds} s of the tick) ran out while #${c.pr} was judged; its last record is kept, the rest is judged next tick`; break; }
       if (!rec.files && Array.isArray(prev?.files)) rec.files = prev.files;
@@ -1359,6 +1746,11 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
       sum.evaluated.push(c.pr);
     }
     for (const c of pick) if (!sum.evaluated.includes(c.pr) && !sum.deferred.includes(c.pr)) sum.deferred.push(c.pr);
+    // OP1604: asked last, over the same reads and budget; an error in there costs no verdict above
+    if (deps.release) {
+      try { released = await deps.release(shared); } catch (e) { released = { ok: false, why: `the check failed: ${M.publicDetail(e.message)}` }; }
+      if (left() <= 0) released = { ok: false, why: `the time budget (${cfg.time_budget_seconds} s of the tick) was used` };
+    }
     sum.range = range ? (range.complete ? { base: short(range.base), commits: range.commits.length } : { why: range.why }) : null;
   }
   // the verdicts, the events, the memory kept
@@ -1370,10 +1762,15 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
     sum.verdicts[r.verdict]?.push(c.pr);
     if (r.needs_person) sum.needs_person.push(c.pr);
     if (r.gave_up) (sum.given_up = sum.given_up || []).push(c.pr);
+    if (r.facts.some(f => f.held || f.fact === 'outside')) (sum.held = sum.held || []).push(c.pr);
     if (c.own && cfg.write_history_events && (!c.recovery || recoveryLive)) ev.push(...(r.events || []));
     else if (!c.own) sum.practice_events_not_written += (r.events || []).length;
   }
-  for (const r of Object.values(mem.items)) delete r.events; // never kept: rebuilt from the facts
+  for (const r of Object.values(mem.items)) {
+    delete r.events; // never kept: rebuilt from the facts
+    // OP1631: the pods' rows are for the next read, and a final practice record has none (Ceph: 17 of 23 KB)
+    if (r.practice && r.final) { if (r.baseline) r.baseline = { at: r.baseline.at }; delete r.mem?.stable?.last; }
+  }
   const live = new Set(cands.list.map(memoryKey));
   for (const [id, r] of Object.entries(mem.items)) if (r.final) mem.done[id] = `${r.gave_up ? 'given-up' : r.verdict} ${r.verdict_at}`;
   // forget only what a complete candidate list no longer holds (L3): done is there to skip a
@@ -1389,7 +1786,8 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   }
   mem.at = iso(now);
   const mergedAt = new Map(cands.list.map(c => [memoryKey(c), c.merged_at]));
-  const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '');
+  const fit = fitMemory(mem, cfg, id => (mem.items[id] ? !mem.items[id].final : false), id => mergedAt.get(id) ?? mem.items[id]?.merged_at ?? '',
+    r => (r.needs_person || r.unchecked || r.verdict === 'failed') && Number.isFinite(Date.parse(r.verdict_at)) && nightOf(Date.parse(r.verdict_at), rules.night?.timezone) === nightOf(now, rules.night?.timezone));
   Object.assign(sum, fit.counts);
   sum.kept_final = Object.keys(mem.done).length;
   sum.events_for_history = ev.length;
@@ -1402,35 +1800,41 @@ export async function verifyPhase({ rules, run, repo, now, startedAt = now, cloc
   result.table = result.memory === null ? null : Buffer.byteLength(table) <= cfg.max_state_bytes ? table : `${Buffer.from(table).subarray(0, cfg.max_state_bytes - 80).toString('utf8').replace(/\n[^\n]*$/, '')}\n… (cut at ${cfg.max_state_bytes} bytes; data.verify has every record)`;
   result.events = ev;
   result.records = mem.items;
+  if (deps.release) result.release = released;
   return result;
 }
 
 // The memory within its bounds (review of PR 4880). An open record (not final) holds the pods
-// recorded for stability, so it goes last. In order:
-//   1. final records beyond max_items_kept, oldest merge first (display only: done keeps them
-//      from being judged again);
-//   2. over max_state_bytes: final records, oldest first; then open records lose their
-//      details (facts, other changes, the events they would write), keeping the verdict, the
-//      recorded pods and the counts; then the oldest done entries (such an item may be judged
-//      again); last, the oldest open records, counted in trimmed_open.
-export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
+// recorded for stability, so it goes last. A final record goes by when it was finished, not merged
+// (OP1631: an update given up after two nights has an old merge), and one that the next morning
+// message must still name (says: a person, could not be checked, failed, finished this night) goes
+// after the others. In order:
+//   1. final records beyond max_items_kept (display only: done keeps them from being judged again);
+//   2. over max_state_bytes: final records the message does not name; then those it names and the
+//      open ones lose their details (facts, other changes, the events they would write), keeping the
+//      verdict, the words, the recorded pods and the counts; then the oldest done entries (such an
+//      item may be judged again); then the named ones; last, the oldest open records, counted in
+//      trimmed_open.
+export function fitMemory(mem, cfg, isOpen, mergedAtOf, says = () => false) {
   const counts = { trimmed: 0, compacted: 0, done_trimmed: 0, trimmed_open: 0 };
   const byAge = ids => [...ids].sort((a, b) => String(mergedAtOf(a)).localeCompare(String(mergedAtOf(b))));
-  const finals = () => byAge(Object.keys(mem.items).filter(id => !isOpen(id)));
+  const ended = id => String(mem.items[id].verdict_at ?? ''), named = id => !!says(mem.items[id]);
+  const finals = () => Object.keys(mem.items).filter(id => !isOpen(id)).sort((a, b) => named(a) - named(b) || ended(a).localeCompare(ended(b)));
   const opens = () => byAge(Object.keys(mem.items).filter(id => isOpen(id)));
   const extra = Object.keys(mem.items).length - cfg.max_items_kept;
   for (const id of finals().slice(0, Math.max(0, extra))) { delete mem.items[id]; counts.trimmed++; }
   let text = JSON.stringify(mem);
   const over = () => Buffer.byteLength(text) > cfg.max_state_bytes;
-  for (const id of finals()) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
-  for (const id of opens()) {
+  for (const id of finals().filter(id => !named(id))) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
+  for (const id of [...finals(), ...opens()]) {
     if (!over()) break;
     const r = mem.items[id];
-    mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
-      no_pod_ran: r.no_pod_ran, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
+    mem.items[id] = { pr: r.pr, item: r.item, name: r.name, from: r.from, to: r.to, type: r.type ?? null, merged_at: r.merged_at, merged_by: r.merged_by, merge_commit: r.merge_commit, recovery: r.recovery, practice: r.practice, verdict: r.verdict, why: String(r.why || '').slice(0, 300),
+      no_pod_ran: r.no_pod_ran, not_checked: r.not_checked, verdict_at: r.verdict_at, verdict_since: r.verdict_since, first_at: r.first_at, ticks: r.ticks, final: r.final, nights: r.nights, needs_person: r.needs_person, gave_up: r.gave_up, known: r.known, unchecked: r.unchecked, blind: r.blind, pin: r.pin, attribution: r.attribution, failing: r.failing, others_down: r.others_down, baseline: r.baseline ?? null, mem: r.mem, files: r.files, compacted: true };
     counts.compacted++; text = JSON.stringify(mem);
   }
   for (const id of byAge(Object.keys(mem.done))) { if (!over()) break; delete mem.done[id]; counts.done_trimmed++; text = JSON.stringify(mem); }
+  for (const id of finals()) { if (!over()) break; delete mem.items[id]; counts.trimmed++; text = JSON.stringify(mem); }
   for (const id of opens()) { if (!over()) break; delete mem.items[id]; counts.trimmed_open++; text = JSON.stringify(mem); }
   return { text, counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => v)) };
 }
@@ -1440,7 +1844,7 @@ export function fitMemory(mem, cfg, isOpen, mergedAtOf) {
 export function tableOf(mem, now = Date.now()) {
   const lines = [];
   for (const r of Object.values(mem.items || {}).sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at)))) {
-    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''} at ${r.verdict_at}`);
+    lines.push(`#${r.pr} ${r.name ?? '?'} ${r.from ?? '?'} -> ${r.to ?? '?'}, merged ${r.merged_at} by ${r.merged_by?.login ?? r.merged_by?.kind ?? '?'}${r.practice ? ' (practice)' : ''}: ${r.unchecked ? 'GIVEN UP, COULD NOT BE CHECKED: ' : r.gave_up ? 'GIVEN UP, NEEDS A PERSON: ' : r.needs_person ? 'NEEDS A PERSON: ' : ''}${r.known ? `${r.known}; ` : ''}${String(r.verdict).toUpperCase()}${r.attribution ? ` (${r.attribution})` : ''}${r.no_pod_ran ? '; no pod ran (all target controllers are at zero replicas)' : ''}${r.not_checked ? `; ${r.not_checked}` : ''} at ${r.verdict_at}`);
     const sm = r.mem?.stable || {};
     const counts = [...Object.entries(sm.moves || {}).map(([k, n]) => `${k} moved ${n}x`), ...Object.entries(sm.replaced || {}).map(([k, n]) => `${k} replaced ${n}x`)].join(', ');
     if (!r.final || r.gave_up) lines.push(`  ${r.gave_up ? 'given up' : 'open'}: ${r.verdict} since ${r.verdict_since ?? r.first_at ?? '?'}; judged on ${r.ticks ?? 1} tick(s) over ${(r.nights || []).length} night(s) (${(r.nights || []).join(', ')})${counts ? `; pods ${counts}` : ''}${r.baseline?.at ? `; pods recorded at ${r.baseline.at} (${ago(now, r.baseline.at)} ago)` : ''}`);
@@ -1457,7 +1861,7 @@ export function verifyLine(s) {
   if (!s) return 'not run';
   if (s.error) return `FAILED: ${s.error}`;
   const v = Object.entries(s.verdicts || {}).filter(([, l]) => l.length).map(([k, l]) => `${k} ${l.map(p => `#${p}`).join(', ')}`).join('; ');
-  return `${s.evaluated?.length || 0} judged${v ? ` (${v})` : ''}${s.needs_person?.length ? `; NEEDS A PERSON ${s.needs_person.map(p => `#${p}`).join(', ')}` : ''}${s.given_up?.length ? ` (practice given up: ${s.given_up.map(p => `#${p}`).join(', ')})` : ''}${s.forgotten?.length ? `; forgotten ${s.forgotten.map(x => `#${x.pr} (${x.why})`).join(', ')}` : ''}${s.deferred?.length ? `, deferred ${s.deferred.map(p => `#${p}`).join(', ')}` : ''}; since ${s.since ?? 'unreadable'}; history ${s.history ?? 'not read'}${s.why_not ? `; ${s.why_not}` : ''}${s.stopped ? `; ${s.stopped}` : ''}; ${s.events_for_history} event(s) for the history, ${s.practice_events_not_written} practice event(s) not written; ${s.reads?.commands ?? 0} reads (${s.reads?.github ?? 0} GitHub); ${s.elapsed_ms ?? '?'} ms`;
+  return `${s.evaluated?.length || 0} judged${v ? ` (${v})` : ''}${s.held?.length ? `; not charged, something shared may be down: ${s.held.map(p => `#${p}`).join(', ')}` : ''}${s.needs_person?.length ? `; NEEDS A PERSON ${s.needs_person.map(p => `#${p}`).join(', ')}` : ''}${s.given_up?.length ? ` (practice given up: ${s.given_up.map(p => `#${p}`).join(', ')})` : ''}${s.forgotten?.length ? `; forgotten ${s.forgotten.map(x => `#${x.pr} (${x.why})`).join(', ')}` : ''}${s.deferred?.length ? `, deferred ${s.deferred.map(p => `#${p}`).join(', ')}` : ''}; since ${s.since ?? 'unreadable'}; history ${s.history ?? 'not read'}${s.why_not ? `; ${s.why_not}` : ''}${s.stopped ? `; ${s.stopped}` : ''}; ${s.events_for_history} event(s) for the history, ${s.practice_events_not_written} practice event(s) not written; ${s.reads?.commands ?? 0} reads (${s.reads?.github ?? 0} GitHub); ${s.elapsed_ms ?? '?'} ms`;
 }
 
 // A history document of merged pull requests (gh pr view), each item named by the lane's

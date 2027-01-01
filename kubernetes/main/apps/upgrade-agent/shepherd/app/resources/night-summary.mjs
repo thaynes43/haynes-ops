@@ -31,6 +31,7 @@
 export const SUMMARY_SCHEMA = 'haynes.upgrade-morning/v1';
 export const DELIVERY_KEYS = Object.freeze(['morning_text', 'morning_night', 'morning_composed_at', 'morning_ticks', 'morning_last_tick', 'morning_last_tick_expected', 'morning_mode']);
 const parse = s => { try { return JSON.parse(s); } catch { return null; } };
+const uniq = a => [...new Set(a)];
 const iso = ms => new Date(ms).toISOString();
 
 export function summaryConfig(rules) {
@@ -91,7 +92,10 @@ function parseSection(body, title, box, bulk, intro) {
   const bulkRow = new RegExp(`^- \\[[ xX]\\] <!-- ${bulk} -->[ \\t]*.+$`);
   const branchRow = new RegExp(`^- \\[[ xX]\\] <!-- ${box}-branch=(renovate\\/[\\w./@+-]+) -->[ \\t]*([^<>]+)$`);
   const namesByBranch = new Map();
-  for (const line of lines.slice(start + 1, end)) {
+  // OP1631: Renovate puts its lookup warning between two rules after the last of these lists
+  // (getDepWarningsDashboard). The section ends there, if nothing but the warning follows.
+  const rows = lines.slice(start + 1, end).map(line => line.trim()).join('\n').replace(/\n---\n+> \[!WARNING\]\n> Renovate failed to look up .*(?:\n>.*)*\n+---\s*$/, '');
+  for (const line of rows.split('\n')) {
     const row = line.trim();
     // Renovate can start the label immediately after the checkbox marker.
     if (!row || row.startsWith(intro) || /^### [^#]/.test(row) || bulkRow.test(row)) continue;
@@ -150,10 +154,12 @@ function shortReason(klass, reason) {
 // awaitingSchedule (names from this tick, or null for unknown; the message shows only the
 // first), dashboardAt (when the Renovate issue last changed, or null), and pilotShadow (OP1544, dry-run only: { prs, error }
 // from the tick's pilot shadow; undefined adds nothing), owed ([{ pr, state }]: the lane's
-// own merges whose verdict or revert is still open) and pilotNight (OP556, only a live run on
-// the pin's night: { pr, name, in_time, late, why }) }.
+// own merges whose verdict or revert is still open), held ([{ item, pr, state, release }]: those that
+// hold the lane until somebody settles them, run-night.mjs heldItems; release: OP1604) and pilotNight (OP556, only a live run on
+// the pin's night: { pr, name, in_time, late, why }) and unifi (OP1606: the data of ConfigMap
+// unifi-inventory, null when it is not there; undefined adds nothing) }.
 export const SHADOW_FACTS_MAX = 40;
-export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed = null, pilotNight }) {
+export function composeFacts({ now, mode, rules, prev = null, records = [], verify = null, doc = null, historyNote = null, claims = [], workOrders = null, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed = null, held = null, pilotNight, unifi }) {
   const cfg = summaryConfig(rules);
   const tz = rules?.night?.timezone || 'America/New_York';
   const night = nightOf(now, tz);
@@ -166,6 +172,7 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   const listed = names => ({ count: names?.length ?? null, names: (names ?? []).map(name => clean(name, N)) });
   if (pendingApproval !== undefined) facts.renovate_pending_approval = listed(pendingApproval);
   if (awaitingSchedule !== undefined) facts.renovate_awaiting_schedule = listed(awaitingSchedule);
+  if (unifi !== undefined) facts.unifi = unifiFacts(unifi);
   if (dashboardAt !== undefined) facts.renovate_issue_updated_at = Number.isFinite(Date.parse(dashboardAt)) ? iso(Date.parse(dashboardAt)) : null;
 
   const itemOf = pr => Object.values(doc?.items || {}).find(i => i?.pr === pr) || {};
@@ -173,7 +180,6 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   // merged and reverted: the history's events in the window
   if (!doc || !Array.isArray(doc.events)) facts.unreadable.push('the history (upgrade-ledger): what merged and what was reverted are not known');
   else {
-    const stuck = new Map();
     for (const ev of doc.events) {
       if (!inWindow(ev.at)) continue;
       const d = doc.items?.[ev.item_id] || {};
@@ -188,17 +194,19 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
         if (ev.type === 'recovery-failed') { x.recovered = false; x.reason = clean(ev.reason, R); if (ev.class === NOT_PROVED) x.not_proved = true; }
         x.at = ev.at;
       }
-      // OP556: a failed merge of the lane that it gave up on, unless a person has settled it since
-      if (['escalated', 'recovery-failed'].includes(ev.type)) stuck.set(ev.item_id, { ...base, class: ev.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev.class || null, drill: ev.drill === true });
-      else if (ev.type === 'resolved') stuck.delete(ev.item_id);
     }
+    // OP556, OP1600: a merge of the lane that a person must settle holds the lane's next merge, so
+    // it is said every morning until then, with what the history last said about it
+    const stuck = (held || []).map(x => {
+      const d = doc.items?.[x.item] || {}, ev = doc.events.findLast(e => e.item_id === x.item && ['escalated', 'recovery-failed'].includes(e.type));
+      return { pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), at: ev?.at ?? null, class: ev?.type === 'recovery-failed' && ev.class !== NOT_PROVED ? ev.type : ev?.class || null, drill: ev?.drill === true, state: x.state, ...(x.release && { release: x.release }) };
+    });
     // and one it has not taken back when this run ends; after the last run that is the morning
-    for (const x of owed || []) {
-      if (!['failed', 'reverting'].includes(x.state) || [...stuck.values()].some(s => s.pr === x.pr)) continue;
+    for (const x of (owed || []).filter(o => ['failed', 'reverting'].includes(o.state))) {
       const d = itemOf(x.pr);
-      stuck.set(`#${x.pr}`, { pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), class: x.state, drill: false });
+      stuck.push({ pr: x.pr, ...nameFields(d.name, N), to: clean(d.to, 24), class: x.state, drill: false });
     }
-    if (stuck.size) facts.waits.given_up = [...stuck.values()];
+    if (stuck.length) facts.waits.given_up = stuck;
   }
   // the verifier's records: verified in the window; open; failed; and the marks for a person
   if (!verify) facts.unreadable.push('the verifier\'s records (data.verify)');
@@ -206,10 +214,12 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
     const base = { pr: r.pr, ...nameFields(r.name, N), practice: !!r.practice };
     if (r.verdict === 'verified' && inWindow(r.verdict_at)) facts.verified.push(base);
     else if (r.verdict === 'failed' && (inWindow(r.verdict_at) || !r.final)) facts.failed.push({ ...base, attribution: r.attribution || null, why: clean((r.failing || []).map(f => `${f.fact} ${f.class}`).join(', '), R) });
-    else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
+    // OP1600: a later merge put another version in its place: said on its upgrade line, no failure
+    else if (r.verdict === 'replaced' && inWindow(r.verdict_at)) (facts.replaced ??= []).push({ ...base, by: clean(uniq((r.replaced_by || []).map(x => x.to)).join(', '), 24), by_pr: r.replaced_by?.[0]?.pr ?? null });
+    else if (!r.final) facts.checking.push({ ...base, verdict: r.verdict, ...(r.others_down && !r.needs_person && { others_down: r.others_down }), why: clean((r.waiting_for || [])[0] || (r.unreadable || []).join(', ') || r.why, R) });
     const finalPractice = r.practice === true && r.final === true;
-    if (r.needs_person && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
-      facts.waits.needs_person.push({ ...base, nights: (r.nights || []).length, given_up: !!r.gave_up, why: clean(String(r.why || '').replace(/^NEEDS A PERSON: [^;]*; /, ''), R) });
+    if ((r.needs_person || r.unchecked) && (!finalPractice || r.verdict_at == null || inWindow(r.verdict_at))) {
+      facts.waits.needs_person.push({ ...base, ...(r.others_down && { others_down: r.others_down }), nights: (r.nights || []).length, given_up: !!r.gave_up, ...(r.known && { known: r.known }), ...(r.unchecked && { unchecked: true }), why: clean(String(r.why || '').replace(/^(?:NEEDS A PERSON|COULD NOT BE CHECKED): [^;]*; /, ''), R) });
     }
     if (String(r.pin?.state || '').startsWith('awaiting') && !r.final) facts.waits.awaiting_pin.push({ ...base, why: clean(String((r.facts || []).find(f => f.fact === 'pin')?.detail || r.pin.state).replace(/^awaiting the digest pin of [^:]+: /, ''), R) });
   }
@@ -269,6 +279,29 @@ export function composeFacts({ now, mode, rules, prev = null, records = [], veri
   return facts;
 }
 
+// OP1606: the device updates that the nightly UniFi job lists (scripts/upgrade-agent/unifi-runner.md).
+// The list and the job's last run have a time each: a new list can stand beside an old run.
+const time = s => { const t = Date.parse(s); return Number.isFinite(t) ? iso(t) : null; };
+function unifiFacts(data) {
+  const devices = parse(data?.['inventory.json']), run = parse(data?.['last-run.json']), observed_at = time(data?.observed_at);
+  if (!Array.isArray(devices) || !devices.length || !observed_at) return { updates: null };
+  const open = devices.filter(d => d?.firmwareUpdatable === true);
+  return { updates: open.length, oldest_since: open.map(d => time(d.firstSeen)).filter(Boolean).sort()[0] ?? null, offline: devices.filter(d => d?.online === false).length,
+    observed_at, last_run_at: time(run?.at), outcome: clean(run?.outcome, 20) || null, live: typeof run?.live === 'boolean' ? run.live : null };
+}
+
+// One line, only when an update has waited 7 days or the list is older than 2 days. "Practice
+// mode" stands in it, because a job that installs nothing must not read like "nothing to do".
+export function unifiLine(u, now) {
+  if (!u) return null;
+  if (u.updates === null) return 'UniFi: the list of device updates cannot be read';
+  const days = at => Math.floor((now - Date.parse(at)) / 86400e3), waits = u.oldest_since ? days(u.oldest_since) : 0;
+  const stale = at => at && now - Date.parse(at) > 2 * 86400e3, old = stale(u.observed_at);
+  if (waits < 7 && !old) return null;
+  const mode = u.live === true ? '' : u.live === false ? ' (practice mode)' : ' (mode unknown)';
+  return `UniFi: ${u.updates} update${u.updates === 1 ? ' waits' : 's wait'}${u.updates ? `, oldest ${waits} day${waits === 1 ? '' : 's'}` : ''}${mode}${old ? `; list is ${days(u.observed_at)} days old` : stale(u.last_run_at) ? `; last run ${days(u.last_run_at)} days ago` : ''}`;
+}
+
 // ── the text ────────────────────────────────────────────────────────────────────────
 // Fixed reasons in display precedence. A failed check, explicit hold or incomplete
 // evidence takes precedence over an owner gate on the same open PR.
@@ -316,7 +349,16 @@ const NOT_REVERTED = {
 };
 // It was taken back, and the target is not well, or was never read as well.
 const NOT_PROVED = 'recovery-not-proved';
-const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed' };
+// OP1600: or a later merge replaced it before it was verified: nothing failed.
+const TAKEN_BACK = { 'recovery-failed': 'taken back, but still not healthy', [NOT_PROVED]: 'taken back, recovery not confirmed', replaced: 'replaced by a later merge' };
+// OP1600: each of them holds the lane's next merge (upgrade-history.mjs pilotHistoryRefusal). Only a
+// `resolved` event to `done` releases an escalated one (OP1604: from a reviewed file in git). The
+// runbook ("What releases the lane") has the way out of each other state.
+const RELEASE_WORDS = { refused: 'release refused', waits: 'release waits' };
+const holdWords = x => (!x.state ? [] : x.state === 'escalated' ? ['lane held', RELEASE_WORDS[x.release] ?? 'needs release file'] : [`${x.state.replaceAll('_', ' ')}, lane still held`, 'see runbook']);
+
+// OP1605: the update is not charged, because other apps failed at the same time. It may have broken them.
+const heldWords = x => (x.others_down ? [`held: ${x.others_down} other apps were down too`] : []);
 
 function waitGroups(waits, records, cfg) {
   const byPr = new Map((records ?? []).map(x => [String(x.pr), x]));
@@ -337,16 +379,18 @@ function waitGroups(waits, records, cfg) {
   };
   // A failed merge that the lane left for a person comes first (OP556).
   for (const x of waits.given_up ?? []) {
-    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}`);
+    add(itemFor(x), 'action', TAKEN_BACK[x.class] ?? (x.class ? `${x.drill ? 'revert drill' : 'failed'}, NOT taken back${NOT_REVERTED[x.class] ?? ''}` : 'not settled'), ...holdWords(x));
   }
   // An explicit verifier escalation stays actionable even if the same PR is also waiting.
   for (const x of waits.needs_person ?? []) {
-    add(itemFor(x), 'action', Number.isInteger(x.nights) ? `open ${x.nights} nights` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
+    // OP1631: only the proof was missing, so nobody is asked
+    if (x.unchecked) { add(itemFor(x), 'unchecked', `open ${x.nights} night${x.nights === 1 ? '' : 's'}`); continue; }
+    add(itemFor(x), 'action', ...failureWords(x.known), ...heldWords(x), Number.isInteger(x.nights) ? `open ${x.nights} night${x.nights === 1 ? '' : 's'}` : 'needs review', ...(x.given_up ? ['checks abandoned'] : []));
   }
   for (const x of waits.awaiting_pin ?? []) add(itemFor(x), null, 'pin pending');
   for (const x of waits.blocked ?? []) addPrWait(x, false);
   for (const x of waits.owner ?? []) addPrWait(x, true);
-  const groups = { action: [], ci: [], held: [], waiting: [], checkFailures: 0, holds: 0, unreadablePrs: [] };
+  const groups = { action: [], ci: [], held: [], waiting: [], unchecked: [], checkFailures: 0, holds: 0, unreadablePrs: [] };
   for (const x of waiting.values()) {
     groups[x.section ?? 'waiting'].push(`- ${prName(x, cfg)}: ${[...x.reasons].join('; ')}`);
     if (x.classes.has('check-failing') || x.classes.has('check-failing-after-retry')) groups.checkFailures++;
@@ -362,7 +406,7 @@ const FAILURE_WORDS = [
   [/not-applied/, 'rollout failed'], [/critical-alert/, 'critical alert'],
   [/wrong-image/, 'wrong image'], [/churn/, 'pods replaced'],
   [/restart-growth/, 'restarts growing'], [/not-ready/, 'not ready'],
-  [/image-pull/, 'image pull failed'], [/pin-timeout/, 'pin timed out'],
+  [/image-pull/, 'image pull failed'], [/pin-timeout/, 'pin timed out'], [/build failed/, 'build failed'],
 ];
 const failureWords = why => FAILURE_WORDS.filter(([re]) => re.test(why || '')).map(([, words]) => words);
 const displayName = (x, cfg) => shortName(x.short_name || x.name, cfg.max_name_chars || 40) || 'unknown';
@@ -379,7 +423,15 @@ export function claimWords(c) {
   return 'fix unclaimed';
 }
 
-export function composeText(facts, { now, cfg, tz, finished, records }) {
+// The UniFi line stands above UPGRADED and below all the rest. If it does not fit there, the
+// message is the one without it, so it never takes the place of a line that needs a person.
+export function composeText(facts, context) {
+  const line = unifiLine(facts.unifi, context.now);
+  const added = line && composeLines(facts, context, line);
+  return added && added.text.split('\n').includes(line) ? added : composeLines(facts, context);
+}
+
+function composeLines(facts, { now, cfg, tz, finished, records }, unifi) {
   const historyKnown = !facts.unreadable.some(u => u.startsWith('the history'));
   const checksKnown = !facts.unreadable.some(u => u.startsWith('the verifier'));
   const waits = waitGroups(facts.waits ?? {}, records, cfg);
@@ -402,6 +454,7 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     `${waits.holds} held`,
     `${waits.waiting.length} waiting`,
   ];
+  if (waits.unchecked.length) counts.push(`${waits.unchecked.length} could not be checked`);
   if (checksKnown && facts.checking.length) counts.push(`${facts.checking.length} still being checked`);
   const pending = facts.renovate_pending_approval;
   const modeLabel = facts.mode === 'live' ? '' : ' (dry-run)';
@@ -443,14 +496,19 @@ export function composeText(facts, { now, cfg, tz, finished, records }) {
     const reasons = x.recovered === true ? ['recovered'] : x.recovered === false ? [x.not_proved ? 'recovery not confirmed' : 'not recovered', ...failureWords(x.reason)] : ['recovery unchecked'];
     return `- ${prName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}: ${reasons.join('; ')}`;
   }));
+  const held = checksKnown ? facts.checking.filter(x => x.others_down).map(x => `- ${prName(x, cfg)}: ${heldWords(x)}`) : [];
+  group('CHECKING:', [...held.slice(0, 5), ...(held.length > 5 ? [`- ${held.length - 5} more held`] : [])]); // the groups below need room
   group('PR CHECKS:', waits.ci);
   group('HELD:', waits.held);
   group('WAITING:', waits.waiting);
+  group('COULD NOT BE CHECKED:', waits.unchecked);
+  if (unifi) lines.push(unifi);
   // This is activity during the span, not a live inventory: explicitly mark a rolled-back
   // target. Recovery timestamps must not make a later re-merge look reverted. Older facts
   // have only at, which is the best timestamp available for their revert.
   const wasReverted = x => facts.reverted.some(r => packageKey(r) === packageKey(x) && (!r.to || r.to === x.to) && Date.parse(r.reverted_at || r.at) >= Date.parse(x.at));
-  group('UPGRADED:', [...upgrades.values()].map(x => `- ${displayName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}${wasReverted(x) ? ': reverted' : ''}`));
+  const replacedBy = x => (facts.replaced || []).find(r => r.pr === x.pr)?.by;
+  group('UPGRADED:', [...upgrades.values()].map(x => `- ${displayName(x, cfg)}${x.to ? ` ${clean(x.to, 24)}` : ''}${wasReverted(x) ? ': reverted' : replacedBy(x) ? `: replaced by ${replacedBy(x)}` : ''}`));
   const maxBytes = cfg.max_bytes || 1000;
   const fitWithCoverage = rows => {
     const fitted = fit(rows, maxBytes);
@@ -514,12 +572,12 @@ export function fit(lines, maxBytes) {
 }
 
 // ── the record, and the delivery copy ───────────────────────────────────────────────
-export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, pilotNight }) {
+export function composeMorning({ now, mode, rules, prevText = null, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight, unifi }) {
   const cfg = summaryConfig(rules);
   if (!cfg.ok) return { ok: false, why: cfg.why };
   const tz = rules.night.timezone;
   const prev = parseMorning(prevText);
-  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, pilotNight });
+  const facts = composeFacts({ now, mode, rules, prev, records, verify, doc, historyNote, claims, workOrders, pendingApproval, awaitingSchedule, dashboardAt, pilotShadow, owed, held, pilotNight, unifi });
   const ticks = prev?.night === facts.night && Number.isInteger(prev.ticks_completed) ? prev.ticks_completed + 1 : 1;
   // finished: this tick is the night's last one (review L6). The count is information only: the
   // night the clocks go forward has 16 ticks, the night they go back may have more than 20.

@@ -12,8 +12,9 @@ kubectl -n upgrade-agent get configmap unifi-inventory -o 'jsonpath={.data.inven
 forward while the same name, model and installed version continue to report an
 offer. The clock resets if the offer disappears, the device is renamed or its
 firmware changes. A failed integration read leaves the previous inventory intact.
-The short status line lives in `summary.txt` and the Job log. The existing morning
-digest only consumes the PR lane's summary.
+The short status line lives in `summary.txt` and the Job log. The morning message of the
+night lane has one line about it when an update has waited 7 days or the inventory is older
+than 2 days: [the runbook](../../.agents/runbooks/upgrade-night-lane.md), "The morning summary".
 
 On failure, the Job logs a `STOP` with the failing stage. The inventory stages
 are `configmap-read`, `mcp-connect`, `mcp-list`, `report`, and `configmap-write`.
@@ -64,6 +65,11 @@ streams, verifies the current offer through the integration API, captures the
 OP662 baseline and requests an MCP dry run. An unreadable Plex count skips the
 attempt. With `UNIFI_LIVE_MODE: "false"`, successful pre-checks end with
 `would upgrade <device>`. The committed approvals list is empty.
+
+**Not ready for live mode (2027-01-01, OP1606):** an approval names the installed version
+(`from_version`), not the new one, and the update call installs whatever is newest. Add the
+approved new version to the approval, compare it with the offered one before the start, and
+pass it to the gate as `--target`.
 
 Tom's separate approval on OP657 is required before setting `UNIFI_LIVE_MODE` to
 `"true"` in `app/cronjob.yaml` through GitOps. The same PR corrects the text above the
