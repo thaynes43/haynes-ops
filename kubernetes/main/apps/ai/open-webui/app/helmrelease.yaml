@@ -14,7 +14,7 @@ spec:
       chart: open-webui
       # Every new app version can change the database, and there is no way back
       # without a restore: resources/PLAN-021-ai-config.md, "Upgrades and the way back".
-      version: 19.3.0
+      version: 20.2.1
       sourceRef:
         kind: HelmRepository
         name: open-webui
