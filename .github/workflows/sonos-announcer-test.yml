@@ -1,0 +1,34 @@
+---
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Sonos Announcer Tests
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - kubernetes/main/apps/home-automation/sonos-announcer/**
+      - scripts/tests/sonos-announcer/**
+      - .github/workflows/sonos-announcer-test.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Sonos Announcer Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the client library that Home Assistant uses
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check --quiet zeroconf==0.151.5
+      - name: Run
+        run: nice -n 19 "$RUNNER_TEMP/venv/bin/python" -B scripts/tests/sonos-announcer/run.py
