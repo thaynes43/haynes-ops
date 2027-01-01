@@ -13,12 +13,16 @@ When the approval names a version, pass it with `--target "1.2.4.12456"`. The ga
 STOPs on any other new version, and it accepts that the controller still offers a newer
 one. Without `--target` the gate only turns GREEN once nothing newer is offered.
 
-**The update call installs the newest release unless it gets a `firmware_url`.** A release
+**The update call always installs the newest release, whatever was approved.** A release
 can appear between the approval and the night: on 2026-12-31 UniFi published 8.9.6 while
-five access points were approved for 8.8.16 (OP1606). Read the offered version on the day,
-and for an older named version pass Ubiquiti's own file for that device model. Its address
-comes from `https://fw-update.ubnt.com/api/firmware`, filtered by `product`, `channel` and
-`platform` (the `model` label of `unpoller_device_info`).
+five access points were approved for 8.8.16 (OP1606). Read the offered version on the day.
+If it is not the approved one, do not start: ask again for the new version.
+
+Do not use the `firmware_url` argument of `upgrade_device` to get an older version. Read in
+the source of unifi-mcp-server 0.16.0: it sends the command `upgrade` with the address
+added. UniFi takes an address only with the command `upgrade-external`, so the address is
+most likely ignored and the newest release goes in. A dry run does not show this; it only
+checks that the values are well formed. Not tried on a real device.
 
 | Exit | Result | Meaning |
 | --- | --- | --- |
