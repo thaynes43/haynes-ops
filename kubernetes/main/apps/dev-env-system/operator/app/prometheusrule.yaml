@@ -3,9 +3,10 @@
 # dev-env v2's pages (thaynes43/dev-env DESIGN-001 D-10, D-56; DESIGN-024 section 7).
 # DevEnvRescueFailed, DevEnvOperatorMetricsAbsent and DevEnvCoordinationRecordsNearLimit
 # are severity critical, the one severity Alertmanager sends to Tom's phone by Pushover.
-# The other five are warnings: DevEnvReapedStopUnproven, DevEnvTaskCleanupOverdue,
-# DevEnvSessionMemoryHigh, DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow.
-# No Alertmanager route matches these five, so they fall to the null receiver and page
+# The other six are warnings: DevEnvReapedStopUnproven, DevEnvTaskCleanupOverdue,
+# DevEnvSessionMemoryHigh, DevEnvSessionTmpHigh, DevEnvSessionHomeSpaceLow and
+# DevEnvSessionHomeInodesLow.
+# No Alertmanager route matches these warnings, so they fall to the null receiver and page
 # nobody, and the automated responder reads critical alerts only, so nothing acts on
 # them. They show in Alertmanager, Grafana and the dev-env portal's Pages view.
 #
@@ -15,7 +16,7 @@
 # where the affected thing lives: dev-agents for a session (the operator's
 # --session-namespace), dev-env-system for the operator itself. Nothing else about the
 # rules changed: same expressions, same times, same severity. The first two warnings
-# carry no namespace; the lane's gate reads critical alerts only. The three session
+# carry no namespace; the lane's gate reads critical alerts only. The four session
 # warnings carry namespace dev-agents and a session label, so they name the session.
 #
 # DevEnvReapedStopUnproven (dev-env DESIGN-025 25.4; OP490, OP515): a reaped session
@@ -67,6 +68,11 @@
 # peaks: one just before a pod ends, whose warning also shows after a resume under the
 # same name; and one whose limit was missing and comes back for a moment. One is false:
 # after a raise in place, memory jumps while the old limit is still reported (up to 60s).
+#
+# DevEnvSessionTmpHigh (OP251): the operator reports used bytes and the limit from
+# the same /tmp reading. Both gauges disappear when the reading is over 3 minutes old.
+# Divide within each scrape target, then take the highest ratio per session so replicas
+# with different readings cannot mix a usage value with another reading's limit.
 #
 # DevEnvSessionHomeSpaceLow and DevEnvSessionHomeInodesLow (OP1480): a claim
 # home-<session> has under 15% of its bytes, or under 10% of its inodes, free for 15
@@ -226,6 +232,33 @@ spec:
               Grafana and the Pages view of the dev-env portal. A sudden runaway can
               still be killed before this fires. The warning stays up to 35 minutes
               after a fix.
+        - alert: DevEnvSessionTmpHigh
+          expr: |
+            max by (session) (
+              dev_env_session_tmp_used_bytes
+                /
+              dev_env_session_tmp_limit_bytes
+            ) > 0.85
+          keep_firing_for: 30m
+          labels:
+            severity: warning
+            namespace: dev-agents
+          annotations:
+            summary: >-
+              dev-env session {{ $labels.session }} used {{ $value | humanizePercentage }}
+              of its /tmp limit.
+            description: >-
+              At the limit, Kubernetes ends the pod and its /tmp is lost.
+              HOME and the conversation stay, but the session is down until someone runs
+              `agent-run suspend {{ $labels.session }}`, waits for its pod to go, and runs
+              `agent-run resume {{ $labels.session }}`. A headless task does not carry on after
+              that, and a summoned session cannot be resumed. So act before the limit.
+              Remove the session's own large files in /tmp or move them to HOME.
+              Never delete another session's files.
+              The reading can be too low when a folder is very large.
+              This warning pages nobody and nothing acts on it. It shows in Alertmanager,
+              Grafana and the Pages view of the dev-env portal. The warning stays up to
+              30 minutes after a fix.
         - alert: DevEnvSessionHomeSpaceLow
           expr: |
             min by (session) (

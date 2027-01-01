@@ -1,4 +1,4 @@
-"""Offline promtool scenarios for the dev-env session warnings (OP1480).
+"""Offline promtool scenarios for the dev-env session warnings (OP1480, OP251).
 
 python3 -I -B fixtures.py behavior     > tests.yaml       (rules without annotations)
 python3 -I -B fixtures.py annotations  > annotations.yaml (the real rules)
@@ -12,6 +12,7 @@ import sys
 
 GI = 1024 ** 3
 MEM = "DevEnvSessionMemoryHigh"
+TMP = "DevEnvSessionTmpHigh"
 SPACE = "DevEnvSessionHomeSpaceLow"
 INODES = "DevEnvSessionHomeInodesLow"
 STEPS_PER_MIN = 4  # 15s series interval
@@ -44,6 +45,19 @@ def vol(metric, claim, values, namespace="dev-agents", node="talosw02"):
         f'instance="{node}:10250",job="kubelet",metrics_path="/metrics"}}'), values=values)
 
 
+def tmp_metric(kind, session, values, replica=1):
+    return dict(series=(
+        f'dev_env_session_tmp_{kind}_bytes{{session="{session}",'
+        f'instance="operator-{replica}:8080",pod="dev-env-operator-{replica}",'
+        'namespace="dev-env-system",job="dev-env-operator"}'), values=values)
+
+
+def tmp_usage(session, ratio, limit_gib, replica=1):
+    limit_bytes = limit_gib * GI
+    return [tmp_metric("used", session, const(ratio * limit_bytes), replica),
+            tmp_metric("limit", session, const(limit_bytes), replica)]
+
+
 def const(value, minutes=60):
     if value == "NaN":  # the series notation has no NaN repeat
         return " ".join(["NaN"] * (minutes * STEPS_PER_MIN + 1))
@@ -51,8 +65,10 @@ def const(value, minutes=60):
 
 
 def alerts(alertname, *sessions, annotations=None):
-    """A session is a name, or for the memory rule a (name, value) pair: run.sh gives the
-    memory rule of the matrix one annotation, value, its $value as a percentage."""
+    """A session is a name or a (name, value) pair for the memory and /tmp rules.
+
+    In the matrix, run.sh keeps one annotation on those rules, $value as a percentage.
+    """
     found = []
     for session in sessions:
         ann = annotations or {}
@@ -89,6 +105,49 @@ S = "dev-env-1228-174853"
 T = "haynesnetwork-1228-174752"
 # One 15s sample at 3m (index 12) at 90% of an 8Gi limit; 50% otherwise.
 PEAK = f"{4 * GI}x11 {0.9 * 8 * GI} {4 * GI}x220"
+
+
+def tmp_behavior():
+    tests = []
+    for limit_gib in (8, 16, 32):
+        tests.extend([
+            group(f"/tmp: 84% of {limit_gib}Gi stays silent", tmp_usage(S, 0.84, limit_gib),
+                  [check("5m", TMP)]),
+            group(f"/tmp: exactly 85% of {limit_gib}Gi stays silent", tmp_usage(S, 0.85, limit_gib),
+                  [check("5m", TMP)]),
+            group(f"/tmp: 86% of {limit_gib}Gi fires at the first evaluation",
+                  tmp_usage(S, 0.86, limit_gib), [check("0s", TMP, (S, "86%"))]),
+        ])
+    tests.append(group(
+        "/tmp: two replicas report the same reading and give one warning",
+        [*tmp_usage(S, 0.86, 16), *tmp_usage(S, 0.86, 16, replica=2)],
+        [check("1m", TMP, (S, "86%"))]))
+    # The older reading has more used bytes but a lower ratio because its limit is larger.
+    tests.append(group(
+        "/tmp: an older lower ratio loses after division within each replica",
+        [*tmp_usage(S, 0.86, 16), *tmp_usage(S, 0.60, 32, replica=2)],
+        [check("1m", TMP, (S, "86%"))]))
+    # Both gauges go stale at 2m30s, when the 30m hold starts.
+    tests.append(group(
+        "/tmp: both gauges disappear and the warning holds for 30m",
+        [tmp_metric("used", S, f"{0.86 * 8 * GI}x9 stale"),
+         tmp_metric("limit", S, f"{8 * GI}x9 stale")],
+        [check("2m", TMP, (S, "86%")), check("2m30s", TMP, (S, "86%")),
+         check("32m", TMP, (S, "86%")), check("32m30s", TMP)]))
+    tests.append(group(
+        "/tmp: a gauge missing its partner cannot use another session's gauge",
+        [tmp_metric("used", S, const(15 * GI)), tmp_metric("limit", T, const(16 * GI))],
+        [check("5m", TMP)]))
+    tests.append(group(
+        "/tmp: gauges from different replicas do not match",
+        [tmp_metric("used", S, const(15 * GI)),
+         tmp_metric("limit", S, const(16 * GI), replica=2)],
+        [check("5m", TMP)]))
+    tests.append(group(
+        "/tmp: two sessions have readings and only one is above 85%",
+        [*tmp_usage(S, 0.86, 32), *tmp_usage(T, 0.84, 8)],
+        [check("1m", TMP, (S, "86%"))]))
+    return tests
 
 
 def behavior():
@@ -289,6 +348,7 @@ def behavior():
         [*home("space", f"home-{S}", 10), *home("space", f"home-{T}", 12),
          *home("inodes", f"home-{S}", 5), *home("inodes", f"home-{T}", 8)],
         [check("16m", SPACE, S, T), check("16m", INODES, S, T)]))
+    tests.extend(tmp_behavior())
     return dict(rule_files=["rules-noann.yaml"], evaluation_interval="30s", tests=tests)
 
 
@@ -320,6 +380,17 @@ def annotations():
             f"own parent may resize. Some sessions refuse a resize; they resume unchanged. "
             f"The conversation and HOME are kept. If the session is already at the maximum, "
             f"only less parallel work helps. {MEM_TAIL}"))
+    tmp = dict(
+        summary=f"dev-env session {S} used 86% of its /tmp limit.",
+        description=(
+            "At the limit, Kubernetes ends the pod and its /tmp is lost. "
+            "HOME and the conversation stay, but the session is down until someone runs "
+            f"`agent-run suspend {S}`, waits for its pod to go, and runs "
+            f"`agent-run resume {S}`. A headless task does not carry on after that, and a "
+            "summoned session cannot be resumed. So act before the limit. "
+            "Remove the session's own large files in /tmp or move them to HOME. "
+            "Never delete another session's files. "
+            f"The reading can be too low when a folder is very large. {PAGES} {AFTER}"))
     space = dict(
         summary=f"dev-env session {S} has 14% of its HOME space free.",
         description=(
@@ -332,6 +403,8 @@ def annotations():
     tests = [
         group("rendered memory text", [ws(S, PEAK), limit(S, const(8 * GI))],
               [check("5m", MEM, S, annotations=mem)]),
+        group("rendered /tmp text", tmp_usage(S, 0.86, 32),
+              [check("1m", TMP, S, annotations=tmp)]),
         group("rendered HOME space text", home("space", f"home-{S}", 14),
               [check("16m", SPACE, S, annotations=space)]),
         group("rendered HOME inodes text", home("inodes", f"home-{S}", 9),
