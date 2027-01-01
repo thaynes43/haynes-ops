@@ -165,6 +165,7 @@ try {
     if (test.invalidBaseline) delete baseline.target.linkPorts;
     await writeFile(file, JSON.stringify(baseline));
     const args = ['check', '--device', device, '--baseline', file, '--target-not', test.targetNot ?? oldVersion];
+    if (test.target) args.push('--target', test.target);
     if (test.deadline !== undefined) args.push('--deadline-min', String(test.deadline));
     if (test.dropMax !== undefined) args.push('--client-drop-max', String(test.dropMax));
     const { code, stdout, stderr } = await run(args);
@@ -173,7 +174,7 @@ try {
     assert.ok(output.startsWith(['GREEN', 'WAIT', 'STOP'][test.exit] + ':'), name);
     if (test.reason) assert.ok(output.includes(test.reason), `${name}: ${output}`);
     if (test.httpStatus || test.warning) assert.deepEqual(servedQueries, ['ALERTS{alertstate="firing"}']);
-    if (test.targetNot || test.invalidBaseline) assert.deepEqual(servedQueries, []);
+    if (test.targetNot || test.invalidBaseline || test.noQueries) assert.deepEqual(servedQueries, []);
   }
   console.log(`UniFi health gate selftest: 2 snapshots and ${Object.keys(checks).length} checks passed`);
 } finally {
