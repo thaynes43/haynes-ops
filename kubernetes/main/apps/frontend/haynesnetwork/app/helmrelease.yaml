@@ -74,7 +74,7 @@ spec:
           migrate:
             image: &mainImage
               repository: ghcr.io/thaynes43/haynesnetwork
-              tag: v0.138.3
+              tag: v0.139.0
               pullPolicy: IfNotPresent
             command:
               - tsx
