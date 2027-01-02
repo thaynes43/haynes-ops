@@ -2,10 +2,13 @@
 # Loki ruler alerts for the owed-check runner (haynesnetwork DESIGN-053 D-06). All warning: they route to
 # Alertmanager's null receiver like every warning here (only critical pages), and are seen in Alertmanager / Grafana.
 # The signal people and agents act on is the haynesnetwork "Owed checks overdue" GitHub issue (label owed-checks),
-# which the repo's owed-checks workflow keeps from the same tracker. The runner logs, per pass:
-#   owed_check_result  one per automated check: id, check, result (pass|fail|wait|error), unmet / observed / error
-#   owed_check         one per pending row: id, title, owner, due, overdue, overdueHours, auto (the row's verdict)
-#   owed_checks_run    once per successful pass (owed_checks_run_failed when the tracker is unreadable or invalid)
+# which the repo's owed-checks workflow keeps from the same tracker. The runner logs, per pass and in this order (D-09):
+#   owed_check          one per pending row, all before the first query: id, title, owner, due, overdue, overdueHours
+#   owed_check_result   one per automated check: id, check, result (pass|fail|wait|error|not_run), unmet / observed / error
+#   owed_check_verdict  one per pending row: id, auto (the row's verdict), autoCovers
+#   owed_checks_run     once per successful pass: counts, notRun, rows that can be closed (owed_checks_run_failed when the
+#                       tracker is unreadable or invalid)
+# A slow source cannot hide an overdue row, because that line comes first. `not_run` (no time left) raises no alert.
 # The CronJob runs at :50; a 75m window holds exactly one pass.
 groups:
   - name: owed-checks
