@@ -82,7 +82,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: epub-convert
-              image: ghcr.io/linuxserver/calibre:v9.20.0-ls438@sha256:c70c417326a95bd2c72454c1c50448887af416b45ecc97145a4d7731b7b22612
+              image: ghcr.io/linuxserver/calibre:v9.22.0-ls441@sha256:aa3b09eb53fb97caa3f6ef0c359fc93434ced9f6f89a26f6dd57296ae58da532
               command:
                 - python3
                 - /scripts/epub_convert.py
